@@ -1,0 +1,636 @@
+import type { OrcaWorkerApi } from 'orca/worker'
+import {
+  DEFAULT_SETTINGS,
+  STORAGE_KEY_NOTES,
+  type InboxNote,
+  type InboxSnapshot,
+  type JumpResult,
+  type NewNoteInput,
+  type PluginSettings,
+  type SyncStatus
+} from './protocol.ts'
+import {
+  clearArchivedNotes,
+  computeCounts,
+  deleteNote,
+  deserializeNotes,
+  markAllNotesRead,
+  setNoteField,
+  shouldNotify,
+  upsertNote
+} from './core/store.ts'
+import { extractTerminalMarkers, summarizeTerminalTail } from './core/parser.ts'
+import {
+  enrichNoteWithWorkspace,
+  formatHostLabel,
+  type WorkspaceEntry
+} from './core/workspace-match.ts'
+import { startHttpReceiver, type HttpReceiverHandle } from './ingestors/http-server.ts'
+import { readLocalJsonlFile, watchLocalInboxFile } from './ingestors/local-file.ts'
+import { parseSshTargets, pullSshTargets } from './ingestors/ssh-pull.ts'
+
+interface RuntimeState {
+  dispose: () => Promise<void>
+}
+
+let activeRuntime: RuntimeState | null = null
+
+function coerceSettings(raw: Record<string, unknown> | undefined): PluginSettings {
+  const s = raw ?? {}
+  const notify = s.notifyOnPriority
+  return {
+    localInboxFile:
+      typeof s.localInboxFile === 'string' ? s.localInboxFile : DEFAULT_SETTINGS.localInboxFile,
+    httpEnabled: typeof s.httpEnabled === 'boolean' ? s.httpEnabled : DEFAULT_SETTINGS.httpEnabled,
+    httpHost:
+      typeof s.httpHost === 'string' && s.httpHost.trim()
+        ? s.httpHost.trim()
+        : DEFAULT_SETTINGS.httpHost,
+    httpPort:
+      typeof s.httpPort === 'number' && s.httpPort >= 1024 && s.httpPort <= 65535
+        ? Math.floor(s.httpPort)
+        : DEFAULT_SETTINGS.httpPort,
+    httpToken: typeof s.httpToken === 'string' ? s.httpToken : DEFAULT_SETTINGS.httpToken,
+    sshTargets: typeof s.sshTargets === 'string' ? s.sshTargets : DEFAULT_SETTINGS.sshTargets,
+    pollIntervalSec:
+      typeof s.pollIntervalSec === 'number' && s.pollIntervalSec >= 5 && s.pollIntervalSec <= 300
+        ? Math.floor(s.pollIntervalSec)
+        : DEFAULT_SETTINGS.pollIntervalSec,
+    autoCaptureAgentAlerts:
+      typeof s.autoCaptureAgentAlerts === 'boolean'
+        ? s.autoCaptureAgentAlerts
+        : DEFAULT_SETTINGS.autoCaptureAgentAlerts,
+    captureDoneAlerts:
+      typeof s.captureDoneAlerts === 'boolean'
+        ? s.captureDoneAlerts
+        : DEFAULT_SETTINGS.captureDoneAlerts,
+    scanTerminalMarkers:
+      typeof s.scanTerminalMarkers === 'boolean'
+        ? s.scanTerminalMarkers
+        : DEFAULT_SETTINGS.scanTerminalMarkers,
+    notifyOnPriority:
+      notify === 'none' || notify === 'blocker' || notify === 'warn' || notify === 'all'
+        ? notify
+        : DEFAULT_SETTINGS.notifyOnPriority,
+    maxItems:
+      typeof s.maxItems === 'number' && s.maxItems >= 20 && s.maxItems <= 1000
+        ? Math.floor(s.maxItems)
+        : DEFAULT_SETTINGS.maxItems
+  }
+}
+
+export default function activate(orca: OrcaWorkerApi): void {
+  let notes: InboxNote[] = []
+  let settings: PluginSettings = { ...DEFAULT_SETTINGS }
+  let workspaces: WorkspaceEntry[] = []
+  let httpReceiver: HttpReceiverHandle | null = null
+  let stopFileWatcher: (() => void) | null = null
+  let pollTimer: ReturnType<typeof setInterval> | null = null
+  let syncing = false
+  let disposed = false
+
+  const syncStatus: SyncStatus = {
+    httpListening: false,
+    httpUrl: null,
+    httpError: null,
+    sshTargetCount: 0,
+    lastSyncAt: null,
+    lastError: null,
+    remoteWorkspaceCount: 0,
+    localWorkspaceCount: 0
+  }
+
+  // Track last captured state per terminal/pane so repeated identical events don't spam
+  const lastAgentState = new Map<string, string>()
+
+  function buildSnapshot(): InboxSnapshot {
+    const { unreadCount, blockerCount } = computeCounts(notes)
+    return {
+      notes,
+      unreadCount,
+      blockerCount,
+      status: { ...syncStatus }
+    }
+  }
+
+  async function updateStatusBar(): Promise<void> {
+    const { unreadCount, blockerCount } = computeCounts(notes)
+    const text =
+      unreadCount === 0
+        ? 'AI Inbox'
+        : blockerCount > 0
+          ? `AI Inbox (${unreadCount} · ${blockerCount}!)`
+          : `AI Inbox (${unreadCount})`
+    const tone = blockerCount > 0 ? 'danger' : unreadCount > 0 ? 'warning' : 'neutral'
+    const tooltip =
+      unreadCount === 0
+        ? 'AI Inbox: no unread notes (click to sync)'
+        : `AI Inbox: ${unreadCount} unread (${blockerCount} blocker) — click to sync`
+
+    try {
+      await orca.host.call('statusBar.update', {
+        id: 'unread-badge',
+        text,
+        icon: 'bell',
+        tone,
+        tooltip
+      })
+    } catch {
+      // statusBar.update is desktop-only; ignore when unavailable
+    }
+  }
+
+  async function persistAndBroadcast(notifyNewNotes: readonly InboxNote[] = []): Promise<InboxSnapshot> {
+    await orca.storage.set(STORAGE_KEY_NOTES, notes as unknown as Parameters<typeof orca.storage.set>[1])
+    await updateStatusBar()
+    const snapshot = buildSnapshot()
+    orca.panels.post('inbox.updated', snapshot)
+
+    for (const item of notifyNewNotes) {
+      if (!shouldNotify(item.level, settings.notifyOnPriority)) continue
+      try {
+        const prefix = item.hostLabel && item.hostLabel !== 'local' ? `[${item.hostLabel}] ` : ''
+        await orca.host.call('notifications.show', {
+          title: `${prefix}${item.title}`,
+          body: item.body || item.workspaceName || 'New AI Inbox note'
+        })
+      } catch {
+        // Ignore notification errors in headless/restricted environments
+      }
+    }
+
+    return snapshot
+  }
+
+  async function refreshWorkspaces(): Promise<void> {
+    try {
+      const res = (await orca.host.call('workspace.list', { includeStatus: true })) as {
+        workspaces?: WorkspaceEntry[]
+      }
+      workspaces = Array.isArray(res?.workspaces) ? res.workspaces : []
+      let remoteCount = 0
+      let localCount = 0
+      for (const ws of workspaces) {
+        if (ws.hostId && ws.hostId !== 'local') remoteCount += 1
+        else localCount += 1
+      }
+      syncStatus.remoteWorkspaceCount = remoteCount
+      syncStatus.localWorkspaceCount = localCount
+    } catch (err) {
+      orca.log(`workspace.list failed: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+
+  async function ingestNotes(inputs: readonly NewNoteInput[]): Promise<{ added: number; updated: number }> {
+    if (inputs.length === 0) return { added: 0, updated: 0 }
+    if (workspaces.length === 0) await refreshWorkspaces()
+
+    let addedCount = 0
+    let updatedCount = 0
+    const newlyAdded: InboxNote[] = []
+
+    for (const raw of inputs) {
+      const enriched = enrichNoteWithWorkspace(raw, workspaces)
+      const res = upsertNote(notes, enriched, settings.maxItems)
+      notes = res.notes
+      if (res.added) {
+        addedCount += 1
+        newlyAdded.push(res.added)
+      }
+      if (res.updated) updatedCount += 1
+    }
+
+    if (updatedCount > 0) {
+      await persistAndBroadcast(newlyAdded)
+    }
+    return { added: addedCount, updated: updatedCount }
+  }
+
+  async function scanTerminalForMarkers(
+    terminalId: string,
+    workspace?: WorkspaceEntry | null
+  ): Promise<NewNoteInput[]> {
+    if (!settings.scanTerminalMarkers) return []
+    try {
+      const res = (await orca.host.call('terminal.read', {
+        terminalId,
+        maxLines: 120
+      })) as { lines?: string[] }
+      const lines = Array.isArray(res?.lines) ? res.lines : []
+      return extractTerminalMarkers(lines, {
+        terminalId,
+        workspaceId: workspace?.id,
+        workspaceName: workspace?.name,
+        workspacePath: workspace?.path,
+        branch: workspace?.branch ?? undefined,
+        hostId: workspace?.hostId ?? undefined,
+        hostLabel: formatHostLabel(workspace?.hostId)
+      })
+    } catch {
+      return []
+    }
+  }
+
+  async function syncAll(): Promise<InboxSnapshot> {
+    if (syncing || disposed) return buildSnapshot()
+    syncing = true
+    const errors: string[] = []
+    const collected: NewNoteInput[] = []
+
+    try {
+      await refreshWorkspaces()
+
+      // 1. Local JSONL file
+      if (settings.localInboxFile.trim()) {
+        try {
+          const localNotes = await readLocalJsonlFile(settings.localInboxFile)
+          collected.push(...localNotes)
+        } catch (err) {
+          errors.push(`local file: ${err instanceof Error ? err.message : String(err)}`)
+        }
+      }
+
+      // 2. Remote SSH Pull targets
+      const sshTargets = parseSshTargets(settings.sshTargets)
+      syncStatus.sshTargetCount = sshTargets.length
+      if (sshTargets.length > 0) {
+        const pulled = await pullSshTargets(sshTargets)
+        collected.push(...pulled.notes)
+        errors.push(...pulled.errors)
+      }
+
+      // 3. Focused workspace terminal marker scan (fast, low-overhead)
+      if (settings.scanTerminalMarkers) {
+        try {
+          const ctx = (await orca.host.call('workspace.readContext', {})) as {
+            workspaceId?: string
+            terminals?: { id: string; title?: string }[]
+          } | null
+          const activeWs = ctx?.workspaceId
+            ? workspaces.find((w) => w.id === ctx.workspaceId) ?? null
+            : null
+          for (const term of ctx?.terminals ?? []) {
+            const markers = await scanTerminalForMarkers(term.id, activeWs)
+            collected.push(...markers)
+          }
+        } catch {
+          // Ignore when no workspace is focused
+        }
+      }
+
+      syncStatus.lastSyncAt = Date.now()
+      syncStatus.lastError = errors.length > 0 ? errors.join(' | ') : null
+
+      if (collected.length > 0) {
+        await ingestNotes(collected)
+      } else {
+        await updateStatusBar()
+        orca.panels.post('inbox.updated', buildSnapshot())
+      }
+    } finally {
+      syncing = false
+    }
+
+    return buildSnapshot()
+  }
+
+  async function configureIngestors(): Promise<void> {
+    if (httpReceiver) {
+      await httpReceiver.close()
+      httpReceiver = null
+    }
+    syncStatus.httpListening = false
+    syncStatus.httpUrl = null
+    syncStatus.httpError = null
+
+    if (settings.httpEnabled && !disposed) {
+      try {
+        httpReceiver = await startHttpReceiver({
+          host: settings.httpHost,
+          port: settings.httpPort,
+          token: settings.httpToken,
+          onNotes: (incoming) => ingestNotes(incoming),
+          onLog: (msg) => orca.log(msg)
+        })
+        syncStatus.httpListening = true
+        syncStatus.httpUrl = httpReceiver.url
+        orca.log(`HTTP receiver listening on ${httpReceiver.url}`)
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        syncStatus.httpError = msg
+        orca.log(`Failed to start HTTP receiver: ${msg}`)
+      }
+    }
+
+    if (stopFileWatcher) {
+      stopFileWatcher()
+      stopFileWatcher = null
+    }
+    if (settings.localInboxFile.trim() && !disposed) {
+      stopFileWatcher = watchLocalInboxFile(
+        settings.localInboxFile,
+        () => {
+          void syncAll()
+        },
+        (msg) => orca.log(msg)
+      )
+    }
+
+    if (pollTimer) {
+      clearInterval(pollTimer)
+      pollTimer = null
+    }
+    if (!disposed) {
+      const intervalMs = Math.max(5, settings.pollIntervalSec) * 1000
+      pollTimer = setInterval(() => {
+        void syncAll()
+      }, intervalMs)
+    }
+
+    syncStatus.sshTargetCount = parseSshTargets(settings.sshTargets).length
+  }
+
+  // --- Event Subscriptions ---
+
+  orca.events.on('agent.status.changed', async (event) => {
+    const key = event.terminalId ?? event.paneKey
+    const prevState = lastAgentState.get(key)
+    lastAgentState.set(key, event.state)
+
+    if (workspaces.length === 0) await refreshWorkspaces()
+    const wsId = event.workspaceListId ?? event.workspaceId ?? undefined
+    const matchedWs = wsId ? workspaces.find((w) => w.id === wsId) ?? null : null
+
+    // Always scan for [[ORCA_NOTE:...]] markers when an agent pauses or finishes
+    let tailSnippet = ''
+    if (event.terminalId && (event.state === 'blocked' || event.state === 'waiting' || event.state === 'done')) {
+      try {
+        const res = (await orca.host.call('terminal.read', {
+          terminalId: event.terminalId,
+          maxLines: 120
+        })) as { lines?: string[] }
+        const lines = Array.isArray(res?.lines) ? res.lines : []
+        if (settings.scanTerminalMarkers) {
+          const markers = extractTerminalMarkers(lines, {
+            terminalId: event.terminalId,
+            workspaceId: matchedWs?.id ?? wsId,
+            workspaceName: matchedWs?.name,
+            workspacePath: matchedWs?.path,
+            branch: matchedWs?.branch ?? undefined,
+            hostId: matchedWs?.hostId ?? undefined,
+            hostLabel: formatHostLabel(matchedWs?.hostId)
+          })
+          if (markers.length > 0) await ingestNotes(markers)
+        }
+        tailSnippet = summarizeTerminalTail(lines)
+      } catch {
+        // Terminal read may be unavailable or denied
+      }
+    }
+
+    const shouldCaptureBlocked =
+      settings.autoCaptureAgentAlerts && (event.state === 'blocked' || event.state === 'waiting')
+    const shouldCaptureDone = settings.captureDoneAlerts && event.state === 'done'
+
+    if ((!shouldCaptureBlocked && !shouldCaptureDone) || prevState === event.state) {
+      return
+    }
+
+    const agentName = event.title?.trim() || 'Agent'
+    const wsLabel = matchedWs?.name ?? wsId ?? 'workspace'
+    const level = event.state === 'blocked' ? 'blocker' : event.state === 'waiting' ? 'warn' : 'done'
+    const stateLabel =
+      event.state === 'blocked'
+        ? 'Approval / input required'
+        : event.state === 'waiting'
+          ? 'Waiting for you'
+          : 'Task finished'
+
+    await ingestNotes([
+      {
+        dedupeKey: `agent:${key}:${event.state}:${event.receivedAt}`,
+        title: `${agentName}: ${stateLabel}`,
+        body: tailSnippet || `Agent transitioned to "${event.state}" in ${wsLabel}.`,
+        level,
+        source: 'agent-event',
+        hostId: matchedWs?.hostId ?? undefined,
+        hostLabel: formatHostLabel(matchedWs?.hostId),
+        workspaceId: matchedWs?.id ?? wsId,
+        workspaceName: matchedWs?.name,
+        workspacePath: matchedWs?.path,
+        branch: matchedWs?.branch ?? undefined,
+        terminalId: event.terminalId,
+        agent: agentName,
+        tags: [event.state],
+        createdAt: event.receivedAt || Date.now()
+      }
+    ])
+  })
+
+  orca.events.on('workspace.changed', async () => {
+    await refreshWorkspaces()
+    orca.panels.post('inbox.updated', buildSnapshot())
+  })
+
+  // --- Panel Request Handlers ---
+
+  let readyResolve!: () => void
+  const readyPromise = new Promise<void>((resolve) => {
+    readyResolve = resolve
+  })
+
+  orca.panels.handle('inbox.snapshot', async () => {
+    await readyPromise
+    return buildSnapshot()
+  })
+
+  orca.panels.handle('inbox.sync', async () => {
+    await readyPromise
+    return syncAll()
+  })
+
+  orca.panels.handle('inbox.add', async (input) => {
+    await readyPromise
+    const manualInput: NewNoteInput = {
+      ...(input as NewNoteInput),
+      source: (input as NewNoteInput)?.source ?? 'manual'
+    }
+    await ingestNotes([manualInput])
+    return buildSnapshot()
+  })
+
+  orca.panels.handle('inbox.setRead', async (input) => {
+    await readyPromise
+    const { id, read } = input as { id: string; read: boolean }
+    notes = setNoteField(notes, id, { read })
+    return persistAndBroadcast()
+  })
+
+  orca.panels.handle('inbox.setPinned', async (input) => {
+    await readyPromise
+    const { id, pinned } = input as { id: string; pinned: boolean }
+    notes = setNoteField(notes, id, { pinned })
+    return persistAndBroadcast()
+  })
+
+  orca.panels.handle('inbox.setArchived', async (input) => {
+    await readyPromise
+    const { id, archived } = input as { id: string; archived: boolean }
+    notes = setNoteField(notes, id, { archived, read: archived ? true : undefined })
+    return persistAndBroadcast()
+  })
+
+  orca.panels.handle('inbox.delete', async (input) => {
+    await readyPromise
+    const { id } = input as { id: string }
+    notes = deleteNote(notes, id)
+    return persistAndBroadcast()
+  })
+
+  orca.panels.handle('inbox.markAllRead', async (input) => {
+    await readyPromise
+    const hostId = (input as { hostId?: string } | undefined)?.hostId
+    notes = markAllNotesRead(notes, hostId)
+    return persistAndBroadcast()
+  })
+
+  orca.panels.handle('inbox.clearArchived', async () => {
+    await readyPromise
+    notes = clearArchivedNotes(notes)
+    return persistAndBroadcast()
+  })
+
+  orca.panels.handle('inbox.jump', async (input): Promise<JumpResult> => {
+    await readyPromise
+    const { id, openFile } = input as { id: string; openFile?: boolean }
+    const note = notes.find((n) => n.id === id)
+    if (!note) return { ok: false, action: 'none', message: 'Note not found.' }
+
+    // Resolve workspace lazily if needed
+    let workspaceId = note.workspaceId
+    if (!workspaceId) {
+      await refreshWorkspaces()
+      const enriched = enrichNoteWithWorkspace(note, workspaces)
+      workspaceId = enriched.workspaceId
+      if (workspaceId) {
+        notes = notes.map((n) => (n.id === id ? { ...n, workspaceId } : n))
+      }
+    }
+
+    if (openFile && workspaceId && note.filePath) {
+      try {
+        await orca.host.call('workspace.open', { workspaceId })
+        await orca.host.call('editor.open', { workspaceId, path: note.filePath })
+        return { ok: true, action: 'file', message: `Opened ${note.filePath}` }
+      } catch (err) {
+        return {
+          ok: false,
+          action: 'none',
+          message: `Could not open file: ${err instanceof Error ? err.message : String(err)}`
+        }
+      }
+    }
+
+    if (note.terminalId) {
+      try {
+        const res = (await orca.host.call('terminal.focus', {
+          terminalId: note.terminalId
+        })) as { focused?: boolean }
+        if (res?.focused !== false) {
+          return { ok: true, action: 'terminal', message: 'Focused terminal' }
+        }
+      } catch {
+        // Fall back to workspace.open when terminal was closed
+      }
+    }
+
+    if (workspaceId) {
+      try {
+        await orca.host.call('workspace.open', { workspaceId })
+        return { ok: true, action: 'workspace', message: `Opened ${note.workspaceName ?? workspaceId}` }
+      } catch (err) {
+        return {
+          ok: false,
+          action: 'none',
+          message: `Could not open workspace: ${err instanceof Error ? err.message : String(err)}`
+        }
+      }
+    }
+
+    return { ok: false, action: 'none', message: 'No matching workspace or terminal found.' }
+  })
+
+  // --- Commands ---
+
+  orca.commands.register('ai-inbox.syncNow', async () => {
+    const snap = await syncAll()
+    return `AI Inbox synced: ${snap.unreadCount} unread (${snap.notes.length} total).`
+  })
+
+  orca.commands.register('ai-inbox.markAllRead', async () => {
+    notes = markAllNotesRead(notes)
+    await persistAndBroadcast()
+    return 'All AI Inbox notes marked as read.'
+  })
+
+  orca.commands.register('ai-inbox.clearArchived', async () => {
+    const before = notes.length
+    notes = clearArchivedNotes(notes)
+    await persistAndBroadcast()
+    return `Removed ${before - notes.length} archived notes.`
+  })
+
+  // --- Settings & Storage Reactivity ---
+
+  const settingsSub = orca.settings.onDidChange(async () => {
+    const all = (await orca.settings.get()) as Record<string, unknown>
+    settings = coerceSettings(all)
+    await configureIngestors()
+    await syncAll()
+  })
+
+  const storageSub = orca.storage.onDidChange(async ({ key }) => {
+    if (key !== STORAGE_KEY_NOTES) return
+    const stored = await orca.storage.get(STORAGE_KEY_NOTES)
+    notes = deserializeNotes(stored)
+    await updateStatusBar()
+  })
+
+  activeRuntime = {
+    dispose: async () => {
+      disposed = true
+      settingsSub.dispose()
+      storageSub.dispose()
+      if (stopFileWatcher) stopFileWatcher()
+      if (pollTimer) clearInterval(pollTimer)
+      if (httpReceiver) await httpReceiver.close()
+    }
+  }
+
+  // --- Bootstrap ---
+  void (async () => {
+    try {
+      const [storedNotes, storedSettings] = await Promise.all([
+        orca.storage.get(STORAGE_KEY_NOTES),
+        orca.settings.get()
+      ])
+      notes = deserializeNotes(storedNotes)
+      settings = coerceSettings(storedSettings as Record<string, unknown>)
+      await updateStatusBar()
+      await refreshWorkspaces()
+      await configureIngestors()
+      readyResolve()
+      void syncAll()
+    } catch (err) {
+      readyResolve()
+      orca.log(`Bootstrap failed: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  })()
+}
+
+export async function deactivate(): Promise<void> {
+  if (activeRuntime) {
+    await activeRuntime.dispose()
+    activeRuntime = null
+  }
+}

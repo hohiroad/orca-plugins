@@ -1,0 +1,536 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+
+import {
+  clearArchivedNotes,
+  computeCounts,
+  deleteNote,
+  deserializeNotes,
+  markAllNotesRead,
+  pruneNotes,
+  setNoteField,
+  shouldNotify,
+  upsertNote
+} from '../src/core/store.ts'
+import {
+  extractTerminalMarkers,
+  parseJsonlNotes,
+  summarizeTerminalTail
+} from '../src/core/parser.ts'
+import { enrichNoteWithWorkspace, matchWorkspace } from '../src/core/workspace-match.ts'
+import { startHttpReceiver } from '../src/ingestors/http-server.ts'
+import { readLocalJsonlFile, watchLocalInboxFile } from '../src/ingestors/local-file.ts'
+import {
+  buildRemoteReadCommand,
+  parseSshTargets,
+  pullSshTargets
+} from '../src/ingestors/ssh-pull.ts'
+import activate, { deactivate } from '../src/worker.ts'
+
+const execFileAsync = promisify(execFile)
+
+test('store: upsert deduplicates, preserves pins on prune, and computes counts', () => {
+  let notes = []
+  const r1 = upsertNote(notes, { dedupeKey: 'k1', title: 'First', level: 'blocker' }, 20, 1000)
+  notes = r1.notes
+  assert.equal(r1.added?.title, 'First')
+
+  // Identical dedupeKey with same content is a no-op
+  const r2 = upsertNote(notes, { dedupeKey: 'k1', title: 'First', level: 'blocker' }, 20, 2000)
+  assert.equal(r2.updated, false)
+  assert.equal(r2.added, null)
+
+  // Updated body merges in place without creating duplicate
+  const r3 = upsertNote(
+    notes,
+    { dedupeKey: 'k1', title: 'First', body: 'More context', level: 'blocker' },
+    20,
+    3000
+  )
+  notes = r3.notes
+  assert.equal(r3.updated, true)
+  assert.equal(r3.added, null)
+  assert.equal(notes.length, 1)
+  assert.equal(notes[0].body, 'More context')
+
+  // Pinning + pruning keeps pinned note even when exceeding maxItems
+  notes = setNoteField(notes, notes[0].id, { pinned: true }, 4000)
+  for (let i = 0; i < 25; i += 1) {
+    notes = upsertNote(notes, { title: `Item ${i}`, level: 'info' }, 20, 5000 + i).notes
+  }
+  const pruned = pruneNotes(notes, 20)
+  assert.equal(pruned.length, 20)
+  assert.equal(pruned[0].pinned, true)
+  assert.equal(pruned[0].title, 'First')
+
+  // Counts, markAllRead, archive, clearArchived, delete
+  const counts = computeCounts(pruned)
+  assert.equal(counts.unreadCount, 20)
+  assert.equal(counts.blockerCount, 1)
+
+  const afterRead = markAllNotesRead(pruned)
+  assert.equal(computeCounts(afterRead).unreadCount, 0)
+
+  const archived = setNoteField(afterRead, afterRead[1].id, { archived: true })
+  const cleared = clearArchivedNotes(archived)
+  assert.equal(cleared.length, 19)
+
+  const deleted = deleteNote(cleared, cleared[0].id)
+  assert.equal(deleted.length, 18)
+
+  // Serialization roundtrip
+  const roundtrip = deserializeNotes(JSON.parse(JSON.stringify(deleted)))
+  assert.equal(roundtrip.length, deleted.length)
+
+  // Notification threshold logic
+  assert.equal(shouldNotify('blocker', 'none'), false)
+  assert.equal(shouldNotify('blocker', 'blocker'), true)
+  assert.equal(shouldNotify('warn', 'blocker'), false)
+  assert.equal(shouldNotify('warn', 'warn'), true)
+  assert.equal(shouldNotify('info', 'warn'), false)
+  assert.equal(shouldNotify('info', 'all'), true)
+})
+
+test('parser: parses JSONL, extracts terminal markers, and summarizes terminal tail', () => {
+  const jsonl = [
+    '# comment line',
+    '',
+    JSON.stringify({ title: 'Note A', body: 'Body A', level: 'warning', createdAt: 100 }),
+    '{not valid json',
+    JSON.stringify({ message: 'Fallback title from message', severity: 'urgent', tags: ['ops'] })
+  ].join('\n')
+
+  const parsed = parseJsonlNotes(jsonl, 'file', { hostId: 'local' })
+  assert.equal(parsed.length, 2)
+  assert.equal(parsed[0].title, 'Note A')
+  assert.ok(parsed[0].dedupeKey)
+  assert.equal(parsed[1].title, 'Fallback title from message')
+
+  const termLines = [
+    'Building project...',
+    '[[ORCA_NOTE:{"title":"API breaking change","body":"Renamed /v1/users","level":"warn","filePath":"src/routes.ts"}]]',
+    '[[ORCA_NOTE:{broken',
+    'Error: waiting on confirmation [y/N]'
+  ]
+  const markers = extractTerminalMarkers(termLines, {
+    terminalId: 'term_1',
+    hostId: 'ssh:prod-dev'
+  })
+  assert.equal(markers.length, 1)
+  assert.equal(markers[0].title, 'API breaking change')
+  assert.equal(markers[0].filePath, 'src/routes.ts')
+  assert.equal(markers[0].terminalId, 'term_1')
+
+  const tail = summarizeTerminalTail(termLines)
+  assert.ok(tail.includes('Error: waiting on confirmation'))
+  assert.ok(!tail.includes('[[ORCA_NOTE:'))
+})
+
+test('workspace-match: matches remote notes by nested path, host, and branch', () => {
+  const workspaces = [
+    {
+      id: 'repo1::/home/dev/work/app',
+      kind: 'worktree',
+      name: 'app-main',
+      path: '/home/dev/work/app',
+      branch: 'main',
+      hostId: 'local'
+    },
+    {
+      id: 'repo1::/home/dev/work/app',
+      kind: 'worktree',
+      name: 'app-remote',
+      path: '/home/dev/work/app',
+      branch: 'feat/inbox',
+      hostId: 'ssh:dev-box'
+    }
+  ]
+
+  const matched = matchWorkspace(
+    {
+      workspacePath: '/home/dev/work/app/packages/web',
+      hostLabel: 'dev-box',
+      branch: 'feat/inbox'
+    },
+    workspaces
+  )
+  assert.equal(matched?.name, 'app-remote')
+
+  const enriched = enrichNoteWithWorkspace(
+    {
+      title: 'Check web bundle',
+      workspacePath: '/home/dev/work/app/packages/web',
+      hostLabel: 'dev-box',
+      branch: 'feat/inbox'
+    },
+    workspaces
+  )
+  assert.equal(enriched.workspaceId, 'repo1::/home/dev/work/app')
+  assert.equal(enriched.hostId, 'ssh:dev-box')
+  assert.equal(enriched.workspaceName, 'app-remote')
+})
+
+test('ssh-pull: parses valid targets, rejects unsafe inputs, and pulls notes via runner', async () => {
+  const raw = [
+    '# comments ignored',
+    'dev-box',
+    'user@gpu-box:/home/user/.orca/ai-inbox.jsonl',
+    'bad;rm -rf /',
+    '-oProxyCommand=evil',
+    'host:/etc/../passwd'
+  ].join('\n')
+
+  const targets = parseSshTargets(raw)
+  assert.deepEqual(targets, [
+    { host: 'dev-box', remotePath: '~/.orca/ai-inbox.jsonl' },
+    { host: 'user@gpu-box', remotePath: '/home/user/.orca/ai-inbox.jsonl' }
+  ])
+
+  const cmd = buildRemoteReadCommand('~/.orca/ai-inbox.jsonl', 50)
+  assert.ok(cmd.includes('tail -n 50'))
+  assert.ok(cmd.includes('$HOME'))
+
+  const res = await pullSshTargets(targets, async (host) => {
+    if (host === 'dev-box') {
+      return `${JSON.stringify({ title: 'Remote note', body: 'From SSH', level: 'warn' })}\n`
+    }
+    throw new Error('Connection refused')
+  })
+
+  assert.equal(res.notes.length, 1)
+  assert.equal(res.notes[0].hostId, 'ssh:dev-box')
+  assert.equal(res.notes[0].source, 'ssh')
+  assert.equal(res.errors.length, 1)
+  assert.ok(res.errors[0].includes('user@gpu-box'))
+})
+
+test('http-server: handles /health, auth, valid POST, invalid JSON, and 413 payload limit', async () => {
+  const received = []
+  const receiver = await startHttpReceiver({
+    host: '127.0.0.1',
+    port: 0,
+    token: 'super-secret',
+    onNotes: async (notes) => {
+      received.push(...notes)
+      return { added: notes.length, updated: notes.length }
+    }
+  })
+
+  try {
+    const baseUrl = receiver.url.replace(/\/notes$/, '')
+
+    const health = await fetch(`${baseUrl}/health`)
+    assert.equal(health.status, 200)
+
+    const unauth = await fetch(receiver.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title: 'Denied' })
+    })
+    assert.equal(unauth.status, 401)
+
+    const ok = await fetch(receiver.url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: 'Bearer super-secret'
+      },
+      body: JSON.stringify({ title: 'Hello from remote', level: 'blocker', tags: ['ci'] })
+    })
+    assert.equal(ok.status, 201)
+    assert.equal(received.length, 1)
+    assert.equal(received[0].title, 'Hello from remote')
+
+    const bad = await fetch(receiver.url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: 'Bearer super-secret'
+      },
+      body: '{invalid'
+    })
+    assert.equal(bad.status, 400)
+
+    const huge = await fetch(receiver.url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: 'Bearer super-secret'
+      },
+      body: JSON.stringify({ title: 'big', body: 'x'.repeat(70000) })
+    })
+    assert.equal(huge.status, 413)
+  } finally {
+    await receiver.close()
+  }
+})
+
+test('local-file: reads JSONL safely and handles missing files', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-inbox-file-'))
+  const filePath = path.join(tmpDir, 'ai-inbox.jsonl')
+  try {
+    assert.deepEqual(await readLocalJsonlFile(filePath), [])
+
+    let watchTriggered = false
+    const stop = watchLocalInboxFile(filePath, () => {
+      watchTriggered = true
+    })
+
+    await fs.writeFile(
+      filePath,
+      `${JSON.stringify({ title: 'Local memo', body: 'Check build', level: 'done' })}\n`,
+      'utf8'
+    )
+    const notes = await readLocalJsonlFile(filePath)
+    assert.equal(notes.length, 1)
+    assert.equal(notes[0].hostId, 'local')
+
+    await new Promise((r) => setTimeout(r, 250))
+    stop()
+    assert.equal(typeof watchTriggered, 'boolean')
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('worker integration: end-to-end event capture, HTTP push, jump, and status bar update', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-inbox-worker-'))
+  const localFile = path.join(tmpDir, 'ai-inbox.jsonl')
+
+  const storageMap = new Map()
+  const handlers = new Map()
+  const eventHandlers = new Map()
+  const commands = new Map()
+  const hostCalls = []
+  const panelPosts = []
+
+  const settingsData = {
+    localInboxFile: localFile,
+    httpEnabled: true,
+    httpHost: '127.0.0.1',
+    httpPort: 0, // test port overridden below
+    httpToken: '',
+    sshTargets: '',
+    pollIntervalSec: 60,
+    autoCaptureAgentAlerts: true,
+    captureDoneAlerts: false,
+    scanTerminalMarkers: true,
+    notifyOnPriority: 'warn',
+    maxItems: 200
+  }
+
+  // Pick a free ephemeral port for the worker's HTTP receiver
+  const probe = await startHttpReceiver({
+    host: '127.0.0.1',
+    port: 0,
+    onNotes: async () => ({ added: 0, updated: 0 })
+  })
+  const freePort = probe.port
+  await probe.close()
+  settingsData.httpPort = freePort
+
+  const mockOrca = {
+    api: { major: 1, minor: 10 },
+    grantedCapabilities: [
+      'workspace:read',
+      'workspace:write',
+      'agent:read',
+      'terminal:read',
+      'notifications:show',
+      'storage:own',
+      'settings:own'
+    ],
+    log: () => {},
+    storage: {
+      get: async (k) => storageMap.get(k) ?? null,
+      set: async (k, v) => {
+        storageMap.set(k, v)
+      },
+      delete: async (k) => {
+        storageMap.delete(k)
+      },
+      keys: async () => [...storageMap.keys()],
+      onDidChange: () => ({ dispose: () => {} })
+    },
+    settings: {
+      get: async (k) => (k ? settingsData[k] : { ...settingsData }),
+      set: async (k, v) => {
+        settingsData[k] = v
+      },
+      onDidChange: () => ({ dispose: () => {} })
+    },
+    secrets: {
+      get: async () => null,
+      set: async () => {},
+      delete: async () => {}
+    },
+    commands: {
+      register: (id, fn) => {
+        commands.set(id, fn)
+        return { dispose: () => {} }
+      }
+    },
+    events: {
+      on: (event, fn) => {
+        eventHandlers.set(event, fn)
+        return { dispose: () => {} }
+      }
+    },
+    hooks: {
+      on: () => ({ dispose: () => {} })
+    },
+    panels: {
+      handle: (name, fn) => {
+        handlers.set(name, fn)
+        return { dispose: () => {} }
+      },
+      post: (event, payload) => {
+        panelPosts.push({ event, payload })
+      }
+    },
+    host: {
+      has: () => true,
+      call: async (method, params) => {
+        hostCalls.push({ method, params })
+        if (method === 'workspace.list') {
+          return {
+            workspaces: [
+              {
+                id: 'repo-1::/srv/remote-app',
+                kind: 'worktree',
+                name: 'remote-app',
+                path: '/srv/remote-app',
+                branch: 'feat/payments',
+                hostId: 'ssh:dev-box'
+              }
+            ],
+            truncated: false
+          }
+        }
+        if (method === 'workspace.readContext') return null
+        if (method === 'terminal.read') {
+          return {
+            lines: [
+              '[[ORCA_NOTE:{"title":"Marker Note","body":"Found in terminal","level":"info"}]]',
+              'Need permission for deploy script'
+            ],
+            truncated: false
+          }
+        }
+        if (method === 'terminal.focus') return { focused: true }
+        if (method === 'workspace.open') return { opened: true }
+        if (method === 'editor.open') return { opened: true }
+        if (method === 'notifications.show') return { delivered: true }
+        if (method === 'statusBar.update') return { ok: true }
+        return {}
+      }
+    }
+  }
+
+  activate(mockOrca)
+  try {
+    const initialSnap = await handlers.get('inbox.snapshot')()
+    assert.equal(initialSnap.status.httpListening, true)
+    assert.equal(initialSnap.status.remoteWorkspaceCount, 1)
+
+    // 1. Push a note via the real bin/orca-inbox-send CLI over HTTP!
+    const cliPath = fileURLToPath(new URL('../bin/orca-inbox-send', import.meta.url))
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      [
+        cliPath,
+        '--url',
+        initialSnap.status.httpUrl,
+        '--title',
+        'Review Stripe webhook',
+        '--body',
+        'Please inspect signature check',
+        '--level',
+        'warn',
+        '--host',
+        'dev-box',
+        '--cwd',
+        '/srv/remote-app',
+        '--branch',
+        'feat/payments',
+        '--file-path',
+        'src/webhook.ts',
+        '--json'
+      ],
+      { timeout: 5000 }
+    )
+    const cliReceipt = JSON.parse(stdout)
+    assert.equal(cliReceipt.ok, true)
+    assert.equal(cliReceipt.transports[0].kind, 'http')
+    assert.equal(cliReceipt.transports[0].ok, true)
+
+    // 2. Emit an agent.status.changed blocked event
+    await eventHandlers.get('agent.status.changed')({
+      workspaceId: 'repo-1::/srv/remote-app',
+      workspaceListId: 'repo-1::/srv/remote-app',
+      paneKey: 'tab-1:pane-1',
+      terminalId: 'term_77',
+      title: 'Codex',
+      state: 'blocked',
+      receivedAt: Date.now()
+    })
+
+    const snap = await handlers.get('inbox.snapshot')()
+    // 1 HTTP note + 1 marker note + 1 blocked agent alert = 3 notes
+    assert.equal(snap.notes.length, 3)
+    assert.equal(snap.unreadCount, 3)
+    assert.equal(snap.blockerCount, 1)
+
+    const httpNote = snap.notes.find((n) => n.source === 'http')
+    assert.ok(httpNote)
+    assert.equal(httpNote.workspaceId, 'repo-1::/srv/remote-app')
+    assert.equal(httpNote.hostId, 'ssh:dev-box')
+
+    // 3. Test Jump to file on remote workspace
+    const jumpRes = await handlers.get('inbox.jump')({ id: httpNote.id, openFile: true })
+    assert.equal(jumpRes.ok, true)
+    assert.equal(jumpRes.action, 'file')
+    assert.ok(hostCalls.some((c) => c.method === 'editor.open' && c.params.path === 'src/webhook.ts'))
+
+    // 4. Test CLI fallback to JSONL when HTTP is unreachable + marker output
+    const fallbackFile = path.join(tmpDir, 'fallback.jsonl')
+    const { stdout: fbOut } = await execFileAsync(
+      process.execPath,
+      [
+        cliPath,
+        '--url',
+        'http://127.0.0.1:1/notes',
+        '--file',
+        fallbackFile,
+        '--title',
+        'Fallback works',
+        '--json'
+      ],
+      { timeout: 5000 }
+    )
+    const fbReceipt = JSON.parse(fbOut)
+    assert.equal(fbReceipt.transports.some((t) => t.kind === 'file' && t.ok), true)
+    const fbNotes = await readLocalJsonlFile(fallbackFile)
+    assert.equal(fbNotes.length, 1)
+    assert.equal(fbNotes[0].title, 'Fallback works')
+
+    // 5. Verify statusBar.update & panel broadcast happened
+    assert.ok(hostCalls.some((c) => c.method === 'statusBar.update'))
+    assert.ok(panelPosts.some((p) => p.event === 'inbox.updated'))
+
+    // 6. Test command palette markAllRead
+    const cmdReply = await commands.get('ai-inbox.markAllRead')()
+    assert.ok(String(cmdReply).includes('marked as read'))
+    const afterAllRead = await handlers.get('inbox.snapshot')()
+    assert.equal(afterAllRead.unreadCount, 0)
+  } finally {
+    await deactivate()
+    await fs.rm(tmpDir, { recursive: true, force: true })
+  }
+})

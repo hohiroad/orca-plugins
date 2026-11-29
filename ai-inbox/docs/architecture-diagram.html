@@ -1,0 +1,1469 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Orca プラグイン図解 — リモート & ローカル AI 連絡ボード構成</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --bg-elevated: #111827;
+      --bg-card: #151e2e;
+      --bg-card-hover: #1b263b;
+      --bg-code: #0d1320;
+      --border: #243047;
+      --border-strong: #344563;
+      --text: #e6edf7;
+      --text-muted: #93a4be;
+      --text-dim: #64748b;
+      --accent: #38bdf8;
+      --accent-soft: rgba(56, 189, 248, 0.14);
+      --purple: #a78bfa;
+      --purple-soft: rgba(167, 139, 250, 0.14);
+      --green: #34d399;
+      --green-soft: rgba(52, 211, 153, 0.14);
+      --amber: #fbbf24;
+      --amber-soft: rgba(251, 191, 36, 0.14);
+      --rose: #fb7185;
+      --rose-soft: rgba(251, 113, 133, 0.14);
+      --shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+      --radius: 14px;
+      --radius-sm: 9px;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Segoe UI", sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    body.light {
+      --bg: #f4f7fb;
+      --bg-elevated: #ffffff;
+      --bg-card: #ffffff;
+      --bg-card-hover: #f8fafc;
+      --bg-code: #f1f5f9;
+      --border: #dbe3ef;
+      --border-strong: #bfd0e6;
+      --text: #0f172a;
+      --text-muted: #475569;
+      --text-dim: #64748b;
+      --accent: #0284c7;
+      --accent-soft: rgba(2, 132, 199, 0.12);
+      --purple: #7c3aed;
+      --purple-soft: rgba(124, 58, 237, 0.12);
+      --green: #059669;
+      --green-soft: rgba(5, 150, 105, 0.12);
+      --amber: #d97706;
+      --amber-soft: rgba(217, 119, 6, 0.12);
+      --rose: #e11d48;
+      --rose-soft: rgba(225, 29, 72, 0.12);
+      --shadow: 0 10px 28px rgba(15, 23, 42, 0.08);
+    }
+
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .container {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 28px 20px 64px;
+    }
+
+    /* Header */
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+      flex-wrap: wrap;
+      margin-bottom: 24px;
+    }
+
+    .title-group h1 {
+      margin: 0 0 6px;
+      font-size: clamp(1.35rem, 2.6vw, 1.9rem);
+      font-weight: 750;
+      letter-spacing: -0.02em;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .title-badge {
+      font-size: 0.72rem;
+      font-weight: 700;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      letter-spacing: 0.03em;
+    }
+
+    .subtitle {
+      margin: 0;
+      color: var(--text-muted);
+      font-size: 0.94rem;
+    }
+
+    .theme-btn {
+      background: var(--bg-card);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 8px 14px;
+      font-size: 0.84rem;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .theme-btn:hover {
+      border-color: var(--accent);
+      background: var(--bg-card-hover);
+    }
+
+    /* Pattern Selector Tabs */
+    .pattern-bar {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 18px;
+    }
+    @media (max-width: 900px) {
+      .pattern-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 540px) {
+      .pattern-bar { grid-template-columns: 1fr; }
+    }
+
+    .pattern-tab {
+      text-align: left;
+      background: var(--bg-card);
+      border: 1.5px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 12px 14px;
+      cursor: pointer;
+      color: var(--text);
+      transition: transform 0.12s, border-color 0.15s, background 0.15s, box-shadow 0.15s;
+      position: relative;
+    }
+    .pattern-tab:hover {
+      background: var(--bg-card-hover);
+      border-color: var(--border-strong);
+      transform: translateY(-1px);
+    }
+    .pattern-tab.active {
+      border-color: var(--accent);
+      background: linear-gradient(180deg, var(--accent-soft), transparent 85%), var(--bg-card);
+      box-shadow: 0 0 0 1px var(--accent);
+    }
+    .pattern-tab .tab-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 4px;
+    }
+    .pattern-tab .tab-num {
+      font-size: 0.72rem;
+      font-weight: 700;
+      font-family: var(--font-mono);
+      color: var(--accent);
+    }
+    .pattern-tab .tab-pill {
+      font-size: 0.68rem;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+    }
+    .pill-green { background: var(--green-soft); color: var(--green); }
+    .pill-blue { background: var(--accent-soft); color: var(--accent); }
+    .pill-purple { background: var(--purple-soft); color: var(--purple); }
+    .pill-amber { background: var(--amber-soft); color: var(--amber); }
+
+    .pattern-tab .tab-title {
+      font-size: 0.92rem;
+      font-weight: 700;
+      margin-bottom: 2px;
+    }
+    .pattern-tab .tab-desc {
+      font-size: 0.78rem;
+      color: var(--text-muted);
+      line-height: 1.4;
+    }
+
+    /* Banner explaining active pattern */
+    .pattern-summary {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--accent);
+      border-radius: var(--radius-sm);
+      padding: 14px 18px;
+      margin-bottom: 22px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .pattern-summary h2 {
+      margin: 0 0 4px;
+      font-size: 1.02rem;
+      font-weight: 700;
+    }
+    .pattern-summary p {
+      margin: 0;
+      font-size: 0.86rem;
+      color: var(--text-muted);
+    }
+    .summary-chips {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .chip {
+      font-size: 0.75rem;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+      white-space: nowrap;
+    }
+    .chip strong { color: var(--text); }
+
+    /* Section Card */
+    .section {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px;
+      margin-bottom: 22px;
+      box-shadow: var(--shadow);
+    }
+    .section-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
+    }
+    .section-title {
+      margin: 0;
+      font-size: 1.05rem;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .section-sub {
+      font-size: 0.82rem;
+      color: var(--text-muted);
+    }
+
+    /* Main SVG Architecture Diagram */
+    .diagram-wrap {
+      width: 100%;
+      overflow-x: auto;
+      padding-bottom: 6px;
+    }
+    svg.arch-svg {
+      width: 100%;
+      min-width: 960px;
+      height: auto;
+      display: block;
+    }
+
+    .svg-box {
+      fill: var(--bg-card);
+      stroke: var(--border-strong);
+      stroke-width: 1.5;
+      transition: opacity 0.25s, stroke 0.25s, stroke-width 0.25s;
+    }
+    .svg-zone {
+      fill: var(--bg-code);
+      stroke: var(--border);
+      stroke-width: 1.5;
+      stroke-dasharray: 6 5;
+    }
+    .svg-title {
+      fill: var(--text);
+      font-family: var(--font-sans);
+      font-weight: 700;
+      font-size: 13px;
+    }
+    .svg-label {
+      fill: var(--text-muted);
+      font-family: var(--font-sans);
+      font-size: 11.2px;
+    }
+    .svg-mono {
+      fill: var(--accent);
+      font-family: var(--font-mono);
+      font-size: 10.6px;
+    }
+    .svg-zone-title {
+      fill: var(--text-muted);
+      font-family: var(--font-sans);
+      font-weight: 700;
+      font-size: 12px;
+      letter-spacing: 0.03em;
+    }
+
+    /* Flow paths */
+    .flow-group {
+      transition: opacity 0.25s ease;
+    }
+    .flow-group.dimmed {
+      opacity: 0.14;
+    }
+    .flow-path {
+      fill: none;
+      stroke-width: 2.6;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    .flow-animated {
+      stroke-dasharray: 7 7;
+      animation: dashFlow 1.1s linear infinite;
+    }
+    @keyframes dashFlow {
+      from { stroke-dashoffset: 28; }
+      to { stroke-dashoffset: 0; }
+    }
+
+    .node-highlight {
+      transition: opacity 0.25s, filter 0.25s;
+    }
+    .node-highlight.dimmed {
+      opacity: 0.35;
+    }
+
+    /* Two-column lower area: Interactive UI Mockup + Sandbox Boundary */
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1.35fr 0.95fr;
+      gap: 20px;
+      margin-bottom: 22px;
+    }
+    @media (max-width: 1020px) {
+      .grid-2 { grid-template-columns: 1fr; }
+    }
+
+    /* Orca Desktop Interactive Mockup */
+    .orca-window {
+      border: 1px solid var(--border-strong);
+      border-radius: 12px;
+      overflow: hidden;
+      background: var(--bg-code);
+      display: flex;
+      flex-direction: column;
+      min-height: 440px;
+    }
+    .orca-titlebar {
+      background: var(--bg-card);
+      border-bottom: 1px solid var(--border);
+      padding: 8px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 0.76rem;
+      color: var(--text-muted);
+    }
+    .window-dots {
+      display: flex;
+      gap: 6px;
+    }
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+    }
+    .dot-r { background: #ef4444; }
+    .dot-y { background: #f59e0b; }
+    .dot-g { background: #10b981; }
+
+    .orca-body {
+      display: grid;
+      grid-template-columns: 185px 1fr 270px;
+      flex: 1;
+      min-height: 360px;
+    }
+    @media (max-width: 720px) {
+      .orca-body { grid-template-columns: 1fr; }
+    }
+
+    /* Left Sidebar */
+    .orca-left {
+      background: var(--bg-elevated);
+      border-right: 1px solid var(--border);
+      padding: 10px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .pane-label {
+      font-size: 0.68rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-dim);
+      padding: 2px 6px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .ws-item {
+      border: 1px solid transparent;
+      border-radius: 8px;
+      padding: 7px 8px;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s;
+    }
+    .ws-item:hover { background: var(--bg-card-hover); }
+    .ws-item.active {
+      background: var(--accent-soft);
+      border-color: rgba(56, 189, 248, 0.45);
+    }
+    .ws-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 0.78rem;
+      font-weight: 600;
+    }
+    .ws-host {
+      font-size: 0.66rem;
+      font-family: var(--font-mono);
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: var(--bg-code);
+      color: var(--text-muted);
+      border: 1px solid var(--border);
+    }
+    .ws-comment {
+      font-size: 0.7rem;
+      color: var(--text-muted);
+      margin-top: 3px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .unread-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--accent);
+      display: inline-block;
+      flex-shrink: 0;
+    }
+
+    /* Center Workspace Pane */
+    .orca-center {
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      background: var(--bg-code);
+      min-width: 0;
+    }
+    .center-tab {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 8px;
+      font-size: 0.78rem;
+    }
+    .center-terminal {
+      flex: 1;
+      background: rgba(0, 0, 0, 0.25);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      color: var(--text-muted);
+      overflow-y: auto;
+      line-height: 1.55;
+    }
+    body.light .center-terminal {
+      background: #0f172a;
+      color: #cbd5e1;
+    }
+    .term-ok { color: #34d399; }
+    .term-warn { color: #fbbf24; }
+    .term-accent { color: #38bdf8; }
+    .jump-flash {
+      animation: flashRing 0.9s ease;
+    }
+    @keyframes flashRing {
+      0% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.8); border-color: var(--accent); }
+      100% { box-shadow: 0 0 0 10px rgba(56, 189, 248, 0); border-color: var(--border); }
+    }
+
+    /* Right Plugin Panel */
+    .orca-right {
+      background: var(--bg-elevated);
+      border-left: 1px solid var(--border);
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .panel-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+    }
+    .panel-title {
+      font-size: 0.82rem;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .panel-filters {
+      display: flex;
+      gap: 4px;
+    }
+    .mini-btn {
+      font-size: 0.69rem;
+      padding: 3px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text-muted);
+      cursor: pointer;
+      font-weight: 600;
+    }
+    .mini-btn.active, .mini-btn:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+      background: var(--accent-soft);
+    }
+
+    .inbox-list {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      flex: 1;
+      overflow-y: auto;
+    }
+    .inbox-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 9px;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .inbox-card:hover {
+      border-color: var(--accent);
+      background: var(--bg-card-hover);
+    }
+    .inbox-card.unread {
+      border-left: 3px solid var(--accent);
+    }
+    .inbox-card.warn.unread {
+      border-left-color: var(--amber);
+    }
+    .inbox-card.done.unread {
+      border-left-color: var(--green);
+    }
+    .inbox-card.read {
+      opacity: 0.68;
+    }
+    .inbox-meta {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 3px;
+    }
+    .inbox-tag {
+      font-size: 0.65rem;
+      font-weight: 700;
+      padding: 1px 6px;
+      border-radius: 4px;
+    }
+    .inbox-time {
+      font-size: 0.66rem;
+      color: var(--text-dim);
+    }
+    .inbox-title {
+      font-size: 0.78rem;
+      font-weight: 700;
+      margin-bottom: 2px;
+    }
+    .inbox-body {
+      font-size: 0.72rem;
+      color: var(--text-muted);
+      line-height: 1.4;
+      margin-bottom: 5px;
+    }
+    .inbox-actions {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 0.67rem;
+      color: var(--text-dim);
+    }
+    .inbox-actions button {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+      border-radius: 5px;
+      padding: 2px 6px;
+      font-size: 0.65rem;
+      cursor: pointer;
+    }
+    .inbox-actions button:hover {
+      color: var(--text);
+      border-color: var(--accent);
+    }
+
+    /* Status bar */
+    .orca-statusbar {
+      background: var(--bg-card);
+      border-top: 1px solid var(--border);
+      padding: 5px 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 0.72rem;
+      color: var(--text-muted);
+    }
+    .status-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: 5px;
+      font-weight: 700;
+      background: var(--amber-soft);
+      color: var(--amber);
+      cursor: pointer;
+    }
+    .status-badge.clear {
+      background: var(--green-soft);
+      color: var(--green);
+    }
+
+    /* Sandbox & Capability Breakdown */
+    .boundary-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .layer-box {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 13px 14px;
+      background: var(--bg-card);
+    }
+    .layer-box.worker {
+      border-top: 3px solid var(--purple);
+    }
+    .layer-box.panel {
+      border-top: 3px solid var(--accent);
+    }
+    .layer-box.host {
+      border-top: 3px solid var(--green);
+    }
+    .layer-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+    .layer-head strong {
+      font-size: 0.88rem;
+    }
+    .layer-tag {
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      padding: 2px 7px;
+      border-radius: 5px;
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+    }
+    .layer-list {
+      margin: 0;
+      padding-left: 18px;
+      font-size: 0.8rem;
+      color: var(--text-muted);
+    }
+    .layer-list li { margin-bottom: 3px; }
+    .layer-list code {
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      background: var(--bg-code);
+      padding: 1px 5px;
+      border-radius: 4px;
+      color: var(--text);
+    }
+    .ipc-connector {
+      text-align: center;
+      font-family: var(--font-mono);
+      font-size: 0.73rem;
+      color: var(--text-muted);
+      padding: 2px 0;
+    }
+
+    /* Comparison Table */
+    .table-wrap {
+      overflow-x: auto;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.84rem;
+      min-width: 720px;
+    }
+    th, td {
+      padding: 11px 12px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      font-size: 0.76rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-muted);
+      background: var(--bg-card);
+    }
+    tr.active-row {
+      background: var(--accent-soft);
+    }
+    tr:hover td {
+      background: var(--bg-card-hover);
+    }
+    tr.active-row:hover td {
+      background: var(--accent-soft);
+    }
+    .mark-ok { color: var(--green); font-weight: 700; }
+    .mark-mid { color: var(--amber); font-weight: 700; }
+    .mark-no { color: var(--rose); font-weight: 700; }
+
+    .footer-note {
+      margin-top: 14px;
+      font-size: 0.8rem;
+      color: var(--text-dim);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="title-group">
+        <h1>
+          Orca AI 連絡ボード構成図
+          <span class="title-badge">Remote × Local Desktop</span>
+        </h1>
+        <p class="subtitle">
+          リモートワークスペース上の AI からの連絡事項を、ローカル Orca の右サイドバー＆ステータスバーへ集約する仕組み
+        </p>
+      </div>
+      <button class="theme-btn" id="themeToggle" type="button">☀️ ライト切替</button>
+    </header>
+
+    <!-- Pattern Selector -->
+    <div class="pattern-bar" role="tablist" aria-label="連携パターン切替">
+      <button class="pattern-tab active" data-pattern="hybrid" type="button">
+        <div class="tab-top">
+          <span class="tab-num">PATTERN 4</span>
+          <span class="tab-pill pill-green">おすすめ</span>
+        </div>
+        <div class="tab-title">ハイブリッド型（全部入り）</div>
+        <div class="tab-desc">明示メモ（Push/Pull）＋ エージェント停止自動検知を 1 つの受信箱へ</div>
+      </button>
+
+      <button class="pattern-tab" data-pattern="api" type="button">
+        <div class="tab-top">
+          <span class="tab-num">PATTERN 2</span>
+          <span class="tab-pill pill-blue">追加NW不要</span>
+        </div>
+        <div class="tab-title">Orca Host API 完結型</div>
+        <div class="tab-desc">agent.status.changed ＋ terminal.read で自動収集・マーカー抽出</div>
+      </button>
+
+      <button class="pattern-tab" data-pattern="bridge" type="button">
+        <div class="tab-top">
+          <span class="tab-num">PATTERN 3</span>
+          <span class="tab-pill pill-purple">Chat型も確実</span>
+        </div>
+        <div class="tab-title">SSH Pull / HTTP Push 型</div>
+        <div class="tab-desc">Node ワーカーが SSH 経由で取得、または Tailscale/Tunnel で POST 受信</div>
+      </button>
+
+      <button class="pattern-tab" data-pattern="builtin" type="button">
+        <div class="tab-top">
+          <span class="tab-num">PATTERN 1</span>
+          <span class="tab-pill pill-amber">プラグイン不要</span>
+        </div>
+        <div class="tab-title">標準 Worktree Comment</div>
+        <div class="tab-desc">orca worktree set --comment --unread で左サイドバーに 1 行表示</div>
+      </button>
+    </div>
+
+    <!-- Dynamic Summary Banner -->
+    <div class="pattern-summary" id="patternSummary">
+      <div>
+        <h2 id="summaryTitle">パターン4：ハイブリッド型（明示メモ ＋ 自動検知）</h2>
+        <p id="summaryDesc">
+          普段は AI が「申し送り・要確認事項」を明示的に書き込み（CLI型/Chat型両対応）、さらに Orca のイベント監視で <code>blocked</code> / <code>done</code> になったエージェントも自動で同じ右サイドバーへ集約します。
+        </p>
+      </div>
+      <div class="summary-chips" id="summaryChips">
+        <span class="chip"><strong>対応AI:</strong> CLI型 & Chat型</span>
+        <span class="chip"><strong>表示先:</strong> 右サイドバー + ステータスバー</span>
+        <span class="chip"><strong>ジャンプ:</strong> クリックで即フォーカス</span>
+      </div>
+    </div>
+
+    <!-- Main Architecture Diagram -->
+    <section class="section">
+      <div class="section-header">
+        <h2 class="section-title">1. リモート ⇔ ローカル全体アーキテクチャ</h2>
+        <span class="section-sub">上のパターンタブを切り替えると、データ経路がハイライトされます</span>
+      </div>
+
+      <div class="diagram-wrap">
+        <svg class="arch-svg" viewBox="0 0 1120 490" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <marker id="arrow-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8" />
+            </marker>
+            <marker id="arrow-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#a78bfa" />
+            </marker>
+            <marker id="arrow-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24" />
+            </marker>
+            <marker id="arrow-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399" />
+            </marker>
+          </defs>
+
+          <!-- ZONE 1: REMOTE -->
+          <rect x="16" y="18" width="320" height="454" rx="14" class="svg-zone" />
+          <text x="34" y="42" class="svg-zone-title">REMOTE HOST（SSH / Paired orca serve）</text>
+
+          <!-- Remote Workspace 1: CLI Agent -->
+          <g class="node-highlight" data-nodes="api hybrid bridge builtin">
+            <rect x="34" y="62" width="284" height="114" rx="10" class="svg-box" />
+            <text x="50" y="86" class="svg-title">🖥️ Remote Workspace A（CLI型 AI）</text>
+            <text x="50" y="106" class="svg-label">Claude Code / Codex / ターミナル実行</text>
+            <text x="50" y="128" class="svg-mono">• 状態変化 (working / blocked / done)</text>
+            <text x="50" y="146" class="svg-mono">• 出力例: [[ORCA_NOTE:{"title":"..."}]]</text>
+            <text x="50" y="164" class="svg-mono">• orca worktree set --comment --unread</text>
+          </g>
+
+          <!-- Remote Workspace 2: Chat Agent -->
+          <g class="node-highlight" data-nodes="bridge hybrid builtin">
+            <rect x="34" y="196" width="284" height="106" rx="10" class="svg-box" />
+            <text x="50" y="220" class="svg-title">💬 Remote Workspace B（Chat型 AI）</text>
+            <text x="50" y="240" class="svg-label">Antigravity / Orca Native Chat 等</text>
+            <text x="50" y="262" class="svg-mono">• ツール/コマンドでメモを書き出し</text>
+            <text x="50" y="280" class="svg-mono">  (CLI / Skill / MCP どれでも可)</text>
+          </g>
+
+          <!-- Remote Storage / Endpoint -->
+          <g class="node-highlight" data-nodes="bridge hybrid">
+            <rect x="34" y="324" width="284" height="126" rx="10" class="svg-box" style="stroke: #a78bfa;" />
+            <text x="50" y="348" class="svg-title">📝 連絡データの送信元（リモート側）</text>
+            <text x="50" y="370" class="svg-label">以下のいずれかで記録・送信：</text>
+            <text x="50" y="392" class="svg-mono">A) ~/.orca/ai-inbox.jsonl に追記</text>
+            <text x="50" y="410" class="svg-mono">B) ローカルへ HTTP POST</text>
+            <text x="50" y="428" class="svg-label">   (Tailscale / SSH RemoteForward -R)</text>
+          </g>
+
+          <!-- ZONE 2: TRANSPORT / BRIDGE -->
+          <rect x="366" y="18" width="214" height="454" rx="14" class="svg-zone" />
+          <text x="384" y="42" class="svg-zone-title">SYNC / 通信経路</text>
+
+          <!-- Transport 1: Orca Built-in Sync -->
+          <g class="node-highlight" data-nodes="builtin">
+            <rect x="382" y="68" width="182" height="76" rx="10" class="svg-box" style="stroke: #fbbf24;" />
+            <text x="396" y="92" class="svg-title">① Orca 標準同期</text>
+            <text x="396" y="111" class="svg-label">worktree メタデータ同期</text>
+            <text x="396" y="129" class="svg-mono">comment + unread</text>
+          </g>
+
+          <!-- Transport 2: Orca Host API Bridge -->
+          <g class="node-highlight" data-nodes="api hybrid">
+            <rect x="382" y="176" width="182" height="106" rx="10" class="svg-box" style="stroke: #38bdf8;" />
+            <text x="396" y="200" class="svg-title">② Orca 既存接続</text>
+            <text x="396" y="219" class="svg-label">追加のポート開放不要</text>
+            <text x="396" y="241" class="svg-mono">• agent.status.changed</text>
+            <text x="396" y="258" class="svg-mono">• workspace.list</text>
+            <text x="396" y="274" class="svg-mono">• terminal.read</text>
+          </g>
+
+          <!-- Transport 3: SSH / Tailscale / Tunnel -->
+          <g class="node-highlight" data-nodes="bridge hybrid">
+            <rect x="382" y="324" width="182" height="126" rx="10" class="svg-box" style="stroke: #a78bfa;" />
+            <text x="396" y="348" class="svg-title">③ SSH / HTTP 経路</text>
+            <text x="396" y="368" class="svg-label">ワーカー(Node.js)直結</text>
+            <text x="396" y="390" class="svg-mono">• Pull: ssh cat jsonl</text>
+            <text x="396" y="408" class="svg-mono">• Push: HTTP POST</text>
+            <text x="396" y="428" class="svg-label">長文・構造化JSONも自由</text>
+          </g>
+
+          <!-- ZONE 3: LOCAL ORCA DESKTOP -->
+          <rect x="610" y="18" width="494" height="454" rx="14" class="svg-zone" />
+          <text x="628" y="42" class="svg-zone-title">LOCAL PC（Orca Desktop App — プラグイン実行ホスト）</text>
+
+          <!-- Local Orca Builtin Left Sidebar -->
+          <g class="node-highlight" data-nodes="builtin hybrid api bridge">
+            <rect x="630" y="62" width="454" height="68" rx="10" class="svg-box" />
+            <text x="646" y="86" class="svg-title">📋 左サイドバー（Orca 標準 UI）</text>
+            <text x="646" y="106" class="svg-label">各ワークスペースカードに 1行コメント ＋ 未読ドット表示（標準機能）</text>
+          </g>
+
+          <!-- Local Plugin Worker -->
+          <g class="node-highlight" data-nodes="api bridge hybrid">
+            <rect x="630" y="156" width="222" height="178" rx="10" class="svg-box" style="stroke: #a78bfa;" />
+            <text x="646" y="180" class="svg-title">⚙️ Plugin Worker</text>
+            <text x="646" y="198" class="svg-mono">trusted-worker (Node.js)</text>
+            <text x="646" y="220" class="svg-label">• 連絡事項を受信 / 抽出</text>
+            <text x="646" y="238" class="svg-label">• orca.storage に永続化</text>
+            <text x="646" y="256" class="svg-label">• statusBar.update 更新</text>
+            <text x="646" y="274" class="svg-label">• notifications.show 通知</text>
+            <text x="646" y="294" class="svg-mono">• workspace.open /</text>
+            <text x="646" y="310" class="svg-mono">  terminal.focus で移動</text>
+          </g>
+
+          <!-- Local Plugin Panel -->
+          <g class="node-highlight" data-nodes="api bridge hybrid">
+            <rect x="878" y="156" width="206" height="178" rx="10" class="svg-box" style="stroke: #38bdf8;" />
+            <text x="894" y="180" class="svg-title">📌 右サイドバーパネル</text>
+            <text x="894" y="198" class="svg-mono">sandboxed-ui (TSX)</text>
+            <text x="894" y="220" class="svg-label">• 未読 / ピン / タグ絞り込み</text>
+            <text x="894" y="238" class="svg-label">• ホスト横断で一覧表示</text>
+            <text x="894" y="256" class="svg-label">  (local / ssh / runtime)</text>
+            <text x="894" y="276" class="svg-label">• 既読・アーカイブ操作</text>
+            <text x="894" y="296" class="svg-label">• クリック → 該当WSへ</text>
+            <text x="894" y="314" class="svg-mono">  plugin.request('jump')</text>
+          </g>
+
+          <!-- Status bar + Notification -->
+          <g class="node-highlight" data-nodes="api bridge hybrid">
+            <rect x="630" y="362" width="454" height="88" rx="10" class="svg-box" style="stroke: #34d399;" />
+            <text x="646" y="388" class="svg-title">🔔 下部ステータスバー ＆ デスクトップ通知</text>
+            <text x="646" y="410" class="svg-label">• ステータスバーに常時「AI連絡 3件」バッジ表示（クリックでパネルを開く）</text>
+            <text x="646" y="430" class="svg-label">• 重要度が高い連絡（ブロッカー/承認待ち）だけ OS 通知を出すことも可能</text>
+          </g>
+
+          <!-- FLOW ARROWS -->
+          <!-- Builtin flow (Pattern 1) -->
+          <g class="flow-group" data-flow="builtin">
+            <path d="M 318 96 L 382 96" class="flow-path flow-animated" stroke="#fbbf24" marker-end="url(#arrow-amber)" />
+            <path d="M 564 96 L 630 96" class="flow-path flow-animated" stroke="#fbbf24" marker-end="url(#arrow-amber)" />
+          </g>
+
+          <!-- Host API flow (Pattern 2 & Hybrid) -->
+          <g class="flow-group" data-flow="api hybrid">
+            <path d="M 318 142 C 350 142, 350 218, 382 218" class="flow-path flow-animated" stroke="#38bdf8" marker-end="url(#arrow-blue)" />
+            <path d="M 564 226 L 630 226" class="flow-path flow-animated" stroke="#38bdf8" marker-end="url(#arrow-blue)" />
+          </g>
+
+          <!-- SSH / HTTP flow (Pattern 3 & Hybrid) -->
+          <g class="flow-group" data-flow="bridge hybrid">
+            <path d="M 176 302 L 176 324" class="flow-path" stroke="#a78bfa" marker-end="url(#arrow-purple)" />
+            <path d="M 318 386 L 382 386" class="flow-path flow-animated" stroke="#a78bfa" marker-end="url(#arrow-purple)" />
+            <path d="M 564 386 C 594 386, 594 274, 630 274" class="flow-path flow-animated" stroke="#a78bfa" marker-end="url(#arrow-purple)" />
+          </g>
+
+          <!-- Worker <-> Panel & StatusBar (Pattern 2, 3, Hybrid) -->
+          <g class="flow-group" data-flow="api bridge hybrid">
+            <path d="M 852 225 L 878 225" class="flow-path flow-animated" stroke="#34d399" marker-end="url(#arrow-green)" />
+            <path d="M 878 265 L 852 265" class="flow-path" stroke="#38bdf8" marker-end="url(#arrow-blue)" />
+            <path d="M 741 334 L 741 362" class="flow-path flow-animated" stroke="#34d399" marker-end="url(#arrow-green)" />
+          </g>
+        </svg>
+      </div>
+    </section>
+
+    <!-- Interactive Mockup + Sandbox Boundary -->
+    <div class="grid-2">
+      <!-- Interactive Orca UI Preview -->
+      <section class="section" style="margin-bottom: 0;">
+        <div class="section-header">
+          <h2 class="section-title">2. ローカル Orca 画面イメージ（操作できます）</h2>
+          <span class="section-sub">右の連絡カードをクリックすると該当ワークスペースへジャンプします</span>
+        </div>
+
+        <div class="orca-window">
+          <div class="orca-titlebar">
+            <div class="window-dots">
+              <span class="dot dot-r"></span>
+              <span class="dot dot-y"></span>
+              <span class="dot dot-g"></span>
+            </div>
+            <span>Orca Desktop — Local</span>
+            <span style="font-family: var(--font-mono); font-size: 0.7rem;">my-ai-inbox v0.1</span>
+          </div>
+
+          <div class="orca-body">
+            <!-- Left Sidebar -->
+            <div class="orca-left">
+              <div class="pane-label">
+                <span>Workspaces</span>
+                <span>左サイドバー</span>
+              </div>
+              <div class="ws-item active" data-ws="ws-remote-api">
+                <div class="ws-row">
+                  <span>api-refactor</span>
+                  <span class="unread-dot" title="unread"></span>
+                </div>
+                <div style="margin-top: 2px;"><span class="ws-host">ssh:dev-box</span></div>
+                <div class="ws-comment">PR準備完了・マイグレーション要確認</div>
+              </div>
+
+              <div class="ws-item" data-ws="ws-remote-ui">
+                <div class="ws-row">
+                  <span>dashboard-v2</span>
+                  <span class="unread-dot" title="unread"></span>
+                </div>
+                <div style="margin-top: 2px;"><span class="ws-host">runtime:gpu-srv</span></div>
+                <div class="ws-comment">権限確認で停止中</div>
+              </div>
+
+              <div class="ws-item" data-ws="ws-local">
+                <div class="ws-row">
+                  <span>my-best-plugin</span>
+                </div>
+                <div style="margin-top: 2px;"><span class="ws-host">local</span></div>
+                <div class="ws-comment">設計検討中</div>
+              </div>
+            </div>
+
+            <!-- Center Pane -->
+            <div class="orca-center">
+              <div class="center-tab">
+                <strong id="centerWsTitle">api-refactor (ssh:dev-box)</strong>
+                <span class="chip" id="centerJumpStatus" style="padding: 2px 8px; font-size: 0.7rem;">アクティブ</span>
+              </div>
+              <div class="center-terminal" id="centerTerminal">
+                <div><span class="term-accent">$</span> claude</div>
+                <div>✓ schema.sql の差分を生成しました</div>
+                <div><span class="term-warn">⚠ 本番DBに影響するため、実行前に確認が必要です</span></div>
+                <div><span class="term-ok">→ AI連絡ボードに詳細を送信済み (3分前)</span></div>
+              </div>
+            </div>
+
+            <!-- Right Plugin Panel -->
+            <div class="orca-right">
+              <div class="panel-header">
+                <span class="panel-title">🔔 AI 連絡ボード</span>
+                <div class="panel-filters">
+                  <button class="mini-btn active" data-filter="all" type="button">すべて</button>
+                  <button class="mini-btn" data-filter="unread" type="button">未読</button>
+                </div>
+              </div>
+
+              <div class="inbox-list" id="inboxList"></div>
+            </div>
+          </div>
+
+          <div class="orca-statusbar">
+            <span>Host: local + 2 remote</span>
+            <span class="status-badge" id="statusBarBadge">🔔 AI連絡 3件</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Plugin Security / Process Boundary -->
+      <section class="section" style="margin-bottom: 0;">
+        <div class="section-header">
+          <h2 class="section-title">3. プラグイン内部の役割分担</h2>
+          <span class="section-sub">Orca の実行プロファイルと権限境界</span>
+        </div>
+
+        <div class="boundary-stack">
+          <div class="layer-box panel">
+            <div class="layer-head">
+              <strong>UI レイヤー（右サイドバー）</strong>
+              <span class="layer-tag">sandboxed-ui</span>
+            </div>
+            <ul class="layer-list">
+              <li><code>src/panel.tsx</code>（TSX Components / ビルド不要）</li>
+              <li><code>Card</code>, <code>List</code>, <code>Badge</code>, <code>RelativeTime</code> 等でネイティブ描画</li>
+              <li>ネットワーク通信・ファイル直接読み取りは<strong>不可</strong></li>
+              <li>操作時は <code>plugin.request(...)</code> でワーカーへ依頼</li>
+            </ul>
+          </div>
+
+          <div class="ipc-connector">⇅ IPC（plugin.request / orca.panels.post / storage:own）</div>
+
+          <div class="layer-box worker">
+            <div class="layer-head">
+              <strong>Worker レイヤー（裏方の頭脳）</strong>
+              <span class="layer-tag">trusted-worker</span>
+            </div>
+            <ul class="layer-list">
+              <li><code>src/worker.ts</code>（ローカルの Node.js プロセス）</li>
+              <li>リモートからの連絡収集（Host API / SSH / HTTP）</li>
+              <li><code>orca.storage</code> への保存・既読状態管理</li>
+              <li><code>statusBar.update</code> で下部バッジ件数をリアルタイム更新</li>
+            </ul>
+          </div>
+
+          <div class="ipc-connector">⇅ Orca Host API（ユーザー承認済み Capability のみ）</div>
+
+          <div class="layer-box host">
+            <div class="layer-head">
+              <strong>必要な最小 Capability 例</strong>
+              <span class="layer-tag">orca-plugin.json</span>
+            </div>
+            <ul class="layer-list">
+              <li><code>workspace:read</code> / <code>workspace:write</code>（一覧取得＆ジャンプ）</li>
+              <li><code>agent:read</code>（<code>blocked</code> / <code>done</code> 検知）</li>
+              <li><code>terminal:read</code>（必要時のみ・ターミナル出力読み取り）</li>
+              <li><code>storage:own</code> / <code>notifications:show</code>（保存＆通知）</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- Comparison Matrix -->
+    <section class="section">
+      <div class="section-header">
+        <h2 class="section-title">4. 方式比較マトリクス</h2>
+        <span class="section-sub">用途と普段の AI の使い方で選べます</span>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>方式</th>
+              <th>リモート対応</th>
+              <th>CLI型 AI</th>
+              <th>Chat型 AI</th>
+              <th>長文・複数件</th>
+              <th>追加設定</th>
+              <th>特徴・向いている場面</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr data-row="builtin">
+              <td><strong>1. 標準 Worktree Comment</strong></td>
+              <td><span class="mark-ok">◎ 標準同期</span></td>
+              <td><span class="mark-ok">◎</span></td>
+              <td><span class="mark-ok">◎</span></td>
+              <td><span class="mark-no">✕ 1行のみ</span></td>
+              <td>不要</td>
+              <td>プラグイン開発ゼロ。各ワークスペースの「今の1行ステータス」だけ見たい時。</td>
+            </tr>
+            <tr data-row="api">
+              <td><strong>2. Orca Host API 完結型</strong></td>
+              <td><span class="mark-ok">◎ 既存接続</span></td>
+              <td><span class="mark-ok">◎</span></td>
+              <td><span class="mark-mid">△ 状態のみ</span></td>
+              <td><span class="mark-ok">◎</span></td>
+              <td>不要</td>
+              <td>ネットワーク設定不要で一番導入が楽。CLI エージェント中心なら最有力。</td>
+            </tr>
+            <tr data-row="bridge">
+              <td><strong>3. SSH Pull / HTTP Push 型</strong></td>
+              <td><span class="mark-ok">◎ 確実</span></td>
+              <td><span class="mark-ok">◎</span></td>
+              <td><span class="mark-ok">◎</span></td>
+              <td><span class="mark-ok">◎</span></td>
+              <td>SSH鍵 / Tailscale等</td>
+              <td>Chat型AIや自動化スクリプトからも構造化メモを確実に送れる。</td>
+            </tr>
+            <tr data-row="hybrid" class="active-row">
+              <td><strong>4. ハイブリッド型（おすすめ）</strong></td>
+              <td><span class="mark-ok">◎ 全ホスト</span></td>
+              <td><span class="mark-ok">◎</span></td>
+              <td><span class="mark-ok">◎</span></td>
+              <td><span class="mark-ok">◎</span></td>
+              <td>任意で追加</td>
+              <td>まずは 2（API完結）で動き始め、必要に応じて 3（SSH/HTTP）を足す段階構築が最適。</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="footer-note">
+        <span>※ `sidebarCards`（左サイドバーへのカード追加）は現行の Orca プラグイン仕様では予約枠のため、右サイドバーパネル＋ステータスバー構成が正式ルートです。</span>
+        <span>作成: Orca Plugin Architecture Diagram</span>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    // Pattern metadata
+    const PATTERNS = {
+      hybrid: {
+        title: "パターン4：ハイブリッド型（明示メモ ＋ 自動検知）",
+        desc: "普段は AI が「申し送り・要確認事項」を明示的に書き込み（CLI型/Chat型両対応）、さらに Orca のイベント監視で blocked / done になったエージェントも自動で同じ右サイドバーへ集約します。",
+        chips: [
+          ["対応AI", "CLI型 & Chat型"],
+          ["表示先", "右サイドバー + ステータスバー"],
+          ["ジャンプ", "クリックで即フォーカス"]
+        ]
+      },
+      api: {
+        title: "パターン2：Orca Host API 完結型（追加ネットワーク不要）",
+        desc: "Orca がすでに張っている SSH / paired server 接続だけを利用します。agent.status.changed で停止・完了を拾い、terminal.read で直近ログや [[ORCA_NOTE:...]] マーカーを抽出して右サイドバーに積みます。",
+        chips: [
+          ["対応AI", "主にターミナル CLI 型"],
+          ["追加設定", "ゼロ（プラグイン導入のみ）"],
+          ["API", "workspace.list / terminal.read"]
+        ]
+      },
+      bridge: {
+        title: "パターン3：SSH Pull / HTTP Push 型（Chat型 AI も確実）",
+        desc: "ローカルの Node.js ワーカーが SSH 経由でリモートの ~/.orca/ai-inbox.jsonl を読みに行く、または Tailscale / SSH RemoteForward 越しに HTTP POST を受け取ります。どんな AI からでも長文メモ・チェックリストを送れます。",
+        chips: [
+          ["対応AI", "CLI型 / Chat型 / Cron 全部"],
+          ["データ形式", "自由な JSON / Markdown"],
+          ["経路", "SSH Pull または HTTP Push"]
+        ]
+      },
+      builtin: {
+        title: "パターン1：Orca 標準 Worktree Comment（プラグイン不要）",
+        desc: "リモート側で orca worktree set --worktree active --comment '...' --unread を叩くだけで、ローカルの左サイドバーに 1 行ステータスと未読ドットがそのまま同期されます。",
+        chips: [
+          ["開発コスト", "ゼロ（今すぐ使える）"],
+          ["表示先", "左サイドバー（各WSに1行）"],
+          ["制限", "複数件の履歴・長文メモは不可"]
+        ]
+      }
+    };
+
+    const tabs = document.querySelectorAll(".pattern-tab");
+    const flowGroups = document.querySelectorAll(".flow-group");
+    const highlightNodes = document.querySelectorAll(".node-highlight");
+    const tableRows = document.querySelectorAll("tbody tr");
+
+    function selectPattern(key) {
+      tabs.forEach(t => t.classList.toggle("active", t.dataset.pattern === key));
+
+      flowGroups.forEach(g => {
+        const list = (g.dataset.flow || "").split(" ");
+        g.classList.toggle("dimmed", !list.includes(key));
+      });
+
+      highlightNodes.forEach(n => {
+        const list = (n.dataset.nodes || "").split(" ");
+        n.classList.toggle("dimmed", !list.includes(key));
+      });
+
+      tableRows.forEach(r => r.classList.toggle("active-row", r.dataset.row === key));
+
+      const meta = PATTERNS[key];
+      document.getElementById("summaryTitle").textContent = meta.title;
+      document.getElementById("summaryDesc").textContent = meta.desc;
+      document.getElementById("summaryChips").innerHTML = meta.chips
+        .map(([k, v]) => `<span class="chip"><strong>${k}:</strong> ${v}</span>`)
+        .join("");
+    }
+
+    tabs.forEach(tab => {
+      tab.addEventListener("click", () => selectPattern(tab.dataset.pattern));
+    });
+    tableRows.forEach(row => {
+      row.style.cursor = "pointer";
+      row.addEventListener("click", () => selectPattern(row.dataset.row));
+    });
+
+    // Interactive Orca Mockup Data
+    const WORKSPACES = {
+      "ws-remote-api": {
+        title: "api-refactor (ssh:dev-box)",
+        lines: [
+          '<span class="term-accent">$</span> claude',
+          '✓ schema.sql の差分を生成しました',
+          '<span class="term-warn">⚠ 本番DBに影響するため、実行前に確認が必要です</span>',
+          '<span class="term-ok">→ AI連絡ボードに詳細を送信済み (3分前)</span>'
+        ]
+      },
+      "ws-remote-ui": {
+        title: "dashboard-v2 (runtime:gpu-srv)",
+        lines: [
+          '<span class="term-accent">$</span> codex',
+          'Running Playwright visual regression suite...',
+          '<span class="term-warn">[blocked] コマンド実行の承認待ち: pnpm test:e2e</span>',
+          '<span class="term-accent">→ agent.status.changed により自動検知済み</span>'
+        ]
+      },
+      "ws-local": {
+        title: "my-best-plugin (local)",
+        lines: [
+          '<span class="term-accent">$</span> orca plugin validate . --json',
+          '<span class="term-ok">{"ok": true, "panels": ["ai-inbox"]}</span>',
+          'パネルのテスト 12/12 件パスしました'
+        ]
+      }
+    };
+
+    const INBOX_ITEMS = [
+      {
+        id: 1,
+        ws: "ws-remote-api",
+        host: "ssh:dev-box",
+        level: "warn",
+        tag: "要確認",
+        tagClass: "pill-amber",
+        time: "3分前",
+        title: "DBマイグレーション方針の確認",
+        body: "usersテーブルにNOT NULL列を追加する案で作成済み。デフォルト値の仕様だけ確認お願いします。",
+        unread: true
+      },
+      {
+        id: 2,
+        ws: "ws-remote-ui",
+        host: "runtime:gpu-srv",
+        level: "warn",
+        tag: "承認待ち",
+        tagClass: "pill-purple",
+        time: "8分前",
+        title: "Codex が権限承認で停止中",
+        body: "agent.status.changed (blocked) を自動検知。E2Eテストの実行許可待ちです。",
+        unread: true
+      },
+      {
+        id: 3,
+        ws: "ws-local",
+        host: "local",
+        level: "done",
+        tag: "完了報告",
+        tagClass: "pill-green",
+        time: "15分前",
+        title: "ユニットテスト全件パス",
+        body: "orca plugin test / check が通りました。デスクトップ側で読み込み確認できます。",
+        unread: true
+      }
+    ];
+
+    let currentFilter = "all";
+
+    function focusWorkspace(wsId, flash = true) {
+      document.querySelectorAll(".ws-item").forEach(el => {
+        el.classList.toggle("active", el.dataset.ws === wsId);
+      });
+      const ws = WORKSPACES[wsId];
+      document.getElementById("centerWsTitle").textContent = ws.title;
+      const term = document.getElementById("centerTerminal");
+      term.innerHTML = ws.lines.map(l => `<div>${l}</div>`).join("");
+      const badge = document.getElementById("centerJumpStatus");
+      if (flash) {
+        badge.textContent = "workspace.open() 実行";
+        term.classList.remove("jump-flash");
+        void term.offsetWidth;
+        term.classList.add("jump-flash");
+      }
+    }
+
+    function renderInbox() {
+      const list = document.getElementById("inboxList");
+      const visible = INBOX_ITEMS.filter(item => currentFilter === "all" || item.unread);
+      const unreadCount = INBOX_ITEMS.filter(i => i.unread).length;
+
+      const statusBadge = document.getElementById("statusBarBadge");
+      if (unreadCount > 0) {
+        statusBadge.textContent = `🔔 AI連絡 ${unreadCount}件`;
+        statusBadge.classList.remove("clear");
+      } else {
+        statusBadge.textContent = "✓ AI連絡 すべて既読";
+        statusBadge.classList.add("clear");
+      }
+
+      if (visible.length === 0) {
+        list.innerHTML = `<div style="text-align:center;color:var(--text-dim);font-size:0.78rem;padding:24px 8px;">未読の連絡事項はありません ✨</div>`;
+        return;
+      }
+
+      list.innerHTML = visible.map(item => `
+        <div class="inbox-card ${item.level} ${item.unread ? "unread" : "read"}" data-id="${item.id}" data-ws="${item.ws}">
+          <div class="inbox-meta">
+            <span class="inbox-tag ${item.tagClass}">${item.tag}</span>
+            <span class="inbox-time">${item.time}</span>
+          </div>
+          <div class="inbox-title">${item.title}</div>
+          <div class="inbox-body">${item.body}</div>
+          <div class="inbox-actions">
+            <span style="font-family: var(--font-mono);">${item.host}</span>
+            <button type="button" class="toggle-read-btn" data-id="${item.id}">
+              ${item.unread ? "既読にする" : "未読に戻す"}
+            </button>
+          </div>
+        </div>
+      `).join("");
+
+      list.querySelectorAll(".inbox-card").forEach(card => {
+        card.addEventListener("click", (e) => {
+          if (e.target.closest(".toggle-read-btn")) return;
+          focusWorkspace(card.dataset.ws, true);
+        });
+      });
+
+      list.querySelectorAll(".toggle-read-btn").forEach(btn => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const item = INBOX_ITEMS.find(i => i.id === Number(btn.dataset.id));
+          if (item) {
+            item.unread = !item.unread;
+            renderInbox();
+          }
+        });
+      });
+    }
+
+    document.querySelectorAll(".ws-item").forEach(el => {
+      el.addEventListener("click", () => focusWorkspace(el.dataset.ws, false));
+    });
+
+    document.querySelectorAll(".panel-filters .mini-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        currentFilter = btn.dataset.filter;
+        document.querySelectorAll(".panel-filters .mini-btn").forEach(b => b.classList.toggle("active", b === btn));
+        renderInbox();
+      });
+    });
+
+    document.getElementById("statusBarBadge").addEventListener("click", () => {
+      currentFilter = "unread";
+      document.querySelectorAll(".panel-filters .mini-btn").forEach(b => b.classList.toggle("active", b.dataset.filter === "unread"));
+      renderInbox();
+    });
+
+    // Theme toggle
+    const themeToggle = document.getElementById("themeToggle");
+    themeToggle.addEventListener("click", () => {
+      const isLight = document.body.classList.toggle("light");
+      themeToggle.textContent = isLight ? "🌙 ダーク切替" : "☀️ ライト切替";
+    });
+
+    // Initial render
+    selectPattern("hybrid");
+    renderInbox();
+  </script>
+</body>
+</html>
