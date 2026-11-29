@@ -11,7 +11,7 @@ This is a **public** multi-plugin repository for Orca plugins (`https://github.c
 - Always use generic placeholders in code, tests, docs, and manifest defaults/placeholders (e.g., `dev-box`, `/home/dev/work/app`, `example.com`).
 - Before committing, check `git diff` to ensure no local identifiers or secrets leaked into tracked files.
 
-## Commit Message Style
+## Commit Message Style & Specs
 
 Use Conventional Commits (`<prefix>: <summary>` or `<prefix>(<scope>): <summary>`):
 
@@ -27,6 +27,11 @@ Examples:
 - `feat(ai-inbox): add SSH pull target filtering`
 - `fix(ai-inbox): handle 413 payload limit without dropping socket`
 - `chore: add Dependabot auto-merge workflow`
+
+### Keep Specs in Commit Messages (No Spec Files)
+
+- **Do not write standalone spec, design, or plan files** (e.g., `SPEC.md`, `DESIGN.md`, `PLAN.md`, `docs/spec*.md`) into the repository.
+- Record specifications, design rationale, key behaviors, and trade-offs directly in the **commit message body** so the spec stays tied to the exact code change in Git history.
 
 ## Repository Layout & Pull Requests
 
