@@ -67,6 +67,7 @@ function parseArgs(argv) {
     workspace: '',
     cwd: process.cwd(),
     branch: '',
+    terminalId: process.env.ORCA_TERMINAL_HANDLE || '',
     dedupeKey: '',
     url: process.env.ORCA_INBOX_URL || '',
     token: process.env.ORCA_INBOX_TOKEN || '',
@@ -101,6 +102,7 @@ function parseArgs(argv) {
     else if (arg === '--workspace') opts.workspace = next()
     else if (arg === '--cwd') opts.cwd = next()
     else if (arg === '--branch') opts.branch = next()
+    else if (arg === '--terminal') opts.terminalId = next()
     else if (arg === '--key') opts.dedupeKey = next()
     else if (arg === '--url') opts.url = next()
     else if (arg === '--token') opts.token = next()
@@ -170,6 +172,7 @@ async function main() {
     workspaceName: opts.workspace || path.basename(cwd),
     workspacePath: cwd,
     branch: opts.branch || detectGitBranch(cwd),
+    terminalId: opts.terminalId || undefined,
     filePath: opts.filePath || undefined,
     agent: opts.agent || undefined,
     tags: opts.tags.length > 0 ? opts.tags : undefined,

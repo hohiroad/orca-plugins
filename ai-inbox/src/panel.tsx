@@ -9,6 +9,7 @@ import {
   Button,
   Callout,
   Card,
+  Code,
   Collapsible,
   EmptyState,
   Heading,
@@ -216,6 +217,14 @@ function renderNoteCard(note: InboxNote) {
   const canJump = Boolean(note.workspaceId || note.terminalId || note.workspacePath)
   const canOpenFile = Boolean(note.filePath && (note.workspaceId || note.workspacePath))
   const tone = levelTone(note.level)
+  const metaParts: string[] = []
+  if (note.workspaceName) {
+    metaParts.push(note.branch ? `${note.workspaceName} (${note.branch})` : note.workspaceName)
+  } else if (note.branch) {
+    metaParts.push(note.branch)
+  }
+  if (note.agent) metaParts.push(note.agent)
+  metaParts.push(`via ${sourceLabel(note.source)}`)
 
   return (
     <Box
@@ -227,40 +236,22 @@ function renderNoteCard(note: InboxNote) {
       radius="md"
       background="card"
     >
-      <Row justify="between" align="center" gap="xs" wrap>
+      <Row justify="between" align="center" gap="xs">
         <Row gap="xs" align="center" wrap>
           <Badge tone={tone}>{levelLabel(note.level)}</Badge>
-          <Badge tone="neutral">{sourceLabel(note.source)}</Badge>
-          <Badge tone="neutral">{hostText}</Badge>
-          {note.pinned ? <Badge tone="accent">Pinned</Badge> : null}
-          {!note.read && !note.archived ? <Badge tone="accent">Unread</Badge> : null}
+          <Code>{hostText}</Code>
         </Row>
         <RelativeTime at={note.createdAt} muted />
       </Row>
 
-      <Text weight="semibold" tone={note.read ? 'neutral' : undefined}>
+      <Text weight="semibold" muted={note.read}>
+        {!note.read && !note.archived ? <Text tone={tone}>{'● '}</Text> : null}
         {note.title}
       </Text>
 
-      {note.workspaceName || note.branch || note.agent ? (
-        <Row gap="xs" align="center" wrap>
-          {note.workspaceName ? (
-            <Text size="xs" muted>
-              {note.workspaceName}
-            </Text>
-          ) : null}
-          {note.branch ? (
-            <Text size="xs" muted>
-              {`(${note.branch})`}
-            </Text>
-          ) : null}
-          {note.agent ? (
-            <Text size="xs" muted>
-              {`· ${note.agent}`}
-            </Text>
-          ) : null}
-        </Row>
-      ) : null}
+      <Text size="xs" muted truncate>
+        {metaParts.join(' · ')}
+      </Text>
 
       {note.body ? <Markdown content={note.body} /> : null}
 
@@ -316,10 +307,10 @@ function renderNoteCard(note: InboxNote) {
           />
           <IconButton
             size="xs"
-            variant="ghost"
+            variant={note.pinned ? 'outline' : 'ghost'}
             icon="star"
             label={note.pinned ? 'Unpin' : 'Pin'}
-            tooltip={note.pinned ? 'Unpin note' : 'Pin note'}
+            tooltip={note.pinned ? 'Pinned (click to unpin)' : 'Pin note'}
             tone={note.pinned ? 'warning' : 'neutral'}
             onPress={() =>
               void runAction(() =>
@@ -526,31 +517,33 @@ export default function AIInboxPanel() {
           onChange={(v) => set(tabAtom, v)}
         >
           <Tab value="unread" label={`Unread (${snap.unreadCount})`} icon="bell">
-            {renderNoteList(filtered, 'unread')}
+            {activeTab === 'unread' ? renderNoteList(filtered, 'unread') : null}
           </Tab>
           <Tab value="all" label="All" icon="layers">
-            {renderNoteList(filtered, 'all')}
+            {activeTab === 'all' ? renderNoteList(filtered, 'all') : null}
           </Tab>
           <Tab value="pinned" label="Pinned" icon="star">
-            {renderNoteList(filtered, 'pinned')}
+            {activeTab === 'pinned' ? renderNoteList(filtered, 'pinned') : null}
           </Tab>
           <Tab value="archived" label="Archived" icon="folder">
-            <Stack gap="sm">
-              {filtered.length > 0 ? (
-                <Row justify="end">
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    tone="danger"
-                    icon="delete"
-                    onPress={() => void runAction(() => plugin.request('inbox.clearArchived', {}))}
-                  >
-                    Clear Archived
-                  </Button>
-                </Row>
-              ) : null}
-              {renderNoteList(filtered, 'archived')}
-            </Stack>
+            {activeTab === 'archived' ? (
+              <Stack gap="sm">
+                {filtered.length > 0 ? (
+                  <Row justify="end">
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      tone="danger"
+                      icon="delete"
+                      onPress={() => void runAction(() => plugin.request('inbox.clearArchived', {}))}
+                    >
+                      Clear Archived
+                    </Button>
+                  </Row>
+                ) : null}
+                {renderNoteList(filtered, 'archived')}
+              </Stack>
+            ) : null}
           </Tab>
         </Tabs>
       )}

@@ -14,6 +14,7 @@ test('captures blocked agent alerts, terminal markers, and jumps to remote works
       httpEnabled: false,
       localInboxFile: '',
       sshTargets: '',
+      discoverPairedEnvironments: false,
       autoCaptureAgentAlerts: true,
       scanTerminalMarkers: true,
       notifyOnPriority: 'warn'
@@ -92,7 +93,8 @@ test('adds manual note, marks read, and archives cleanly', async () => {
     settings: {
       httpEnabled: false,
       localInboxFile: '',
-      sshTargets: ''
+      sshTargets: '',
+      discoverPairedEnvironments: false
     },
     results: {
       'workspace.list': { workspaces: [], truncated: false },

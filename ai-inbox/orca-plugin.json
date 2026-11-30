@@ -118,6 +118,13 @@
         "placeholder": "dev-box\ngpu-box:/home/dev/.orca/ai-inbox.jsonl"
       },
       {
+        "key": "discoverPairedEnvironments",
+        "title": "Discover Paired Orca Environments",
+        "description": "Use the local Orca CLI to also discover and jump to workspaces on paired environments (e.g. WSL or remote Orca servers).",
+        "type": "boolean",
+        "default": true
+      },
+      {
         "key": "pollIntervalSec",
         "title": "Remote Sync Interval (seconds)",
         "description": "How often to poll remote SSH targets and check the local JSONL file.",

@@ -80,6 +80,7 @@ export interface PluginSettings {
   httpPort: number
   httpToken: string
   sshTargets: string
+  discoverPairedEnvironments: boolean
   pollIntervalSec: number
   autoCaptureAgentAlerts: boolean
   captureDoneAlerts: boolean
@@ -95,6 +96,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   httpPort: 39421,
   httpToken: '',
   sshTargets: '',
+  discoverPairedEnvironments: true,
   pollIntervalSec: 15,
   autoCaptureAgentAlerts: true,
   captureDoneAlerts: false,

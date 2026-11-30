@@ -65,22 +65,12 @@ export function createNoteFromInput(input: NewNoteInput, now = Date.now()): Inbo
       ? Math.floor(input.createdAt)
       : now
 
-  return {
+  const note: InboxNote = {
     id: cleanString(input.id, 80) ?? createNoteId(now),
-    dedupeKey: cleanString(input.dedupeKey, 200),
     title: effectiveTitle,
     body,
     level: normalizeLevel(input.level),
     source: normalizeSource(input.source),
-    hostId: cleanString(input.hostId, 120),
-    hostLabel: cleanString(input.hostLabel, 120),
-    workspaceId: cleanString(input.workspaceId, 260),
-    workspaceName: cleanString(input.workspaceName, 120),
-    workspacePath: cleanString(input.workspacePath, 400),
-    branch: cleanString(input.branch, 160),
-    terminalId: cleanString(input.terminalId, 160),
-    filePath: cleanString(input.filePath, 400),
-    agent: cleanString(input.agent, 64),
     tags: normalizeTags(input.tags),
     pinned: Boolean(input.pinned),
     read: false,
@@ -88,6 +78,29 @@ export function createNoteFromInput(input: NewNoteInput, now = Date.now()): Inbo
     createdAt,
     updatedAt: now
   }
+
+  const dedupeKey = cleanString(input.dedupeKey, 200)
+  if (dedupeKey !== undefined) note.dedupeKey = dedupeKey
+  const hostId = cleanString(input.hostId, 120)
+  if (hostId !== undefined) note.hostId = hostId
+  const hostLabel = cleanString(input.hostLabel, 120)
+  if (hostLabel !== undefined) note.hostLabel = hostLabel
+  const workspaceId = cleanString(input.workspaceId, 260)
+  if (workspaceId !== undefined) note.workspaceId = workspaceId
+  const workspaceName = cleanString(input.workspaceName, 120)
+  if (workspaceName !== undefined) note.workspaceName = workspaceName
+  const workspacePath = cleanString(input.workspacePath, 400)
+  if (workspacePath !== undefined) note.workspacePath = workspacePath
+  const branch = cleanString(input.branch, 160)
+  if (branch !== undefined) note.branch = branch
+  const terminalId = cleanString(input.terminalId, 160)
+  if (terminalId !== undefined) note.terminalId = terminalId
+  const filePath = cleanString(input.filePath, 400)
+  if (filePath !== undefined) note.filePath = filePath
+  const agent = cleanString(input.agent, 64)
+  if (agent !== undefined) note.agent = agent
+
+  return note
 }
 
 export function deserializeNotes(raw: unknown): InboxNote[] {
@@ -195,18 +208,18 @@ export function upsertNote(
       title: candidate.title,
       body: candidate.body || prev.body,
       level: candidate.level,
-      hostId: candidate.hostId ?? prev.hostId,
-      hostLabel: candidate.hostLabel ?? prev.hostLabel,
-      workspaceId: candidate.workspaceId ?? prev.workspaceId,
-      workspaceName: candidate.workspaceName ?? prev.workspaceName,
-      workspacePath: candidate.workspacePath ?? prev.workspacePath,
-      branch: candidate.branch ?? prev.branch,
-      terminalId: candidate.terminalId ?? prev.terminalId,
-      filePath: candidate.filePath ?? prev.filePath,
-      agent: candidate.agent ?? prev.agent,
       tags: candidate.tags.length > 0 ? candidate.tags : prev.tags,
       updatedAt: now
     }
+    if (candidate.hostId !== undefined) merged.hostId = candidate.hostId
+    if (candidate.hostLabel !== undefined) merged.hostLabel = candidate.hostLabel
+    if (candidate.workspaceId !== undefined) merged.workspaceId = candidate.workspaceId
+    if (candidate.workspaceName !== undefined) merged.workspaceName = candidate.workspaceName
+    if (candidate.workspacePath !== undefined) merged.workspacePath = candidate.workspacePath
+    if (candidate.branch !== undefined) merged.branch = candidate.branch
+    if (candidate.terminalId !== undefined) merged.terminalId = candidate.terminalId
+    if (candidate.filePath !== undefined) merged.filePath = candidate.filePath
+    if (candidate.agent !== undefined) merged.agent = candidate.agent
     const next = [...existing]
     next[matchIdx] = merged
     return { notes: pruneNotes(next, maxItems), added: null, updated: true }
@@ -225,8 +238,12 @@ export function setNoteField(
   patch: Partial<Pick<InboxNote, 'read' | 'pinned' | 'archived'>>,
   now = Date.now()
 ): InboxNote[] {
+  const cleanPatch: Partial<Pick<InboxNote, 'read' | 'pinned' | 'archived'>> = {}
+  if (patch.read !== undefined) cleanPatch.read = patch.read
+  if (patch.pinned !== undefined) cleanPatch.pinned = patch.pinned
+  if (patch.archived !== undefined) cleanPatch.archived = patch.archived
   return sortNotes(
-    notes.map((n) => (n.id === id ? { ...n, ...patch, updatedAt: now } : n))
+    notes.map((n) => (n.id === id ? { ...n, ...cleanPatch, updatedAt: now } : n))
   )
 }
 

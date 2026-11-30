@@ -31,6 +31,10 @@ import {
   parseSshTargets,
   pullSshTargets
 } from '../src/ingestors/ssh-pull.ts'
+import {
+  discoverPairedWorkspaces,
+  jumpViaPairedCli
+} from '../src/ingestors/orca-cli-bridge.ts'
 import activate, { deactivate } from '../src/worker.ts'
 
 const execFileAsync = promisify(execFile)
@@ -84,7 +88,12 @@ test('store: upsert deduplicates, preserves pins on prune, and computes counts',
   const deleted = deleteNote(cleared, cleared[0].id)
   assert.equal(deleted.length, 18)
 
-  // Serialization roundtrip
+  // Serialization roundtrip & strict JSON (no undefined values in note objects)
+  for (const n of deleted) {
+    for (const [k, v] of Object.entries(n)) {
+      assert.notEqual(v, undefined, `Note field "${k}" must not be undefined`)
+    }
+  }
   const roundtrip = deserializeNotes(JSON.parse(JSON.stringify(deleted)))
   assert.equal(roundtrip.length, deleted.length)
 
@@ -174,6 +183,36 @@ test('workspace-match: matches remote notes by nested path, host, and branch', (
   assert.equal(enriched.workspaceId, 'repo1::/home/dev/work/app')
   assert.equal(enriched.hostId, 'ssh:dev-box')
   assert.equal(enriched.workspaceName, 'app-remote')
+
+  // WSL Linux path matches Windows WSL UNC path and renamed workspace by branch
+  const wslWorkspaces = [
+    {
+      id: 'repo2::\\\\wsl.localhost\\Ubuntu\\home\\dev\\orca\\my-plugin',
+      kind: 'worktree',
+      name: 'Renamed Display Name',
+      path: '\\\\wsl.localhost\\Ubuntu\\home\\dev\\orca\\my-plugin',
+      branch: 'feat/wsl-match',
+      hostId: 'local'
+    }
+  ]
+  const wslMatched = matchWorkspace(
+    {
+      workspacePath: '/home/dev/orca/my-plugin/src',
+      workspaceName: 'my-plugin',
+      branch: 'feat/wsl-match'
+    },
+    wslWorkspaces
+  )
+  assert.equal(wslMatched?.id, wslWorkspaces[0].id)
+
+  const branchOnlyMatched = matchWorkspace(
+    {
+      workspaceName: 'other-folder',
+      branch: 'feat/wsl-match'
+    },
+    wslWorkspaces
+  )
+  assert.equal(branchOnlyMatched?.id, wslWorkspaces[0].id)
 })
 
 test('ssh-pull: parses valid targets, rejects unsafe inputs, and pulls notes via runner', async () => {
@@ -299,6 +338,111 @@ test('local-file: reads JSONL safely and handles missing files', async () => {
   }
 })
 
+test('orca-cli-bridge: discovers paired environments from omittedHostSelectors and jumps cleanly', async () => {
+  const calls = []
+  const fakeRunner = async (args) => {
+    calls.push(args)
+    if (args[0] === 'worktree' && args[1] === 'ps' && !args.includes('--environment')) {
+      return JSON.stringify({
+        ok: true,
+        result: {
+          worktrees: [],
+          hostScope: {
+            hostIds: ['local'],
+            omittedHostSelectors: [
+              { hostId: 'runtime:wsl%3Aubuntu', selector: '--environment Ubuntu (WSL)' },
+              { hostId: 'runtime:remote-mac', selector: '--environment dev-mac' }
+            ]
+          }
+        }
+      })
+    }
+    if (args[0] === 'worktree' && args[1] === 'ps' && args.includes('Ubuntu (WSL)')) {
+      return JSON.stringify({
+        ok: true,
+        result: {
+          worktrees: [
+            {
+              workspaceKind: 'git',
+              worktreeId: 'repo-1::/home/dev/work/my-plugin',
+              repoId: 'repo-1',
+              hostId: 'local',
+              repo: 'orca-plugins',
+              path: '/home/dev/work/my-plugin',
+              branch: 'feat/inbox',
+              displayName: 'my-plugin',
+              address: {
+                environment: 'Ubuntu (WSL)',
+                worktree: 'id:repo-1::/home/dev/work/my-plugin'
+              }
+            }
+          ]
+        }
+      })
+    }
+    if (args[0] === 'worktree' && args[1] === 'ps' && args.includes('dev-mac')) {
+      return JSON.stringify({ ok: true, result: { worktrees: [] } })
+    }
+    if (args[0] === 'file' && args[1] === 'open') {
+      throw new Error('renderer_unavailable')
+    }
+    if (args[0] === 'terminal' && args[1] === 'list') {
+      return JSON.stringify({
+        ok: true,
+        result: {
+          terminals: [
+            { handle: 'term_shell', agentIdentity: null },
+            { handle: 'term_claude', agentIdentity: 'claude' }
+          ]
+        }
+      })
+    }
+    if (args[0] === 'terminal' && args[1] === 'switch') {
+      return JSON.stringify({ ok: true, result: { navigated: true } })
+    }
+    if (args[0] === 'worktree' && args[1] === 'activate') {
+      return JSON.stringify({ ok: true, result: { activated: true } })
+    }
+    return JSON.stringify({ ok: true })
+  }
+
+  const discovered = await discoverPairedWorkspaces(fakeRunner)
+  assert.deepEqual(discovered.errors, [])
+  assert.equal(discovered.workspaces.length, 1)
+  assert.equal(discovered.workspaces[0].hostId, 'runtime:wsl%3Aubuntu')
+  assert.equal(discovered.workspaces[0].environment, 'Ubuntu (WSL)')
+
+  const matched = matchWorkspace(
+    { workspacePath: '/home/dev/work/my-plugin', branch: 'feat/inbox' },
+    discovered.workspaces
+  )
+  assert.ok(matched)
+
+  // File open fails with renderer_unavailable on headless paired server -> resolves agent terminal & switches desktop view
+  const jump = await jumpViaPairedCli(
+    {
+      environment: matched.environment,
+      worktreeSelector: matched.worktreeSelector,
+      workspaceName: matched.name,
+      agent: 'claude',
+      filePath: 'src/panel.tsx',
+      openFile: true
+    },
+    fakeRunner
+  )
+  assert.equal(jump.ok, true)
+  assert.equal(jump.action, 'terminal')
+  assert.ok(
+    calls.some(
+      (a) =>
+        a[0] === 'terminal' &&
+        a[1] === 'switch' &&
+        a.includes('Ubuntu (WSL)') &&
+        a.includes('term_claude')
+    )
+  )
+})
+
 test('worker integration: end-to-end event capture, HTTP push, jump, and status bar update', async () => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-inbox-worker-'))
   const localFile = path.join(tmpDir, 'ai-inbox.jsonl')
@@ -317,6 +461,7 @@ test('worker integration: end-to-end event capture, HTTP push, jump, and status 
     httpPort: 0, // test port overridden below
     httpToken: '',
     sshTargets: '',
+    discoverPairedEnvironments: false,
     pollIntervalSec: 60,
     autoCaptureAgentAlerts: true,
     captureDoneAlerts: false,

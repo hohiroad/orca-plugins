@@ -9,6 +9,9 @@ export interface WorkspaceEntry {
   path: string
   branch: string | null
   hostId: string | null
+  environment?: string
+  worktreeSelector?: string
+  defaultTerminalId?: string
   status?: {
     state: 'working' | 'permission' | 'done' | 'active' | 'inactive'
     unread: boolean
@@ -17,17 +20,66 @@ export interface WorkspaceEntry {
   }
 }
 
-function normalizePath(p: string): string {
-  return p.replace(/\\/g, '/').replace(/\/+$/, '')
+function normalizeSlashes(p: string): string {
+  return p.trim().replace(/\\/g, '/').replace(/\/+$/, '')
 }
 
-function hostMatches(wsHostId: string | null, noteHostId?: string, noteHostLabel?: string): boolean {
-  if (!wsHostId) return false
-  if (noteHostId && wsHostId.toLowerCase() === noteHostId.toLowerCase()) return true
-  if (!noteHostLabel) return false
-  const label = noteHostLabel.toLowerCase()
-  const lower = wsHostId.toLowerCase()
-  return lower === label || lower === `ssh:${label}` || lower === `runtime:${label}` || lower.endsWith(`:${label}`)
+/**
+ * Produce canonical comparable path variants so Windows/WSL UNC paths
+ * (\\wsl.localhost\Ubuntu\home\dev\app, \\wsl$\Ubuntu\home\dev\app, C:\work\app)
+ * match Linux/WSL paths (/home/dev/app, /mnt/c/work/app).
+ */
+export function normalizePathVariants(raw: string): string[] {
+  const norm = normalizeSlashes(raw)
+  if (!norm) return []
+
+  const variants = new Set<string>([norm.toLowerCase()])
+
+  // \\wsl.localhost\<distro>\path or \\wsl$\<distro>\path -> /path
+  const wslUnc = norm.match(/^\/\/(?:wsl\.localhost|wsl\$)\/[^/]+(\/.*)$/i)
+  if (wslUnc && wslUnc[1]) {
+    variants.add(wslUnc[1].toLowerCase())
+  }
+
+  // /mnt/<drive>/path -> <drive>:/path
+  const wslDrive = norm.match(/^\/mnt\/([a-z])(\/.*)$/i)
+  if (wslDrive) {
+    variants.add(`${wslDrive[1].toLowerCase()}:${wslDrive[2].toLowerCase()}`)
+  }
+
+  // <drive>:/path -> /mnt/<drive>/path
+  const winDrive = norm.match(/^([a-z]):(\/.*)$/i)
+  if (winDrive) {
+    variants.add(`/mnt/${winDrive[1].toLowerCase()}${winDrive[2].toLowerCase()}`)
+  }
+
+  return [...variants]
+}
+
+function hostMatches(
+  wsHostId: string | null,
+  wsEnvironment: string | undefined,
+  noteHostId?: string,
+  noteHostLabel?: string
+): boolean {
+  const candidates = [wsHostId, wsEnvironment].filter((v): v is string => Boolean(v))
+  if (candidates.length === 0) return false
+  for (const raw of candidates) {
+    const lower = raw.toLowerCase()
+    if (noteHostId && lower === noteHostId.toLowerCase()) return true
+    if (noteHostLabel) {
+      const label = noteHostLabel.toLowerCase()
+      if (
+        lower === label ||
+        lower === `ssh:${label}` ||
+        lower === `runtime:${label}` ||
+        lower.endsWith(`:${label}`)
+      ) {
+        return true
+      }
+    }
+  }
+  return false
 }
 
 /**
@@ -46,21 +98,32 @@ export function matchWorkspace(
     if (exact) return exact
   }
 
-  // 2. Path match (exact or nested subdirectory, preferring matching host and deepest path)
+  // 2. Path match (exact or nested subdirectory, handling WSL UNC <-> Linux & Windows <-> /mnt/<drive>)
   if (note.workspacePath) {
-    const targetPath = normalizePath(note.workspacePath)
+    const targetVariants = normalizePathVariants(note.workspacePath)
     let best: WorkspaceEntry | null = null
     let bestScore = -1
     for (const w of workspaces) {
-      const wsPath = normalizePath(w.path)
-      if (!wsPath) continue
-      const isExact = targetPath === wsPath
-      const isNested = !isExact && targetPath.startsWith(`${wsPath}/`)
-      if (!isExact && !isNested) continue
+      const wsVariants = normalizePathVariants(w.path)
+      if (wsVariants.length === 0) continue
 
-      let score = wsPath.length
+      let matchedLen = -1
+      let isExact = false
+      for (const tv of targetVariants) {
+        for (const wv of wsVariants) {
+          if (tv === wv) {
+            isExact = true
+            matchedLen = Math.max(matchedLen, wv.length)
+          } else if (tv.startsWith(`${wv}/`)) {
+            matchedLen = Math.max(matchedLen, wv.length)
+          }
+        }
+      }
+      if (matchedLen < 0) continue
+
+      let score = matchedLen
       if (isExact) score += 10000
-      if (hostMatches(w.hostId, note.hostId, note.hostLabel)) score += 5000
+      if (hostMatches(w.hostId, w.environment, note.hostId, note.hostLabel)) score += 5000
       if (note.branch && w.branch === note.branch) score += 1000
 
       if (score > bestScore) {
@@ -71,19 +134,41 @@ export function matchWorkspace(
     if (best) return best
   }
 
-  // 3. Branch + host or workspaceName match
-  if (note.branch || note.workspaceName) {
-    const candidates = workspaces.filter((w) => {
-      const branchOk = !note.branch || w.branch === note.branch
-      const nameOk =
-        !note.workspaceName ||
-        w.name.toLowerCase() === note.workspaceName.toLowerCase() ||
-        (w.project?.toLowerCase() === note.workspaceName.toLowerCase())
-      return branchOk && nameOk
-    })
-    if (candidates.length === 1) return candidates[0]
-    if (candidates.length > 1) {
-      const hostMatch = candidates.find((w) => hostMatches(w.hostId, note.hostId, note.hostLabel))
+  // 3. Branch + workspaceName match
+  if (note.branch && note.workspaceName) {
+    const both = workspaces.filter(
+      (w) =>
+        w.branch === note.branch &&
+        (w.name.toLowerCase() === note.workspaceName!.toLowerCase() ||
+          w.project?.toLowerCase() === note.workspaceName!.toLowerCase())
+    )
+    if (both.length === 1) return both[0]
+    if (both.length > 1) {
+      const hostMatch = both.find((w) => hostMatches(w.hostId, w.environment, note.hostId, note.hostLabel))
+      if (hostMatch) return hostMatch
+    }
+  }
+
+  // 4. Branch-only match (handles renamed workspaces whose displayName differs from folder name)
+  if (note.branch) {
+    const byBranch = workspaces.filter((w) => w.branch === note.branch)
+    if (byBranch.length === 1) return byBranch[0]
+    if (byBranch.length > 1) {
+      const hostMatch = byBranch.find((w) => hostMatches(w.hostId, w.environment, note.hostId, note.hostLabel))
+      if (hostMatch) return hostMatch
+    }
+  }
+
+  // 5. Workspace name-only match
+  if (note.workspaceName) {
+    const byName = workspaces.filter(
+      (w) =>
+        w.name.toLowerCase() === note.workspaceName!.toLowerCase() ||
+        w.project?.toLowerCase() === note.workspaceName!.toLowerCase()
+    )
+    if (byName.length === 1) return byName[0]
+    if (byName.length > 1) {
+      const hostMatch = byName.find((w) => hostMatches(w.hostId, w.environment, note.hostId, note.hostLabel))
       if (hostMatch) return hostMatch
     }
   }

@@ -23,11 +23,13 @@ import { extractTerminalMarkers, summarizeTerminalTail } from './core/parser.ts'
 import {
   enrichNoteWithWorkspace,
   formatHostLabel,
+  matchWorkspace,
   type WorkspaceEntry
 } from './core/workspace-match.ts'
 import { startHttpReceiver, type HttpReceiverHandle } from './ingestors/http-server.ts'
 import { readLocalJsonlFile, watchLocalInboxFile } from './ingestors/local-file.ts'
 import { parseSshTargets, pullSshTargets } from './ingestors/ssh-pull.ts'
+import { discoverPairedWorkspaces, jumpViaPairedCli } from './ingestors/orca-cli-bridge.ts'
 
 interface RuntimeState {
   dispose: () => Promise<void>
@@ -52,6 +54,10 @@ function coerceSettings(raw: Record<string, unknown> | undefined): PluginSetting
         : DEFAULT_SETTINGS.httpPort,
     httpToken: typeof s.httpToken === 'string' ? s.httpToken : DEFAULT_SETTINGS.httpToken,
     sshTargets: typeof s.sshTargets === 'string' ? s.sshTargets : DEFAULT_SETTINGS.sshTargets,
+    discoverPairedEnvironments:
+      typeof s.discoverPairedEnvironments === 'boolean'
+        ? s.discoverPairedEnvironments
+        : DEFAULT_SETTINGS.discoverPairedEnvironments,
     pollIntervalSec:
       typeof s.pollIntervalSec === 'number' && s.pollIntervalSec >= 5 && s.pollIntervalSec <= 300
         ? Math.floor(s.pollIntervalSec)
@@ -102,6 +108,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Track last captured state per terminal/pane so repeated identical events don't spam
   const lastAgentState = new Map<string, string>()
+  let lastPairedDiscoveryError: string | null = null
 
   function buildSnapshot(): InboxSnapshot {
     const { unreadCount, blockerCount } = computeCounts(notes)
@@ -163,22 +170,54 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   async function refreshWorkspaces(): Promise<void> {
+    const merged: WorkspaceEntry[] = []
+    const seen = new Set<string>()
+
     try {
       const res = (await orca.host.call('workspace.list', { includeStatus: true })) as {
         workspaces?: WorkspaceEntry[]
       }
-      workspaces = Array.isArray(res?.workspaces) ? res.workspaces : []
-      let remoteCount = 0
-      let localCount = 0
-      for (const ws of workspaces) {
-        if (ws.hostId && ws.hostId !== 'local') remoteCount += 1
-        else localCount += 1
+      for (const ws of Array.isArray(res?.workspaces) ? res.workspaces : []) {
+        const key = `${ws.hostId ?? 'local'}::${ws.id}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        merged.push(ws)
       }
-      syncStatus.remoteWorkspaceCount = remoteCount
-      syncStatus.localWorkspaceCount = localCount
     } catch (err) {
       orca.log(`workspace.list failed: ${err instanceof Error ? err.message : String(err)}`)
     }
+
+    if (settings.discoverPairedEnvironments) {
+      const paired = await discoverPairedWorkspaces()
+      for (const ws of paired.workspaces) {
+        const key = `${ws.hostId ?? ws.environment ?? 'paired'}::${ws.id}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        merged.push(ws)
+      }
+      if (paired.errors.length > 0) {
+        const joined = paired.errors.join(' | ')
+        if (joined !== lastPairedDiscoveryError) {
+          lastPairedDiscoveryError = joined
+          orca.log(`Paired workspace discovery: ${joined}`)
+        }
+      } else {
+        lastPairedDiscoveryError = null
+      }
+    }
+
+    workspaces = merged
+    let remoteCount = 0
+    let localCount = 0
+    for (const ws of workspaces) {
+      if ((ws.hostId && ws.hostId !== 'local') || (ws.environment && ws.environment !== 'local')) {
+        remoteCount += 1
+      } else {
+        localCount += 1
+      }
+    }
+    syncStatus.remoteWorkspaceCount = remoteCount
+    syncStatus.localWorkspaceCount = localCount
   }
 
   async function ingestNotes(inputs: readonly NewNoteInput[]): Promise<{ added: number; updated: number }> {
@@ -476,7 +515,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('inbox.setArchived', async (input) => {
     await readyPromise
     const { id, archived } = input as { id: string; archived: boolean }
-    notes = setNoteField(notes, id, { archived, read: archived ? true : undefined })
+    notes = setNoteField(notes, id, archived ? { archived: true, read: true } : { archived: false })
     return persistAndBroadcast()
   })
 
@@ -506,15 +545,36 @@ export default function activate(orca: OrcaWorkerApi): void {
     const note = notes.find((n) => n.id === id)
     if (!note) return { ok: false, action: 'none', message: 'Note not found.' }
 
-    // Resolve workspace lazily if needed
-    let workspaceId = note.workspaceId
-    if (!workspaceId) {
+    // Resolve workspace (including paired environments)
+    let matchedWs = matchWorkspace(note, workspaces)
+    if (!matchedWs) {
       await refreshWorkspaces()
-      const enriched = enrichNoteWithWorkspace(note, workspaces)
-      workspaceId = enriched.workspaceId
-      if (workspaceId) {
-        notes = notes.map((n) => (n.id === id ? { ...n, workspaceId } : n))
-      }
+      matchedWs = matchWorkspace(note, workspaces)
+    }
+
+    const workspaceId = note.workspaceId ?? matchedWs?.id
+    if (workspaceId && !note.workspaceId) {
+      notes = notes.map((n) => (n.id === id ? { ...n, workspaceId } : n))
+    }
+
+    if (matchedWs?.environment && matchedWs.environment !== 'local') {
+      const pairedRes = await jumpViaPairedCli({
+        environment: matchedWs.environment,
+        worktreeSelector: matchedWs.worktreeSelector ?? `id:${matchedWs.id}`,
+        workspaceName: matchedWs.name,
+        terminalId: note.terminalId ?? matchedWs.defaultTerminalId,
+        agent: note.agent,
+        filePath: note.filePath,
+        openFile
+      })
+      if (pairedRes.ok) return pairedRes
+      orca.log(`Paired jump failed (${matchedWs.environment}): ${pairedRes.message}`)
+    }
+
+    if (!workspaceId && !note.terminalId) {
+      orca.log(
+        `Jump miss for note ${id}: path=${note.workspacePath ?? ''} branch=${note.branch ?? ''} name=${note.workspaceName ?? ''} (known workspaces=${workspaces.length})`
+      )
     }
 
     if (openFile && workspaceId && note.filePath) {

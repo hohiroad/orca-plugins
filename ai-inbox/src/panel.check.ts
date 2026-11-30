@@ -8,7 +8,8 @@ export default defineCheck({
     settings: {
       httpEnabled: false,
       localInboxFile: '',
-      sshTargets: ''
+      sshTargets: '',
+      discoverPairedEnvironments: false
     },
     results: {
       'workspace.list': { workspaces: [], truncated: false }
@@ -18,7 +19,8 @@ export default defineCheck({
     settings: {
       httpEnabled: false,
       localInboxFile: '',
-      sshTargets: ''
+      sshTargets: '',
+      discoverPairedEnvironments: false
     },
     storage: {
       [STORAGE_KEY_NOTES]: [
