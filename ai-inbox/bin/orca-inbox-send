@@ -17,6 +17,7 @@ Options:
   --file-path <path>    Workspace-relative file path to jump to (e.g. src/app.ts)
   --tags <a,b,c>        Comma-separated tags
   --pin                 Pin the note at the top of the inbox
+  --reopen              Mark an existing read/archived matching note as unread again
   --host <label>        Host label override (default: current hostname)
   --workspace <name>    Workspace name override (default: basename of cwd)
   --cwd <path>          Workspace path override (default: process.cwd())
@@ -63,6 +64,7 @@ function parseArgs(argv) {
     filePath: '',
     tags: [],
     pinned: false,
+    reopen: false,
     host: '',
     workspace: '',
     cwd: process.cwd(),
@@ -98,6 +100,7 @@ function parseArgs(argv) {
         .map((s) => s.trim())
         .filter(Boolean)
     } else if (arg === '--pin') opts.pinned = true
+    else if (arg === '--reopen') opts.reopen = true
     else if (arg === '--host') opts.host = next()
     else if (arg === '--workspace') opts.workspace = next()
     else if (arg === '--cwd') opts.cwd = next()
@@ -177,6 +180,7 @@ async function main() {
     agent: opts.agent || undefined,
     tags: opts.tags.length > 0 ? opts.tags : undefined,
     pinned: opts.pinned || undefined,
+    reopen: opts.reopen || undefined,
     dedupeKey: opts.dedupeKey || undefined,
     createdAt: Date.now()
   }
@@ -211,6 +215,13 @@ async function main() {
   if (opts.json) {
     process.stdout.write(`${JSON.stringify(receipt)}\n`)
   } else if (!opts.marker) {
+    const httpEntry = receipt.transports.find((t) => t.kind === 'http' && t.ok)
+    const outcome = httpEntry?.response?.results?.[0]?.outcome
+    if (outcome === 'suppressed_read' || outcome === 'suppressed_archived' || outcome === 'deduplicated') {
+      const existingId = httpEntry?.response?.results?.[0]?.existingId ?? ''
+      process.stdout.write(`AI Inbox: ${outcome}${existingId ? ` (existing: ${existingId})` : ''}\n`)
+      return
+    }
     const summary = receipt.transports
       .filter((t) => t.ok)
       .map((t) => (t.kind === 'http' ? `HTTP (${t.url})` : `${t.kind} (${t.path ?? 'stdout'})`))

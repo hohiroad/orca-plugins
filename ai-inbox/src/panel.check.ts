@@ -8,6 +8,7 @@ export default defineCheck({
     settings: {
       httpEnabled: false,
       localInboxFile: '',
+      stateSnapshotFile: '',
       sshTargets: '',
       discoverPairedEnvironments: false
     },
@@ -19,6 +20,7 @@ export default defineCheck({
     settings: {
       httpEnabled: false,
       localInboxFile: '',
+      stateSnapshotFile: '',
       sshTargets: '',
       discoverPairedEnvironments: false
     },

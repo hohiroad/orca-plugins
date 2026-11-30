@@ -16,9 +16,13 @@ See [docs/architecture-diagram.html](./docs/architecture-diagram.html) for an in
    - Extracts inline `[[ORCA_NOTE:{...}]]` markers emitted in local or SSH terminals—no extra network setup required.
 3. **Explicit Remote & Local Delivery (HTTP Push + Local JSONL + SSH Pull)**
    - **Local JSONL Watch**: Watches `~/.orca/ai-inbox.jsonl` on your desktop machine.
-   - **HTTP Push Receiver**: Lightweight HTTP endpoint in the worker (`http://127.0.0.1:39421/notes` by default; pair with SSH RemoteForward `-R 39421:127.0.0.1:39421` or bind to a Tailscale IP with a Bearer token).
+   - **HTTP Push & Read-Back API**: Lightweight HTTP endpoint in the worker (`POST /notes` to submit, `GET /notes` to inspect existing notes; `http://127.0.0.1:39421/notes` by default; pair with SSH RemoteForward `-R 39421:127.0.0.1:39421` or bind to a Tailscale IP with a Bearer token).
    - **SSH Pull**: Periodically reads `~/.orca/ai-inbox.jsonl` from configured SSH hosts (`Settings → Plugins → AI Inbox → Remote SSH Pull Targets`).
-   - **Smart Workspace Matching**: Automatically matches incoming remote notes to Orca workspaces by `workspacePath`, `branch`, and `host`.
+   - **Smart Workspace Matching & Paired Jump**: Automatically matches incoming notes across local, WSL (`\\wsl.localhost\...` ↔ `/home/...`), and paired Orca servers (`discoverPairedEnvironments`) so **Jump** switches directly to the right workspace/terminal.
+4. **AI Self-Awareness & Repeat-Reminder Suppression**
+   - Exports a read-only state snapshot (`~/.orca/ai-inbox-state.json`, including `read`, `pinned`, and `archived` flags) alongside `GET /notes`.
+   - `bin/orca-inbox-list` lets any AI agent check what is already in the inbox before speaking up.
+   - The store suppresses duplicate titles within the same workspace and never resurfaces already-read or archived notes unless `--reopen` is explicitly requested.
 
 ## Loading in Orca Desktop (Local Machine)
 
@@ -42,11 +46,18 @@ orca plugin open local.ai-inbox --panel inbox --json
 
 ## Sending Notes from AI Agents (Local or Remote)
 
-Install or symlink `bin/orca-inbox-send` into your `PATH` on local and remote hosts:
+Install or symlink `bin/orca-inbox-send` and `bin/orca-inbox-list` into your `PATH` on local and remote hosts:
 
 ```bash
-chmod +x ai-inbox/bin/orca-inbox-send
+chmod +x ai-inbox/bin/orca-inbox-send ai-inbox/bin/orca-inbox-list
 ln -sf "$(pwd)/ai-inbox/bin/orca-inbox-send" ~/.local/bin/orca-inbox-send
+ln -sf "$(pwd)/ai-inbox/bin/orca-inbox-list" ~/.local/bin/orca-inbox-list
+```
+
+Before repeating a reminder, AI agents can inspect existing unread/read/archived notes:
+
+```bash
+orca-inbox-list --json
 ```
 
 ### Option A: SSH Pull (zero port forwarding)

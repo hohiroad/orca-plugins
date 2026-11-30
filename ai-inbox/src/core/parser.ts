@@ -65,6 +65,7 @@ export function parseRawNoteObject(
     agent: toStringOrUndefined(obj.agent) ?? defaults.agent,
     tags: tags ?? defaults.tags,
     pinned: typeof obj.pinned === 'boolean' ? obj.pinned : defaults.pinned,
+    reopen: typeof obj.reopen === 'boolean' ? obj.reopen : defaults.reopen,
     createdAt: toNumberOrUndefined(obj.createdAt) ?? toNumberOrUndefined(obj.ts) ?? defaults.createdAt
   }
 }

@@ -1,15 +1,35 @@
 import http from 'node:http'
 import crypto from 'node:crypto'
-import type { NewNoteInput } from '../protocol.ts'
+import type {
+  InboxNote,
+  IngestSummary,
+  NewNoteInput,
+  NoteQueryOptions,
+  NoteQueryStatus
+} from '../protocol.ts'
 import { parseRawNoteObject } from '../core/parser.ts'
 
 const MAX_BODY_BYTES = 64 * 1024
+const VALID_STATUSES = new Set<NoteQueryStatus>([
+  'active',
+  'unread',
+  'read',
+  'pinned',
+  'archived',
+  'all'
+])
 
 export interface HttpReceiverOptions {
   host: string
   port: number
   token?: string
-  onNotes: (notes: NewNoteInput[]) => Promise<{ added: number; updated: number }>
+  onNotes: (notes: NewNoteInput[]) => Promise<IngestSummary>
+  onQuery?: (options: NoteQueryOptions) => {
+    total: number
+    unreadCount: number
+    blockerCount: number
+    notes: InboxNote[]
+  }
   onLog?: (message: string) => void
 }
 
@@ -24,6 +44,13 @@ function timingSafeTokenMatch(expected: string, provided: string): boolean {
   const b = Buffer.from(provided, 'utf8')
   if (a.length !== b.length) return false
   return crypto.timingSafeEqual(a, b)
+}
+
+function checkAuth(req: http.IncomingMessage, token: string): boolean {
+  if (!token) return true
+  const auth = req.headers.authorization ?? ''
+  const provided = auth.startsWith('Bearer ') ? auth.slice(7).trim() : ''
+  return Boolean(provided && timingSafeTokenMatch(token, provided))
 }
 
 function readRequestBody(req: http.IncomingMessage): Promise<string> {
@@ -69,15 +96,50 @@ function sendJson(res: http.ServerResponse, status: number, body: unknown): void
   res.end(payload)
 }
 
+function parseQueryOptions(rawUrl: string): NoteQueryOptions {
+  const parsed = new URL(rawUrl, 'http://localhost')
+  const p = parsed.searchParams
+  const rawStatus = p.get('status')?.trim().toLowerCase() ?? ''
+  const status = VALID_STATUSES.has(rawStatus as NoteQueryStatus)
+    ? (rawStatus as NoteQueryStatus)
+    : 'all'
+  const rawLimit = Number(p.get('limit'))
+  return {
+    status,
+    workspace: p.get('workspace') ?? undefined,
+    workspacePath: p.get('path') ?? p.get('cwd') ?? undefined,
+    branch: p.get('branch') ?? undefined,
+    host: p.get('host') ?? undefined,
+    q: p.get('q') ?? undefined,
+    limit: Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : 30
+  }
+}
+
 export function startHttpReceiver(options: HttpReceiverOptions): Promise<HttpReceiverHandle> {
   const token = options.token?.trim() || ''
 
   const server = http.createServer(async (req, res) => {
     const method = (req.method ?? 'GET').toUpperCase()
-    const urlPath = (req.url ?? '/').split('?')[0]
+    const rawUrl = req.url ?? '/'
+    const urlPath = rawUrl.split('?')[0]
 
     if (method === 'GET' && urlPath === '/health') {
       sendJson(res, 200, { ok: true, service: 'orca-ai-inbox' })
+      return
+    }
+
+    if (method === 'GET' && (urlPath === '/notes' || urlPath === '/')) {
+      if (!checkAuth(req, token)) {
+        sendJson(res, 401, { ok: false, error: 'unauthorized' })
+        return
+      }
+      if (!options.onQuery) {
+        sendJson(res, 501, { ok: false, error: 'query_not_supported' })
+        return
+      }
+      const query = parseQueryOptions(rawUrl)
+      const data = options.onQuery(query)
+      sendJson(res, 200, { ok: true, ...data })
       return
     }
 
@@ -86,13 +148,9 @@ export function startHttpReceiver(options: HttpReceiverOptions): Promise<HttpRec
       return
     }
 
-    if (token) {
-      const auth = req.headers.authorization ?? ''
-      const provided = auth.startsWith('Bearer ') ? auth.slice(7).trim() : ''
-      if (!provided || !timingSafeTokenMatch(token, provided)) {
-        sendJson(res, 401, { ok: false, error: 'unauthorized' })
-        return
-      }
+    if (!checkAuth(req, token)) {
+      sendJson(res, 401, { ok: false, error: 'unauthorized' })
+      return
     }
 
     try {
@@ -111,7 +169,8 @@ export function startHttpReceiver(options: HttpReceiverOptions): Promise<HttpRec
       }
 
       const result = await options.onNotes(notes)
-      sendJson(res, 201, { ok: true, received: notes.length, ...result })
+      const status = result.added > 0 ? 201 : 200
+      sendJson(res, status, { ok: true, received: notes.length, ...result })
     } catch (err) {
       const status =
         typeof (err as { statusCode?: unknown })?.statusCode === 'number'

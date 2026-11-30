@@ -1,31 +1,52 @@
 ---
 name: ai-inbox
 description: >-
-  Leave handoff notes, review requests, blockers, or completion summaries in the user's Orca
-  AI Inbox right-sidebar panel (works from both local and remote workspaces). Use when an AI
-  agent needs to notify the user asynchronously, record a decision or follow-up item, or leave
-  a clickable pointer to a workspace/file without interrupting their current flow.
+  Read and write handoff notes, review requests, blockers, or completion summaries in the user's
+  Orca AI Inbox right-sidebar panel (works from both local and remote workspaces). Use before
+  repeating reminders or status updates to check what the user has already seen, or to leave a
+  clickable pointer to a workspace/file without interrupting their current flow.
 ---
 
 # Orca AI Inbox
 
-Use `orca-inbox-send` to pin structured notes into the user's **AI Inbox** sidebar panel in Orca Desktop.
+Use `orca-inbox-list` to check what is already in the user's **AI Inbox** and `orca-inbox-send` to pin structured notes into it.
 
-## When to send a note
+## Rule: Check Before Repeating Yourself
 
-- **Blocker (`--level blocker`)**: You are blocked on a human decision, missing credential, or destructive migration approval.
-- **Review / Question (`--level warn`)**: Work is ready for review, or there is a non-trivial trade-off the user should inspect.
-- **Done (`--level done`)**: A long-running task finished and has a concise summary or file to inspect.
-- **Info (`--level info`)**: Useful context or a follow-up reminder.
+Before reminding the user about a blocker, review item, or follow-up (either in chat or via `orca-inbox-send`):
 
-Keep titles short (under 80 chars) and put details, commands, or checklists in `--body`.
+1. Run `orca-inbox-list --json` (defaults to the current workspace/branch, or pass `--all-workspaces`).
+2. Respect the existing state:
+   - **`UNREAD` / `PINNED`**: Already visible in the sidebar. Do **not** repeat the same reminder. If there is genuinely new progress, update it in place using the same `--key`.
+   - **`READ`**: The user has already seen it. Do **not** re-notify unless new facts require action (pass `--reopen` only if the user truly needs to look again).
+   - **`ARCHIVED`**: The user dismissed it. Do **not** bring it up again unless the user explicitly asks.
 
-## Commands
+## Reading Existing Notes
 
-Standard note (uses `ORCA_INBOX_URL` HTTP Push if configured, otherwise appends to `~/.orca/ai-inbox.jsonl` for local watch or SSH Pull):
+```bash
+# Current workspace (unread, read, pinned, and archived)
+orca-inbox-list
+
+# Search across all workspaces in JSON
+orca-inbox-list --all-workspaces --q "migration" --json
+```
+
+Environment variables supported by `orca-inbox-list`:
+- `ORCA_INBOX_URL` (e.g. `http://127.0.0.1:39421/notes`) + optional `ORCA_INBOX_TOKEN`
+- `ORCA_INBOX_STATE_FILE` (defaults to `~/.orca/ai-inbox-state.json`; on WSL, point to `/mnt/c/Users/<user>/.orca/ai-inbox-state.json` to read live read/archived state from Windows Orca Desktop)
+
+## Sending Notes
+
+- **Blocker (`--level blocker`)**: Blocked on a human decision, missing credential, or destructive approval.
+- **Review / Question (`--level warn`)**: Ready for review, or a non-trivial trade-off needs inspection.
+- **Done (`--level done`)**: Long-running task finished with a concise summary or file to inspect.
+- **Info (`--level info`)**: Useful context or follow-up reminder.
+
+Keep titles short (under 80 chars) and put details or checklists in `--body`. Always pass a stable `--key` for recurring topics so updates merge cleanly in place.
 
 ```bash
 orca-inbox-send \
+  --key db-migration-users \
   --level warn \
   --title "DB migration needs review" \
   --body "Added NOT NULL column to users. Please confirm default value before applying." \
@@ -33,20 +54,19 @@ orca-inbox-send \
   --tags db,review
 ```
 
-Long Markdown body from stdin (avoids shell quoting issues):
+Long Markdown body from stdin:
 
 ```bash
-orca-inbox-send --level done --title "Refactor complete" --body-stdin < summary.md
+orca-inbox-send --key refactor-summary --level done --title "Refactor complete" --body-stdin < summary.md
 ```
 
-Zero-network terminal marker mode (for CLI agents inside an Orca terminal when no SSH Pull or HTTP tunnel is configured):
+Zero-network terminal marker mode (CLI agents inside an Orca terminal):
 
 ```bash
-orca-inbox-send --marker --level warn --title "Ready for review" --body "All 42 tests passed."
+orca-inbox-send --marker --key tests-green --level info --title "Ready for review" --body "All 42 tests passed."
 ```
 
 ## Notes
 
-- `cwd`, Git `branch`, `workspace`, and `host` are auto-detected so clicking **Jump** in Orca opens the exact local or remote workspace.
-- Pass `--file-path <relative/path>` whenever a specific file should open with one click (**Open File**).
-- Pass `--key <stable-id>` if you update the same status repeatedly so the note updates in place instead of creating duplicates.
+- `cwd`, Git `branch`, `workspace`, `host`, and `ORCA_TERMINAL_HANDLE` are auto-detected so clicking **Jump** in Orca switches directly to the local, WSL, or remote workspace/terminal.
+- If the plugin suppresses a duplicate or already-read note, `POST /notes` returns `suppressed_read`, `suppressed_archived`, or `deduplicated`—treat that as confirmation not to repeat the reminder.

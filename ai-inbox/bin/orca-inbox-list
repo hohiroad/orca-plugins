@@ -1,0 +1,319 @@
+#!/usr/bin/env node
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { execFileSync } from 'node:child_process'
+
+const USAGE = `Usage: orca-inbox-list [options]
+
+Inspect existing notes in Orca's AI Inbox (including unread, read, pinned, and archived
+notes) so AI agents can recognize what the user has already seen and avoid repeating reminders.
+
+Options:
+  --status <mode>       all | active | unread | read | pinned | archived (default: all)
+  --all-workspaces      List notes across every workspace (default: current workspace/branch)
+  --workspace <name>    Filter by workspace name/id/branch
+  --cwd <path>          Workspace path override (default: process.cwd())
+  --branch <name>       Git branch override (default: auto-detected)
+  --host <label>        Filter by host label
+  --q <text>            Substring filter on title/body/tags/key
+  --limit <n>           Maximum notes to return (default: 20)
+  --url <http-url>      Query HTTP endpoint (or env ORCA_INBOX_URL)
+  --token <secret>      Optional Bearer token (or env ORCA_INBOX_TOKEN)
+  --state-file <path>   Read state snapshot JSON (default: ~/.orca/ai-inbox-state.json or ORCA_INBOX_STATE_FILE)
+  --file <jsonl-path>   Fallback JSONL file (default: ~/.orca/ai-inbox.jsonl or ORCA_INBOX_FILE)
+  --json                Print machine-readable JSON
+  --help                Show this help
+`
+
+function expandHome(p) {
+  if (!p) return ''
+  if (p === '~') return os.homedir()
+  if (p.startsWith('~/') || p.startsWith('~\\')) return path.join(os.homedir(), p.slice(2))
+  return p
+}
+
+function normalizePathVariants(raw) {
+  const norm = String(raw || '').trim().replace(/\\/g, '/').replace(/\/+$/, '')
+  if (!norm) return []
+  const out = new Set([norm.toLowerCase()])
+  const wslUnc = norm.match(/^\/\/(?:wsl\.localhost|wsl\$)\/[^/]+(\/.*)$/i)
+  if (wslUnc && wslUnc[1]) out.add(wslUnc[1].toLowerCase())
+  const wslDrive = norm.match(/^\/mnt\/([a-z])(\/.*)$/i)
+  if (wslDrive) out.add(`${wslDrive[1].toLowerCase()}:${wslDrive[2].toLowerCase()}`)
+  const winDrive = norm.match(/^([a-z]):(\/.*)$/i)
+  if (winDrive) out.add(`/mnt/${winDrive[1].toLowerCase()}${winDrive[2].toLowerCase()}`)
+  return [...out]
+}
+
+function detectGitBranch(cwd) {
+  try {
+    const out = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
+      cwd,
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 1500
+    })
+      .toString('utf8')
+      .trim()
+    return out && out !== 'HEAD' ? out : ''
+  } catch {
+    return ''
+  }
+}
+
+function parseArgs(argv) {
+  const opts = {
+    status: 'all',
+    allWorkspaces: false,
+    workspace: '',
+    cwd: process.cwd(),
+    branch: '',
+    host: '',
+    q: '',
+    limit: 20,
+    url: process.env.ORCA_INBOX_URL || '',
+    token: process.env.ORCA_INBOX_TOKEN || '',
+    stateFile: process.env.ORCA_INBOX_STATE_FILE || '~/.orca/ai-inbox-state.json',
+    file: process.env.ORCA_INBOX_FILE || '~/.orca/ai-inbox.jsonl',
+    json: false,
+    help: false
+  }
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]
+    const next = () => {
+      if (i + 1 >= argv.length) throw new Error(`Missing value for ${arg}`)
+      i += 1
+      return argv[i]
+    }
+    if (arg === '--help' || arg === '-h') opts.help = true
+    else if (arg === '--status' || arg === '-s') opts.status = next()
+    else if (arg === '--all-workspaces' || arg === '-a') opts.allWorkspaces = true
+    else if (arg === '--workspace' || arg === '-w') opts.workspace = next()
+    else if (arg === '--cwd') opts.cwd = next()
+    else if (arg === '--branch') opts.branch = next()
+    else if (arg === '--host') opts.host = next()
+    else if (arg === '--q' || arg === '-q') opts.q = next()
+    else if (arg === '--limit' || arg === '-n') opts.limit = Math.max(1, Number(next()) || 20)
+    else if (arg === '--url') opts.url = next()
+    else if (arg === '--token') opts.token = next()
+    else if (arg === '--state-file') opts.stateFile = next()
+    else if (arg === '--file') opts.file = next()
+    else if (arg === '--json') opts.json = true
+    else throw new Error(`Unknown option: ${arg}`)
+  }
+  return opts
+}
+
+function filterNotesLocal(notes, opts, scopePath, scopeBranch) {
+  const status = opts.status.toLowerCase()
+  const pathVars = !opts.allWorkspaces && scopePath ? normalizePathVariants(scopePath) : []
+  const wsFilter = opts.workspace.trim().toLowerCase()
+  const hostFilter = opts.host.trim().toLowerCase()
+  const q = opts.q.trim().toLowerCase()
+
+  return notes
+    .filter((n) => {
+      if (status === 'active' && n.archived) return false
+      if (status === 'unread' && (n.archived || n.read)) return false
+      if (status === 'read' && (n.archived || !n.read)) return false
+      if (status === 'pinned' && (n.archived || !n.pinned)) return false
+      if (status === 'archived' && !n.archived) return false
+
+      if (hostFilter) {
+        const h = String(n.hostLabel || n.hostId || 'local').toLowerCase()
+        if (!h.includes(hostFilter)) return false
+      }
+
+      if (!opts.allWorkspaces) {
+        let matched = false
+        if (wsFilter) {
+          const vals = [n.workspaceId, n.workspaceName, n.branch, n.workspacePath]
+            .filter(Boolean)
+            .map((v) => String(v).toLowerCase())
+          if (vals.some((v) => v === wsFilter || v.includes(wsFilter))) matched = true
+        }
+        if (!matched && pathVars.length > 0 && n.workspacePath) {
+          const nVars = normalizePathVariants(n.workspacePath)
+          if (
+            pathVars.some((pv) =>
+              nVars.some((nv) => pv === nv || pv.startsWith(`${nv}/`) || nv.startsWith(`${pv}/`))
+            )
+          ) {
+            matched = true
+          }
+        }
+        if (!matched && scopeBranch && n.branch === scopeBranch) matched = true
+        if (!matched) return false
+      }
+
+      if (q) {
+        const hay = [
+          n.title,
+          n.body,
+          n.workspaceName || '',
+          n.branch || '',
+          n.dedupeKey || '',
+          ...(Array.isArray(n.tags) ? n.tags : [])
+        ]
+          .join(' ')
+          .toLowerCase()
+        if (!hay.includes(q)) return false
+      }
+      return true
+    })
+    .slice(0, opts.limit)
+}
+
+async function fetchFromHttp(opts, scopePath, scopeBranch) {
+  const u = new URL(opts.url)
+  u.searchParams.set('status', opts.status)
+  u.searchParams.set('limit', String(opts.limit))
+  if (!opts.allWorkspaces) {
+    if (opts.workspace) u.searchParams.set('workspace', opts.workspace)
+    if (scopePath) u.searchParams.set('path', scopePath)
+    if (scopeBranch) u.searchParams.set('branch', scopeBranch)
+  }
+  if (opts.host) u.searchParams.set('host', opts.host)
+  if (opts.q) u.searchParams.set('q', opts.q)
+
+  const headers = {}
+  if (opts.token) headers.authorization = `Bearer ${opts.token}`
+
+  const res = await fetch(u.toString(), {
+    method: 'GET',
+    headers,
+    signal: AbortSignal.timeout(4000)
+  })
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  const body = await res.json()
+  return {
+    source: 'http',
+    total: body.total ?? (body.notes?.length || 0),
+    unreadCount: body.unreadCount ?? 0,
+    notes: Array.isArray(body.notes) ? body.notes : []
+  }
+}
+
+async function readStateFile(filePath, opts, scopePath, scopeBranch) {
+  const resolved = expandHome(filePath)
+  const raw = await fs.readFile(resolved, 'utf8')
+  const parsed = JSON.parse(raw)
+  const allNotes = Array.isArray(parsed?.notes) ? parsed.notes : []
+  return {
+    source: `state-file:${resolved}`,
+    total: allNotes.length,
+    unreadCount: typeof parsed?.unreadCount === 'number' ? parsed.unreadCount : 0,
+    notes: filterNotesLocal(allNotes, opts, scopePath, scopeBranch)
+  }
+}
+
+async function readJsonlFallback(filePath, opts, scopePath, scopeBranch) {
+  const resolved = expandHome(filePath)
+  const raw = await fs.readFile(resolved, 'utf8')
+  const allNotes = []
+  for (const line of raw.split(/\r?\n/)) {
+    const t = line.trim()
+    if (!t || t.startsWith('#')) continue
+    try {
+      const obj = JSON.parse(t)
+      if (obj && typeof obj === 'object' && (obj.title || obj.body)) {
+        allNotes.push({
+          id: obj.id || '',
+          dedupeKey: obj.dedupeKey,
+          title: obj.title || String(obj.body || '').slice(0, 80),
+          body: obj.body || '',
+          level: obj.level || 'info',
+          read: false,
+          pinned: Boolean(obj.pinned),
+          archived: false,
+          workspaceName: obj.workspaceName,
+          workspacePath: obj.workspacePath,
+          branch: obj.branch,
+          hostLabel: obj.hostLabel,
+          tags: Array.isArray(obj.tags) ? obj.tags : [],
+          createdAt: obj.createdAt || 0
+        })
+      }
+    } catch {
+      // ignore malformed line
+    }
+  }
+  return {
+    source: `jsonl-fallback:${resolved}`,
+    total: allNotes.length,
+    unreadCount: allNotes.length,
+    notes: filterNotesLocal(allNotes, opts, scopePath, scopeBranch)
+  }
+}
+
+function formatNoteLine(n) {
+  const state = n.archived ? 'ARCHIVED' : n.read ? 'READ' : 'UNREAD'
+  const badges = [`[${state}]`, `[${n.level || 'info'}]`]
+  if (n.pinned) badges.push('[pinned]')
+  const meta = []
+  if (n.dedupeKey) meta.push(`key: ${n.dedupeKey}`)
+  if (n.workspaceName) meta.push(`ws: ${n.workspaceName}`)
+  if (n.hostLabel) meta.push(`host: ${n.hostLabel}`)
+  const suffix = meta.length > 0 ? ` (${meta.join(', ')})` : ''
+  const snippet = n.body ? `\n    ${String(n.body).replace(/\s+/g, ' ').slice(0, 140)}` : ''
+  return `- ${badges.join('')} ${n.title}${suffix}${snippet}`
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2))
+  if (opts.help) {
+    process.stdout.write(USAGE)
+    return
+  }
+
+  const scopePath = path.resolve(opts.cwd)
+  const scopeBranch = opts.branch || detectGitBranch(scopePath)
+
+  let data = null
+  if (opts.url) {
+    try {
+      data = await fetchFromHttp(opts, scopePath, scopeBranch)
+    } catch {
+      // Fall back to state snapshot file
+    }
+  }
+  if (!data && opts.stateFile) {
+    try {
+      data = await readStateFile(opts.stateFile, opts, scopePath, scopeBranch)
+    } catch {
+      // Fall back to raw JSONL
+    }
+  }
+  if (!data && opts.file) {
+    try {
+      data = await readJsonlFallback(opts.file, opts, scopePath, scopeBranch)
+    } catch {
+      // Empty inbox
+    }
+  }
+  if (!data) {
+    data = { source: 'empty', total: 0, unreadCount: 0, notes: [] }
+  }
+
+  if (opts.json) {
+    process.stdout.write(`${JSON.stringify({ ok: true, ...data })}\n`)
+    return
+  }
+
+  process.stdout.write(
+    `AI Inbox (${data.notes.length} shown / ${data.total} total, ${data.unreadCount} unread) [${data.source}]\n`
+  )
+  if (data.notes.length === 0) {
+    process.stdout.write('No matching notes.\n')
+    return
+  }
+  for (const n of data.notes) {
+    process.stdout.write(`${formatNoteLine(n)}\n`)
+  }
+}
+
+main().catch((err) => {
+  process.stderr.write(`orca-inbox-list: ${err instanceof Error ? err.message : String(err)}\n`)
+  process.exit(1)
+})

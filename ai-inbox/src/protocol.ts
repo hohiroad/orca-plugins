@@ -46,7 +46,43 @@ export interface NewNoteInput {
   agent?: string
   tags?: string[]
   pinned?: boolean
+  reopen?: boolean
   createdAt?: number
+}
+
+export type IngestOutcome =
+  | 'added'
+  | 'updated'
+  | 'deduplicated'
+  | 'suppressed_read'
+  | 'suppressed_archived'
+  | 'invalid'
+
+export interface IngestItemResult {
+  outcome: IngestOutcome
+  id?: string
+  existingId?: string
+  title?: string
+}
+
+export interface IngestSummary {
+  added: number
+  updated: number
+  deduplicated: number
+  suppressed: number
+  results: IngestItemResult[]
+}
+
+export type NoteQueryStatus = 'active' | 'unread' | 'read' | 'pinned' | 'archived' | 'all'
+
+export interface NoteQueryOptions {
+  status?: NoteQueryStatus
+  workspace?: string
+  workspacePath?: string
+  branch?: string
+  host?: string
+  q?: string
+  limit?: number
 }
 
 export interface SyncStatus {
@@ -75,6 +111,7 @@ export interface JumpResult {
 
 export interface PluginSettings {
   localInboxFile: string
+  stateSnapshotFile: string
   httpEnabled: boolean
   httpHost: string
   httpPort: number
@@ -91,6 +128,7 @@ export interface PluginSettings {
 
 export const DEFAULT_SETTINGS: PluginSettings = {
   localInboxFile: '~/.orca/ai-inbox.jsonl',
+  stateSnapshotFile: '~/.orca/ai-inbox-state.json',
   httpEnabled: true,
   httpHost: '127.0.0.1',
   httpPort: 39421,

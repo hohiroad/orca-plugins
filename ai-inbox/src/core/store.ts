@@ -1,4 +1,13 @@
-import type { InboxNote, NewNoteInput, NoteLevel, NoteSource, NotifyThreshold } from '../protocol.ts'
+import type {
+  InboxNote,
+  IngestOutcome,
+  NewNoteInput,
+  NoteLevel,
+  NoteQueryOptions,
+  NoteSource,
+  NotifyThreshold
+} from '../protocol.ts'
+import { normalizePathVariants } from './workspace-match.ts'
 
 const VALID_LEVELS = new Set<NoteLevel>(['info', 'warn', 'blocker', 'done'])
 const VALID_SOURCES = new Set<NoteSource>(['http', 'file', 'ssh', 'marker', 'agent-event', 'manual'])
@@ -7,6 +16,7 @@ const MAX_TITLE_LEN = 200
 const MAX_BODY_LEN = 4000
 const MAX_TAGS = 8
 const MAX_TAG_LEN = 32
+const TITLE_DEDUPE_WINDOW_MS = 24 * 60 * 60 * 1000
 
 function cleanString(value: unknown, maxLen: number): string | undefined {
   if (typeof value !== 'string') return undefined
@@ -47,6 +57,51 @@ export function normalizeTags(value: unknown): string[] {
     if (out.length >= MAX_TAGS) break
   }
   return out
+}
+
+/**
+ * Normalize a note title/body snippet so minor whitespace/punctuation differences
+ * still match as the same topic during duplicate & repeat-reminder suppression.
+ */
+export function normalizeTextForDedupe(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/^\[[^\]]+\]\s*/g, '')
+    .replace(/[\s\u3000]+/g, ' ')
+    .replace(/[!！?？。、.,:;'"`~〜\-–—]+$/g, '')
+    .trim()
+}
+
+function sameWorkspaceScope(
+  existing: Pick<InboxNote, 'workspaceId' | 'workspacePath' | 'workspaceName' | 'branch'>,
+  candidate: Pick<InboxNote, 'workspaceId' | 'workspacePath' | 'workspaceName' | 'branch'>
+): boolean {
+  if (existing.workspaceId && candidate.workspaceId) {
+    return existing.workspaceId === candidate.workspaceId
+  }
+  if (existing.workspacePath && candidate.workspacePath) {
+    const a = normalizePathVariants(existing.workspacePath)
+    const b = new Set(normalizePathVariants(candidate.workspacePath))
+    if (a.some((v) => b.has(v))) return true
+  }
+  if (existing.branch && candidate.branch && existing.branch === candidate.branch) {
+    return true
+  }
+  if (
+    existing.workspaceName &&
+    candidate.workspaceName &&
+    existing.workspaceName.toLowerCase() === candidate.workspaceName.toLowerCase()
+  ) {
+    return true
+  }
+  // Both notes are unscoped (global)
+  const existingHasScope = Boolean(
+    existing.workspaceId || existing.workspacePath || existing.workspaceName || existing.branch
+  )
+  const candidateHasScope = Boolean(
+    candidate.workspaceId || candidate.workspacePath || candidate.workspaceName || candidate.branch
+  )
+  return !existingHasScope && !candidateHasScope
 }
 
 export function createNoteId(now: number): string {
@@ -172,6 +227,34 @@ export interface UpsertResult {
   notes: InboxNote[]
   added: InboxNote | null
   updated: boolean
+  outcome: IngestOutcome
+  existingId?: string
+}
+
+function findMatchingNoteIndex(
+  existing: readonly InboxNote[],
+  candidate: InboxNote,
+  now: number
+): number {
+  // 1. Exact ID or explicit dedupeKey match
+  const exactIdx = existing.findIndex(
+    (n) =>
+      n.id === candidate.id ||
+      (candidate.dedupeKey !== undefined && n.dedupeKey === candidate.dedupeKey)
+  )
+  if (exactIdx >= 0) return exactIdx
+
+  // 2. Normalized title + workspace scope match (prevents repeat reminders from different agents/sessions)
+  if (candidate.source === 'manual') return -1
+  const normTitle = normalizeTextForDedupe(candidate.title)
+  if (!normTitle) return -1
+
+  return existing.findIndex((n) => {
+    if (normalizeTextForDedupe(n.title) !== normTitle) return false
+    if (!sameWorkspaceScope(n, candidate)) return false
+    if (n.pinned) return true
+    return Math.abs(now - n.updatedAt) <= TITLE_DEDUPE_WINDOW_MS
+  })
 }
 
 export function upsertNote(
@@ -181,26 +264,56 @@ export function upsertNote(
   now = Date.now()
 ): UpsertResult {
   const candidate = createNoteFromInput(input, now)
-  if (!candidate) return { notes: [...existing], added: null, updated: false }
+  if (!candidate) {
+    return { notes: [...existing], added: null, updated: false, outcome: 'invalid' }
+  }
 
-  const matchIdx = existing.findIndex(
-    (n) =>
-      n.id === candidate.id ||
-      (candidate.dedupeKey !== undefined && n.dedupeKey === candidate.dedupeKey)
-  )
+  const reopen = Boolean(input.reopen)
+  const matchIdx = findMatchingNoteIndex(existing, candidate, now)
 
   if (matchIdx >= 0) {
     const prev = existing[matchIdx]
-    const contentChanged =
-      prev.title !== candidate.title ||
-      prev.body !== candidate.body ||
-      prev.level !== candidate.level ||
-      prev.workspaceId !== candidate.workspaceId ||
-      prev.terminalId !== candidate.terminalId ||
-      prev.filePath !== candidate.filePath
 
-    if (!contentChanged) {
-      return { notes: [...existing], added: null, updated: false }
+    // Respect human dismissal: do not resurface archived notes unless explicitly reopened
+    if (prev.archived && !reopen) {
+      return {
+        notes: [...existing],
+        added: null,
+        updated: false,
+        outcome: 'suppressed_archived',
+        existingId: prev.id
+      }
+    }
+
+    const sameText =
+      normalizeTextForDedupe(prev.title) === normalizeTextForDedupe(candidate.title) &&
+      normalizeTextForDedupe(prev.body) === normalizeTextForDedupe(candidate.body)
+    const contentChanged =
+      !sameText ||
+      prev.level !== candidate.level ||
+      (candidate.workspaceId !== undefined && prev.workspaceId !== candidate.workspaceId) ||
+      (candidate.terminalId !== undefined && prev.terminalId !== candidate.terminalId) ||
+      (candidate.filePath !== undefined && prev.filePath !== candidate.filePath)
+
+    if (!contentChanged && !reopen) {
+      return {
+        notes: [...existing],
+        added: null,
+        updated: false,
+        outcome: prev.read ? 'suppressed_read' : 'deduplicated',
+        existingId: prev.id
+      }
+    }
+
+    // If the user already read this note and only metadata/minor text arrived without reopen, keep it read
+    if (prev.read && sameText && !reopen) {
+      return {
+        notes: [...existing],
+        added: null,
+        updated: false,
+        outcome: 'suppressed_read',
+        existingId: prev.id
+      }
     }
 
     const merged: InboxNote = {
@@ -209,8 +322,11 @@ export function upsertNote(
       body: candidate.body || prev.body,
       level: candidate.level,
       tags: candidate.tags.length > 0 ? candidate.tags : prev.tags,
+      read: reopen ? false : prev.read,
+      archived: reopen ? false : prev.archived,
       updatedAt: now
     }
+    if (candidate.dedupeKey !== undefined) merged.dedupeKey = candidate.dedupeKey
     if (candidate.hostId !== undefined) merged.hostId = candidate.hostId
     if (candidate.hostLabel !== undefined) merged.hostLabel = candidate.hostLabel
     if (candidate.workspaceId !== undefined) merged.workspaceId = candidate.workspaceId
@@ -220,16 +336,94 @@ export function upsertNote(
     if (candidate.terminalId !== undefined) merged.terminalId = candidate.terminalId
     if (candidate.filePath !== undefined) merged.filePath = candidate.filePath
     if (candidate.agent !== undefined) merged.agent = candidate.agent
+
     const next = [...existing]
     next[matchIdx] = merged
-    return { notes: pruneNotes(next, maxItems), added: null, updated: true }
+    return {
+      notes: pruneNotes(next, maxItems),
+      added: null,
+      updated: true,
+      outcome: 'updated',
+      existingId: prev.id
+    }
   }
 
   return {
     notes: pruneNotes([candidate, ...existing], maxItems),
     added: candidate,
-    updated: true
+    updated: true,
+    outcome: 'added',
+    existingId: candidate.id
   }
+}
+
+export function queryNotes(notes: readonly InboxNote[], options: NoteQueryOptions = {}): InboxNote[] {
+  const status = options.status ?? 'all'
+  const wsFilter = options.workspace?.trim().toLowerCase()
+  const pathVariants = options.workspacePath ? normalizePathVariants(options.workspacePath) : []
+  const branchFilter = options.branch?.trim()
+  const hostFilter = options.host?.trim().toLowerCase()
+  const q = options.q?.trim().toLowerCase()
+  const limit = Math.max(1, Math.min(200, Math.floor(options.limit ?? 30)))
+
+  const filtered = notes.filter((n) => {
+    if (status === 'active' && n.archived) return false
+    if (status === 'unread' && (n.archived || n.read)) return false
+    if (status === 'read' && (n.archived || !n.read)) return false
+    if (status === 'pinned' && (n.archived || !n.pinned)) return false
+    if (status === 'archived' && !n.archived) return false
+
+    if (hostFilter) {
+      const host = (n.hostLabel ?? n.hostId ?? 'local').toLowerCase()
+      if (!host.includes(hostFilter)) return false
+    }
+
+    if (wsFilter || pathVariants.length > 0 || branchFilter) {
+      let matchedScope = false
+      if (wsFilter) {
+        const candidates = [n.workspaceId, n.workspaceName, n.branch, n.workspacePath]
+          .filter((v): v is string => Boolean(v))
+          .map((v) => v.toLowerCase())
+        if (candidates.some((c) => c === wsFilter || c.includes(wsFilter))) {
+          matchedScope = true
+        }
+      }
+      if (!matchedScope && pathVariants.length > 0 && n.workspacePath) {
+        const noteVars = normalizePathVariants(n.workspacePath)
+        if (
+          pathVariants.some((pv) =>
+            noteVars.some((nv) => pv === nv || pv.startsWith(`${nv}/`) || nv.startsWith(`${pv}/`))
+          )
+        ) {
+          matchedScope = true
+        }
+      }
+      if (!matchedScope && branchFilter && n.branch === branchFilter) {
+        matchedScope = true
+      }
+      if (!matchedScope) return false
+    }
+
+    if (q) {
+      const hay = [
+        n.title,
+        n.body,
+        n.workspaceName ?? '',
+        n.branch ?? '',
+        n.hostLabel ?? '',
+        n.agent ?? '',
+        n.dedupeKey ?? '',
+        ...n.tags
+      ]
+        .join(' ')
+        .toLowerCase()
+      if (!hay.includes(q)) return false
+    }
+
+    return true
+  })
+
+  return filtered.slice(0, limit)
 }
 
 export function setNoteField(

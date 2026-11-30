@@ -77,6 +77,14 @@
         "placeholder": "~/.orca/ai-inbox.jsonl"
       },
       {
+        "key": "stateSnapshotFile",
+        "title": "AI Read-Back State Snapshot File",
+        "description": "Read-only JSON snapshot updated whenever notes change (including read/archived status) so AI agents can inspect existing notes and avoid repeating themselves. Leave empty to disable.",
+        "type": "string",
+        "default": "~/.orca/ai-inbox-state.json",
+        "placeholder": "~/.orca/ai-inbox-state.json"
+      },
+      {
         "key": "httpEnabled",
         "title": "Enable HTTP Push Receiver",
         "description": "Run a lightweight HTTP endpoint in the plugin worker so remote/local AI agents can POST notes.",

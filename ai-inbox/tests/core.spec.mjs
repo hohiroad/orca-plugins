@@ -14,6 +14,7 @@ import {
   deserializeNotes,
   markAllNotesRead,
   pruneNotes,
+  queryNotes,
   setNoteField,
   shouldNotify,
   upsertNote
@@ -104,6 +105,103 @@ test('store: upsert deduplicates, preserves pins on prune, and computes counts',
   assert.equal(shouldNotify('warn', 'warn'), true)
   assert.equal(shouldNotify('info', 'warn'), false)
   assert.equal(shouldNotify('info', 'all'), true)
+})
+
+test('store: suppresses repeat reminders for unread, read, and archived notes unless reopened', () => {
+  let notes = []
+  const t0 = 1_764_400_000_000
+  const added = upsertNote(
+    notes,
+    {
+      title: 'DB migration needs review',
+      body: 'Check users.role default',
+      level: 'warn',
+      source: 'http',
+      workspacePath: '/home/dev/work/api',
+      branch: 'feat/db'
+    },
+    200,
+    t0
+  )
+  assert.equal(added.outcome, 'added')
+  notes = added.notes
+
+  // Another agent sends same topic without dedupeKey and minor punctuation difference -> deduplicated
+  const dup = upsertNote(
+    notes,
+    {
+      title: '[AI] DB migration needs review!',
+      body: 'Check users.role default.',
+      level: 'warn',
+      source: 'ssh',
+      workspacePath: '/home/dev/work/api',
+      branch: 'feat/db'
+    },
+    200,
+    t0 + 60_000
+  )
+  assert.equal(dup.outcome, 'deduplicated')
+  assert.equal(dup.notes.length, 1)
+
+  // User marks it read -> repeating same reminder is suppressed and stays read
+  notes = setNoteField(notes, notes[0].id, { read: true }, t0 + 120_000)
+  const repeatAfterRead = upsertNote(
+    notes,
+    {
+      title: 'DB migration needs review',
+      body: 'Check users.role default',
+      level: 'warn',
+      source: 'http',
+      workspacePath: '/home/dev/work/api'
+    },
+    200,
+    t0 + 180_000
+  )
+  assert.equal(repeatAfterRead.outcome, 'suppressed_read')
+  assert.equal(repeatAfterRead.notes[0].read, true)
+
+  // User archives it -> even new body does not resurface unless reopen: true
+  notes = setNoteField(notes, notes[0].id, { archived: true }, t0 + 240_000)
+  const repeatArchived = upsertNote(
+    notes,
+    {
+      title: 'DB migration needs review',
+      body: 'Still waiting',
+      level: 'blocker',
+      source: 'http',
+      workspacePath: '/home/dev/work/api'
+    },
+    200,
+    t0 + 300_000
+  )
+  assert.equal(repeatArchived.outcome, 'suppressed_archived')
+  assert.equal(repeatArchived.notes[0].archived, true)
+
+  // Explicit reopen brings it back as unread
+  const reopened = upsertNote(
+    notes,
+    {
+      title: 'DB migration needs review',
+      body: 'Urgent rollback required',
+      level: 'blocker',
+      source: 'http',
+      workspacePath: '/home/dev/work/api',
+      reopen: true
+    },
+    200,
+    t0 + 360_000
+  )
+  assert.equal(reopened.outcome, 'updated')
+  assert.equal(reopened.notes[0].archived, false)
+  assert.equal(reopened.notes[0].read, false)
+
+  // queryNotes filters by status and WSL/Linux path variants
+  const found = queryNotes(reopened.notes, {
+    status: 'unread',
+    workspacePath: '\\\\wsl.localhost\\Ubuntu\\home\\dev\\work\\api'
+  })
+  assert.equal(found.length, 1)
+  assert.equal(found[0].id, reopened.notes[0].id)
 })
 
 test('parser: parses JSONL, extracts terminal markers, and summarizes terminal tail', () => {
@@ -249,7 +347,7 @@ test('ssh-pull: parses valid targets, rejects unsafe inputs, and pulls notes via
   assert.ok(res.errors[0].includes('user@gpu-box'))
 })
 
-test('http-server: handles /health, auth, valid POST, invalid JSON, and 413 payload limit', async () => {
+test('http-server: handles /health, GET/POST /notes auth, suppression, invalid JSON, and 413 payload limit', async () => {
   const received = []
   const receiver = await startHttpReceiver({
     host: '127.0.0.1',
@@ -257,8 +355,34 @@ test('http-server: handles /health, auth, valid POST, invalid JSON, and 413 payl
     token: 'super-secret',
     onNotes: async (notes) => {
       received.push(...notes)
-      return { added: notes.length, updated: notes.length }
-    }
+      return {
+        added: notes.length,
+        updated: 0,
+        deduplicated: 0,
+        suppressed: 0,
+        results: notes.map((n) => ({ outcome: 'added', title: n.title }))
+      }
+    },
+    onQuery: (opts) => ({
+      total: received.length,
+      unreadCount: received.length,
+      blockerCount: 0,
+      notes: received
+        .filter((n) => !opts.q || n.title.toLowerCase().includes(opts.q.toLowerCase()))
+        .map((n, i) => ({
+          id: `n_${i}`,
+          title: n.title,
+          body: n.body ?? '',
+          level: n.level ?? 'info',
+          source: 'http',
+          tags: n.tags ?? [],
+          pinned: false,
+          read: false,
+          archived: false,
+          createdAt: 1,
+          updatedAt: 1
+        }))
+    })
   })
 
   try {
@@ -266,6 +390,9 @@ test('http-server: handles /health, auth, valid POST, invalid JSON, and 413 payl
 
     const health = await fetch(`${baseUrl}/health`)
     assert.equal(health.status, 200)
+
+    const unauthGet = await fetch(receiver.url)
+    assert.equal(unauthGet.status, 401)
 
     const unauth = await fetch(receiver.url, {
       method: 'POST',
@@ -285,6 +412,15 @@ test('http-server: handles /health, auth, valid POST, invalid JSON, and 413 payl
     assert.equal(ok.status, 201)
     assert.equal(received.length, 1)
     assert.equal(received[0].title, 'Hello from remote')
+
+    const listRes = await fetch(`${receiver.url}?q=remote`, {
+      headers: { authorization: 'Bearer super-secret' }
+    })
+    assert.equal(listRes.status, 200)
+    const listJson = await listRes.json()
+    assert.equal(listJson.ok, true)
+    assert.equal(listJson.notes.length, 1)
+    assert.equal(listJson.notes[0].title, 'Hello from remote')
 
     const bad = await fetch(receiver.url, {
       method: 'POST',
@@ -446,6 +582,7 @@ test('orca-cli-bridge: discovers paired environments from omittedHostSelectors a
 test('worker integration: end-to-end event capture, HTTP push, jump, and status bar update', async () => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-inbox-worker-'))
   const localFile = path.join(tmpDir, 'ai-inbox.jsonl')
+  const stateFile = path.join(tmpDir, 'ai-inbox-state.json')
 
   const storageMap = new Map()
   const handlers = new Map()
@@ -456,6 +593,7 @@ test('worker integration: end-to-end event capture, HTTP push, jump, and status 
 
   const settingsData = {
     localInboxFile: localFile,
+    stateSnapshotFile: stateFile,
     httpEnabled: true,
     httpHost: '127.0.0.1',
     httpPort: 0, // test port overridden below
@@ -669,11 +807,71 @@ test('worker integration: end-to-end event capture, HTTP push, jump, and status 
     assert.ok(hostCalls.some((c) => c.method === 'statusBar.update'))
     assert.ok(panelPosts.some((p) => p.event === 'inbox.updated'))
 
-    // 6. Test command palette markAllRead
+    // 6. Test command palette markAllRead & verify AI read-back CLI sees read status + suppresses repeat
     const cmdReply = await commands.get('ai-inbox.markAllRead')()
     assert.ok(String(cmdReply).includes('marked as read'))
     const afterAllRead = await handlers.get('inbox.snapshot')()
     assert.equal(afterAllRead.unreadCount, 0)
+
+    const listCliPath = fileURLToPath(new URL('../bin/orca-inbox-list', import.meta.url))
+    // 6a. Read via HTTP GET /notes
+    const { stdout: listHttpOut } = await execFileAsync(
+      process.execPath,
+      [listCliPath, '--url', initialSnap.status.httpUrl, '--all-workspaces', '--json'],
+      { timeout: 5000 }
+    )
+    const listHttp = JSON.parse(listHttpOut)
+    assert.equal(listHttp.ok, true)
+    assert.equal(listHttp.source, 'http')
+    assert.equal(listHttp.unreadCount, 0)
+    assert.equal(listHttp.notes.length, 3)
+    assert.equal(listHttp.notes.every((n) => n.read === true), true)
+
+    // 6b. Read via exported state snapshot file (no HTTP)
+    const { stdout: listStateOut } = await execFileAsync(
+      process.execPath,
+      [
+        listCliPath,
+        '--state-file',
+        stateFile,
+        '--cwd',
+        '/srv/remote-app',
+        '--branch',
+        'feat/payments',
+        '--json'
+      ],
+      { timeout: 5000 }
+    )
+    const listState = JSON.parse(listStateOut)
+    assert.equal(listState.ok, true)
+    assert.ok(listState.source.startsWith('state-file:'))
+    assert.equal(listState.notes.length, 3)
+
+    // 6c. Re-sending the same already-read reminder via HTTP is suppressed
+    const { stdout: repeatOut } = await execFileAsync(
+      process.execPath,
+      [
+        cliPath,
+        '--url',
+        initialSnap.status.httpUrl,
+        '--title',
+        'Review Stripe webhook',
+        '--body',
+        'Please inspect signature check',
+        '--level',
+        'warn',
+        '--cwd',
+        '/srv/remote-app',
+        '--branch',
+        'feat/payments',
+        '--json'
+      ],
+      { timeout: 5000 }
+    )
+    const repeatReceipt = JSON.parse(repeatOut)
+    assert.equal(repeatReceipt.transports[0].response.suppressed, 1)
+    assert.equal(repeatReceipt.transports[0].response.results[0].outcome, 'suppressed_read')
+    assert.equal((await handlers.get('inbox.snapshot')()).unreadCount, 0)
   } finally {
     await deactivate()
     await fs.rm(tmpDir, { recursive: true, force: true })

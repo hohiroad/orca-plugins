@@ -4,6 +4,8 @@ import {
   STORAGE_KEY_NOTES,
   type InboxNote,
   type InboxSnapshot,
+  type IngestItemResult,
+  type IngestSummary,
   type JumpResult,
   type NewNoteInput,
   type PluginSettings,
@@ -15,6 +17,7 @@ import {
   deleteNote,
   deserializeNotes,
   markAllNotesRead,
+  queryNotes,
   setNoteField,
   shouldNotify,
   upsertNote
@@ -30,6 +33,7 @@ import { startHttpReceiver, type HttpReceiverHandle } from './ingestors/http-ser
 import { readLocalJsonlFile, watchLocalInboxFile } from './ingestors/local-file.ts'
 import { parseSshTargets, pullSshTargets } from './ingestors/ssh-pull.ts'
 import { discoverPairedWorkspaces, jumpViaPairedCli } from './ingestors/orca-cli-bridge.ts'
+import { writeStateSnapshot } from './ingestors/state-snapshot.ts'
 
 interface RuntimeState {
   dispose: () => Promise<void>
@@ -43,6 +47,10 @@ function coerceSettings(raw: Record<string, unknown> | undefined): PluginSetting
   return {
     localInboxFile:
       typeof s.localInboxFile === 'string' ? s.localInboxFile : DEFAULT_SETTINGS.localInboxFile,
+    stateSnapshotFile:
+      typeof s.stateSnapshotFile === 'string'
+        ? s.stateSnapshotFile
+        : DEFAULT_SETTINGS.stateSnapshotFile,
     httpEnabled: typeof s.httpEnabled === 'boolean' ? s.httpEnabled : DEFAULT_SETTINGS.httpEnabled,
     httpHost:
       typeof s.httpHost === 'string' && s.httpHost.trim()
@@ -147,8 +155,18 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   }
 
+  async function exportStateSnapshot(): Promise<void> {
+    if (!settings.stateSnapshotFile.trim()) return
+    try {
+      await writeStateSnapshot(settings.stateSnapshotFile, notes, computeCounts(notes))
+    } catch (err) {
+      orca.log(`State snapshot export failed: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+
   async function persistAndBroadcast(notifyNewNotes: readonly InboxNote[] = []): Promise<InboxSnapshot> {
     await orca.storage.set(STORAGE_KEY_NOTES, notes as unknown as Parameters<typeof orca.storage.set>[1])
+    await exportStateSnapshot()
     await updateStatusBar()
     const snapshot = buildSnapshot()
     orca.panels.post('inbox.updated', snapshot)
@@ -220,29 +238,51 @@ export default function activate(orca: OrcaWorkerApi): void {
     syncStatus.localWorkspaceCount = localCount
   }
 
-  async function ingestNotes(inputs: readonly NewNoteInput[]): Promise<{ added: number; updated: number }> {
-    if (inputs.length === 0) return { added: 0, updated: 0 }
+  async function ingestNotes(inputs: readonly NewNoteInput[]): Promise<IngestSummary> {
+    if (inputs.length === 0) {
+      return { added: 0, updated: 0, deduplicated: 0, suppressed: 0, results: [] }
+    }
     if (workspaces.length === 0) await refreshWorkspaces()
 
     let addedCount = 0
     let updatedCount = 0
+    let deduplicatedCount = 0
+    let suppressedCount = 0
     const newlyAdded: InboxNote[] = []
+    const results: IngestItemResult[] = []
 
     for (const raw of inputs) {
       const enriched = enrichNoteWithWorkspace(raw, workspaces)
       const res = upsertNote(notes, enriched, settings.maxItems)
       notes = res.notes
-      if (res.added) {
+      results.push({
+        outcome: res.outcome,
+        id: res.added?.id,
+        existingId: res.existingId,
+        title: res.added?.title ?? raw.title
+      })
+      if (res.outcome === 'added' && res.added) {
         addedCount += 1
         newlyAdded.push(res.added)
+      } else if (res.outcome === 'updated') {
+        updatedCount += 1
+      } else if (res.outcome === 'deduplicated') {
+        deduplicatedCount += 1
+      } else if (res.outcome === 'suppressed_read' || res.outcome === 'suppressed_archived') {
+        suppressedCount += 1
       }
-      if (res.updated) updatedCount += 1
     }
 
-    if (updatedCount > 0) {
+    if (addedCount > 0 || updatedCount > 0) {
       await persistAndBroadcast(newlyAdded)
     }
-    return { added: addedCount, updated: updatedCount }
+    return {
+      added: addedCount,
+      updated: updatedCount,
+      deduplicated: deduplicatedCount,
+      suppressed: suppressedCount,
+      results
+    }
   }
 
   async function scanTerminalForMarkers(
@@ -349,6 +389,15 @@ export default function activate(orca: OrcaWorkerApi): void {
           port: settings.httpPort,
           token: settings.httpToken,
           onNotes: (incoming) => ingestNotes(incoming),
+          onQuery: (query) => {
+            const counts = computeCounts(notes)
+            return {
+              total: notes.length,
+              unreadCount: counts.unreadCount,
+              blockerCount: counts.blockerCount,
+              notes: queryNotes(notes, query)
+            }
+          },
           onLog: (msg) => orca.log(msg)
         })
         syncStatus.httpListening = true
@@ -676,6 +725,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       ])
       notes = deserializeNotes(storedNotes)
       settings = coerceSettings(storedSettings as Record<string, unknown>)
+      await exportStateSnapshot()
       await updateStatusBar()
       await refreshWorkspaces()
       await configureIngestors()

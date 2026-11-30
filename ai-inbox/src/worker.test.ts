@@ -13,6 +13,7 @@ test('captures blocked agent alerts, terminal markers, and jumps to remote works
     settings: {
       httpEnabled: false,
       localInboxFile: '',
+      stateSnapshotFile: '',
       sshTargets: '',
       discoverPairedEnvironments: false,
       autoCaptureAgentAlerts: true,
@@ -93,6 +94,7 @@ test('adds manual note, marks read, and archives cleanly', async () => {
     settings: {
       httpEnabled: false,
       localInboxFile: '',
+      stateSnapshotFile: '',
       sshTargets: '',
       discoverPairedEnvironments: false
     },
