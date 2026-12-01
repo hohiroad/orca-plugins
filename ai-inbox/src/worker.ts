@@ -602,55 +602,87 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
 
     const workspaceId = note.workspaceId ?? matchedWs?.id
+    const terminalId = note.terminalId ?? matchedWs?.defaultTerminalId
     if (workspaceId && !note.workspaceId) {
       notes = notes.map((n) => (n.id === id ? { ...n, workspaceId } : n))
     }
 
-    if (matchedWs?.environment && matchedWs.environment !== 'local') {
+    const isPaired = Boolean(matchedWs?.environment && matchedWs.environment !== 'local')
+
+    if (openFile && note.filePath) {
+      // 1. Try desktop Host API editor.open first (fastest and works whenever the desktop renderer knows the workspace)
+      if (workspaceId) {
+        try {
+          if (!isPaired) {
+            await orca.host.call('workspace.open', { workspaceId })
+          }
+          await orca.host.call('editor.open', { workspaceId, path: note.filePath })
+          return { ok: true, action: 'file', message: `Opened ${note.filePath}` }
+        } catch (err) {
+          orca.log(
+            `editor.open failed (${workspaceId}): ${err instanceof Error ? err.message : String(err)}`
+          )
+        }
+      }
+
+      // 2. For paired environments, try CLI file open; if headless server refuses, jump to workspace & explain clearly
+      if (isPaired && matchedWs?.environment) {
+        const pairedRes = await jumpViaPairedCli({
+          environment: matchedWs.environment,
+          worktreeSelector: matchedWs.worktreeSelector ?? `id:${matchedWs.id}`,
+          workspaceName: matchedWs.name,
+          terminalId,
+          agent: note.agent,
+          filePath: note.filePath,
+          openFile: true
+        })
+        if (pairedRes.ok && pairedRes.action === 'file') return pairedRes
+        return {
+          ok: false,
+          action: pairedRes.action,
+          message: `Open File is not supported on paired remote host (${matchedWs.environment}): ${note.filePath}`
+        }
+      }
+
+      return {
+        ok: false,
+        action: 'none',
+        message: `Could not open file: ${note.filePath}`
+      }
+    }
+
+    // Fast path: Host API terminal.focus (avoids spawning orca.exe when desktop already knows the handle)
+    if (terminalId) {
+      try {
+        const res = (await orca.host.call('terminal.focus', {
+          terminalId
+        })) as { focused?: boolean }
+        if (res?.focused === true) {
+          return { ok: true, action: 'terminal', message: 'Focused terminal' }
+        }
+      } catch {
+        // Fall through to paired CLI or workspace.open
+      }
+    }
+
+    // Paired environment path: switch Orca Desktop view via CLI
+    if (isPaired && matchedWs?.environment) {
       const pairedRes = await jumpViaPairedCli({
         environment: matchedWs.environment,
         worktreeSelector: matchedWs.worktreeSelector ?? `id:${matchedWs.id}`,
         workspaceName: matchedWs.name,
-        terminalId: note.terminalId ?? matchedWs.defaultTerminalId,
+        terminalId,
         agent: note.agent,
-        filePath: note.filePath,
-        openFile
+        openFile: false
       })
       if (pairedRes.ok) return pairedRes
       orca.log(`Paired jump failed (${matchedWs.environment}): ${pairedRes.message}`)
     }
 
-    if (!workspaceId && !note.terminalId) {
+    if (!workspaceId && !terminalId) {
       orca.log(
         `Jump miss for note ${id}: path=${note.workspacePath ?? ''} branch=${note.branch ?? ''} name=${note.workspaceName ?? ''} (known workspaces=${workspaces.length})`
       )
-    }
-
-    if (openFile && workspaceId && note.filePath) {
-      try {
-        await orca.host.call('workspace.open', { workspaceId })
-        await orca.host.call('editor.open', { workspaceId, path: note.filePath })
-        return { ok: true, action: 'file', message: `Opened ${note.filePath}` }
-      } catch (err) {
-        return {
-          ok: false,
-          action: 'none',
-          message: `Could not open file: ${err instanceof Error ? err.message : String(err)}`
-        }
-      }
-    }
-
-    if (note.terminalId) {
-      try {
-        const res = (await orca.host.call('terminal.focus', {
-          terminalId: note.terminalId
-        })) as { focused?: boolean }
-        if (res?.focused !== false) {
-          return { ok: true, action: 'terminal', message: 'Focused terminal' }
-        }
-      } catch {
-        // Fall back to workspace.open when terminal was closed
-      }
     }
 
     if (workspaceId) {
