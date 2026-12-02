@@ -36,6 +36,7 @@ const BASE_SNAPSHOT: InboxSnapshot = {
     httpUrl: 'http://127.0.0.1:39421/notes',
     httpError: null,
     sshTargetCount: 1,
+    peerCount: 1,
     lastSyncAt: 1764400000000,
     lastError: null,
     remoteWorkspaceCount: 1,

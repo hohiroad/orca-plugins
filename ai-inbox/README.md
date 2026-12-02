@@ -23,6 +23,9 @@ See [docs/architecture-diagram.html](./docs/architecture-diagram.html) for an in
    - Exports a read-only state snapshot (`~/.orca/ai-inbox-state.json`, including `read`, `pinned`, and `archived` flags) alongside `GET /notes`.
    - `bin/orca-inbox-list` lets any AI agent check what is already in the inbox before speaking up.
    - The store suppresses duplicate titles within the same workspace and never resurfaces already-read or archived notes unless `--reopen` is explicitly requested.
+5. **Multi-Desktop Bidirectional Sync (`POST /sync`)**
+   - Sync notes and read/pinned/archived/deleted states bidirectionally between multiple Orca Desktop instances (e.g., Windows ↔ macOS over Tailscale) using LWW merge + deletion tombstones.
+   - Configure **Settings → Plugins → AI Inbox → Orca Desktop Sync Peers** (e.g., `http://100.64.0.10:39421`) and set a shared `HTTP Bearer Token` on both machines.
 
 ## Loading in Orca Desktop (Local Machine)
 

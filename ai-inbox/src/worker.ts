@@ -1,6 +1,7 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import {
   DEFAULT_SETTINGS,
+  STORAGE_KEY_DELETED,
   STORAGE_KEY_NOTES,
   type InboxNote,
   type InboxSnapshot,
@@ -22,6 +23,11 @@ import {
   shouldNotify,
   upsertNote
 } from './core/store.ts'
+import {
+  deserializeDeleted,
+  mergePeerState,
+  recordDeletedIds
+} from './core/sync-merge.ts'
 import { extractTerminalMarkers, summarizeTerminalTail } from './core/parser.ts'
 import {
   enrichNoteWithWorkspace,
@@ -34,12 +40,13 @@ import { readLocalJsonlFile, watchLocalInboxFile } from './ingestors/local-file.
 import { parseSshTargets, pullSshTargets } from './ingestors/ssh-pull.ts'
 import { discoverPairedWorkspaces, jumpViaPairedCli } from './ingestors/orca-cli-bridge.ts'
 import { writeStateSnapshot } from './ingestors/state-snapshot.ts'
+import { parseSyncPeers, syncWithPeer } from './ingestors/peer-sync.ts'
 
 interface RuntimeState {
   dispose: () => Promise<void>
 }
 
-let activeRuntime: RuntimeState | null = null
+const activeRuntimes = new Set<RuntimeState>()
 
 function coerceSettings(raw: Record<string, unknown> | undefined): PluginSettings {
   const s = raw ?? {}
@@ -62,6 +69,9 @@ function coerceSettings(raw: Record<string, unknown> | undefined): PluginSetting
         : DEFAULT_SETTINGS.httpPort,
     httpToken: typeof s.httpToken === 'string' ? s.httpToken : DEFAULT_SETTINGS.httpToken,
     sshTargets: typeof s.sshTargets === 'string' ? s.sshTargets : DEFAULT_SETTINGS.sshTargets,
+    syncPeers: typeof s.syncPeers === 'string' ? s.syncPeers : DEFAULT_SETTINGS.syncPeers,
+    syncPeerToken:
+      typeof s.syncPeerToken === 'string' ? s.syncPeerToken : DEFAULT_SETTINGS.syncPeerToken,
     discoverPairedEnvironments:
       typeof s.discoverPairedEnvironments === 'boolean'
         ? s.discoverPairedEnvironments
@@ -95,12 +105,17 @@ function coerceSettings(raw: Record<string, unknown> | undefined): PluginSetting
 
 export default function activate(orca: OrcaWorkerApi): void {
   let notes: InboxNote[] = []
+  let deleted: Record<string, number> = {}
   let settings: PluginSettings = { ...DEFAULT_SETTINGS }
   let workspaces: WorkspaceEntry[] = []
   let httpReceiver: HttpReceiverHandle | null = null
   let stopFileWatcher: (() => void) | null = null
   let pollTimer: ReturnType<typeof setInterval> | null = null
-  let syncing = false
+  let peerPushTimer: ReturnType<typeof setTimeout> | null = null
+  let syncInFlight: Promise<InboxSnapshot> | null = null
+  let syncQueued = false
+  let peerSyncInFlight: Promise<string[]> | null = null
+  let peerSyncQueued = false
   let disposed = false
 
   const syncStatus: SyncStatus = {
@@ -108,6 +123,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     httpUrl: null,
     httpError: null,
     sshTargetCount: 0,
+    peerCount: 0,
     lastSyncAt: null,
     lastError: null,
     remoteWorkspaceCount: 0,
@@ -164,8 +180,27 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   }
 
-  async function persistAndBroadcast(notifyNewNotes: readonly InboxNote[] = []): Promise<InboxSnapshot> {
-    await orca.storage.set(STORAGE_KEY_NOTES, notes as unknown as Parameters<typeof orca.storage.set>[1])
+  function schedulePeerPush(): void {
+    if (disposed || parseSyncPeers(settings.syncPeers).length === 0) return
+    if (peerPushTimer) clearTimeout(peerPushTimer)
+    peerPushTimer = setTimeout(() => {
+      peerPushTimer = null
+      void syncPeersOnce()
+    }, 250)
+  }
+
+  async function persistAndBroadcast(
+    notifyNewNotes: readonly InboxNote[] = [],
+    options: { pushPeers?: boolean } = {}
+  ): Promise<InboxSnapshot> {
+    await orca.storage.set(
+      STORAGE_KEY_NOTES,
+      notes as unknown as Parameters<typeof orca.storage.set>[1]
+    )
+    await orca.storage.set(
+      STORAGE_KEY_DELETED,
+      deleted as unknown as Parameters<typeof orca.storage.set>[1]
+    )
     await exportStateSnapshot()
     await updateStatusBar()
     const snapshot = buildSnapshot()
@@ -184,7 +219,58 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
     }
 
+    if (options.pushPeers !== false) {
+      schedulePeerPush()
+    }
+
     return snapshot
+  }
+
+  async function syncPeersOnce(): Promise<string[]> {
+    const peers = parseSyncPeers(settings.syncPeers)
+    syncStatus.peerCount = peers.length
+    if (peers.length === 0 || disposed) return []
+
+    if (peerSyncInFlight) {
+      peerSyncQueued = true
+      await peerSyncInFlight
+      return peerSyncInFlight ? await peerSyncInFlight : []
+    }
+
+    const run = async (): Promise<string[]> => {
+      const errors: string[] = []
+      const selfSyncUrl = syncStatus.httpUrl ? syncStatus.httpUrl.replace(/\/notes$/, '/sync') : null
+      const token = settings.syncPeerToken.trim() || settings.httpToken.trim()
+
+      do {
+        peerSyncQueued = false
+        errors.length = 0
+        const currentPeers = parseSyncPeers(settings.syncPeers)
+        syncStatus.peerCount = currentPeers.length
+        for (const peerUrl of currentPeers) {
+          if (disposed) break
+          if (selfSyncUrl && peerUrl === selfSyncUrl) continue
+          try {
+            const remote = await syncWithPeer(peerUrl, { notes, deleted }, token)
+            const merged = mergePeerState({ notes, deleted }, remote, settings.maxItems)
+            if (merged.changed) {
+              notes = merged.notes
+              deleted = merged.deleted
+              await persistAndBroadcast(merged.addedNotes, { pushPeers: false })
+            }
+          } catch (err) {
+            errors.push(`peer ${peerUrl}: ${err instanceof Error ? err.message : String(err)}`)
+          }
+        }
+      } while (peerSyncQueued && !disposed)
+
+      return errors
+    }
+
+    peerSyncInFlight = run().finally(() => {
+      peerSyncInFlight = null
+    })
+    return peerSyncInFlight
   }
 
   async function refreshWorkspaces(): Promise<void> {
@@ -310,67 +396,88 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   }
 
-  async function syncAll(): Promise<InboxSnapshot> {
-    if (syncing || disposed) return buildSnapshot()
-    syncing = true
+  async function runSingleSyncPass(): Promise<InboxSnapshot> {
     const errors: string[] = []
     const collected: NewNoteInput[] = []
 
-    try {
-      await refreshWorkspaces()
+    await refreshWorkspaces()
 
-      // 1. Local JSONL file
-      if (settings.localInboxFile.trim()) {
-        try {
-          const localNotes = await readLocalJsonlFile(settings.localInboxFile)
-          collected.push(...localNotes)
-        } catch (err) {
-          errors.push(`local file: ${err instanceof Error ? err.message : String(err)}`)
+    // 1. Local JSONL file
+    if (settings.localInboxFile.trim()) {
+      try {
+        const localNotes = await readLocalJsonlFile(settings.localInboxFile)
+        collected.push(...localNotes)
+      } catch (err) {
+        errors.push(`local file: ${err instanceof Error ? err.message : String(err)}`)
+      }
+    }
+
+    // 2. Remote SSH Pull targets
+    const sshTargets = parseSshTargets(settings.sshTargets)
+    syncStatus.sshTargetCount = sshTargets.length
+    if (sshTargets.length > 0) {
+      const pulled = await pullSshTargets(sshTargets)
+      collected.push(...pulled.notes)
+      errors.push(...pulled.errors)
+    }
+
+    // 3. Focused workspace terminal marker scan (fast, low-overhead)
+    if (settings.scanTerminalMarkers) {
+      try {
+        const ctx = (await orca.host.call('workspace.readContext', {})) as {
+          workspaceId?: string
+          terminals?: { id: string; title?: string }[]
+        } | null
+        const activeWs = ctx?.workspaceId
+          ? workspaces.find((w) => w.id === ctx.workspaceId) ?? null
+          : null
+        for (const term of ctx?.terminals ?? []) {
+          const markers = await scanTerminalForMarkers(term.id, activeWs)
+          collected.push(...markers)
         }
+      } catch {
+        // Ignore when no workspace is focused
       }
+    }
 
-      // 2. Remote SSH Pull targets
-      const sshTargets = parseSshTargets(settings.sshTargets)
-      syncStatus.sshTargetCount = sshTargets.length
-      if (sshTargets.length > 0) {
-        const pulled = await pullSshTargets(sshTargets)
-        collected.push(...pulled.notes)
-        errors.push(...pulled.errors)
-      }
+    // 4. Bidirectional sync with configured Orca Desktop peers
+    const peerErrors = await syncPeersOnce()
+    errors.push(...peerErrors)
 
-      // 3. Focused workspace terminal marker scan (fast, low-overhead)
-      if (settings.scanTerminalMarkers) {
-        try {
-          const ctx = (await orca.host.call('workspace.readContext', {})) as {
-            workspaceId?: string
-            terminals?: { id: string; title?: string }[]
-          } | null
-          const activeWs = ctx?.workspaceId
-            ? workspaces.find((w) => w.id === ctx.workspaceId) ?? null
-            : null
-          for (const term of ctx?.terminals ?? []) {
-            const markers = await scanTerminalForMarkers(term.id, activeWs)
-            collected.push(...markers)
-          }
-        } catch {
-          // Ignore when no workspace is focused
-        }
-      }
+    syncStatus.lastSyncAt = Date.now()
+    syncStatus.lastError = errors.length > 0 ? errors.join(' | ') : null
 
-      syncStatus.lastSyncAt = Date.now()
-      syncStatus.lastError = errors.length > 0 ? errors.join(' | ') : null
-
-      if (collected.length > 0) {
-        await ingestNotes(collected)
-      } else {
-        await updateStatusBar()
-        orca.panels.post('inbox.updated', buildSnapshot())
-      }
-    } finally {
-      syncing = false
+    if (collected.length > 0) {
+      await ingestNotes(collected)
+    } else {
+      await updateStatusBar()
+      orca.panels.post('inbox.updated', buildSnapshot())
     }
 
     return buildSnapshot()
+  }
+
+  async function syncAll(): Promise<InboxSnapshot> {
+    if (disposed) return buildSnapshot()
+    if (syncInFlight) {
+      syncQueued = true
+      await syncInFlight
+      return syncInFlight ? await syncInFlight : buildSnapshot()
+    }
+
+    const run = async (): Promise<InboxSnapshot> => {
+      let snap = buildSnapshot()
+      do {
+        syncQueued = false
+        snap = await runSingleSyncPass()
+      } while (syncQueued && !disposed)
+      return snap
+    }
+
+    syncInFlight = run().finally(() => {
+      syncInFlight = null
+    })
+    return syncInFlight
   }
 
   async function configureIngestors(): Promise<void> {
@@ -397,6 +504,16 @@ export default function activate(orca: OrcaWorkerApi): void {
               blockerCount: counts.blockerCount,
               notes: queryNotes(notes, query)
             }
+          },
+          onSync: async (remote) => {
+            await readyPromise
+            const merged = mergePeerState({ notes, deleted }, remote, settings.maxItems)
+            if (merged.changed) {
+              notes = merged.notes
+              deleted = merged.deleted
+              await persistAndBroadcast(merged.addedNotes, { pushPeers: false })
+            }
+            return { notes, deleted }
           },
           onLog: (msg) => orca.log(msg)
         })
@@ -436,6 +553,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
 
     syncStatus.sshTargetCount = parseSshTargets(settings.sshTargets).length
+    syncStatus.peerCount = parseSyncPeers(settings.syncPeers).length
   }
 
   // --- Event Subscriptions ---
@@ -572,6 +690,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     await readyPromise
     const { id } = input as { id: string }
     notes = deleteNote(notes, id)
+    deleted = recordDeletedIds(deleted, [id])
     return persistAndBroadcast()
   })
 
@@ -584,7 +703,9 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.panels.handle('inbox.clearArchived', async () => {
     await readyPromise
+    const archivedIds = notes.filter((n) => n.archived).map((n) => n.id)
     notes = clearArchivedNotes(notes)
+    deleted = recordDeletedIds(deleted, archivedIds)
     return persistAndBroadcast()
   })
 
@@ -715,10 +836,12 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
 
   orca.commands.register('ai-inbox.clearArchived', async () => {
-    const before = notes.length
+    await readyPromise
+    const archivedIds = notes.filter((n) => n.archived).map((n) => n.id)
     notes = clearArchivedNotes(notes)
+    deleted = recordDeletedIds(deleted, archivedIds)
     await persistAndBroadcast()
-    return `Removed ${before - notes.length} archived notes.`
+    return `Removed ${archivedIds.length} archived notes.`
   })
 
   // --- Settings & Storage Reactivity ---
@@ -731,31 +854,39 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
 
   const storageSub = orca.storage.onDidChange(async ({ key }) => {
-    if (key !== STORAGE_KEY_NOTES) return
-    const stored = await orca.storage.get(STORAGE_KEY_NOTES)
-    notes = deserializeNotes(stored)
-    await updateStatusBar()
+    if (key === STORAGE_KEY_NOTES) {
+      const stored = await orca.storage.get(STORAGE_KEY_NOTES)
+      notes = deserializeNotes(stored)
+      await updateStatusBar()
+    } else if (key === STORAGE_KEY_DELETED) {
+      const storedDeleted = await orca.storage.get(STORAGE_KEY_DELETED)
+      deleted = deserializeDeleted(storedDeleted)
+    }
   })
 
-  activeRuntime = {
+  const runtime: RuntimeState = {
     dispose: async () => {
       disposed = true
       settingsSub.dispose()
       storageSub.dispose()
       if (stopFileWatcher) stopFileWatcher()
       if (pollTimer) clearInterval(pollTimer)
+      if (peerPushTimer) clearTimeout(peerPushTimer)
       if (httpReceiver) await httpReceiver.close()
     }
   }
+  activeRuntimes.add(runtime)
 
   // --- Bootstrap ---
   void (async () => {
     try {
-      const [storedNotes, storedSettings] = await Promise.all([
+      const [storedNotes, storedDeleted, storedSettings] = await Promise.all([
         orca.storage.get(STORAGE_KEY_NOTES),
+        orca.storage.get(STORAGE_KEY_DELETED),
         orca.settings.get()
       ])
       notes = deserializeNotes(storedNotes)
+      deleted = deserializeDeleted(storedDeleted)
       settings = coerceSettings(storedSettings as Record<string, unknown>)
       await exportStateSnapshot()
       await updateStatusBar()
@@ -771,8 +902,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 }
 
 export async function deactivate(): Promise<void> {
-  if (activeRuntime) {
-    await activeRuntime.dispose()
-    activeRuntime = null
-  }
+  const runtimes = [...activeRuntimes]
+  activeRuntimes.clear()
+  await Promise.all(runtimes.map((r) => r.dispose()))
 }

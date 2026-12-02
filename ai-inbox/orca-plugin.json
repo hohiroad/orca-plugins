@@ -126,6 +126,23 @@
         "placeholder": "dev-box\ngpu-box:/home/dev/.orca/ai-inbox.jsonl"
       },
       {
+        "key": "syncPeers",
+        "title": "Orca Desktop Sync Peers",
+        "description": "Sync notes and read/pinned/archived states bidirectionally with other Orca Desktop instances (one base URL per line, e.g. http://100.64.0.10:39421).",
+        "type": "string",
+        "default": "",
+        "multiline": true,
+        "placeholder": "http://100.64.0.10:39421"
+      },
+      {
+        "key": "syncPeerToken",
+        "title": "Sync Peer Bearer Token (Optional)",
+        "description": "Bearer token sent to sync peers. Leave empty to reuse this instance's HTTP Bearer Token.",
+        "type": "string",
+        "default": "",
+        "placeholder": "Leave empty to reuse HTTP Bearer Token"
+      },
+      {
         "key": "discoverPairedEnvironments",
         "title": "Discover Paired Orca Environments",
         "description": "Use the local Orca CLI to also discover and jump to workspaces on paired environments (e.g. WSL or remote Orca servers).",

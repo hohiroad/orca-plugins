@@ -5,11 +5,13 @@ import type {
   IngestSummary,
   NewNoteInput,
   NoteQueryOptions,
-  NoteQueryStatus
+  NoteQueryStatus,
+  PeerSyncPayload
 } from '../protocol.ts'
 import { parseRawNoteObject } from '../core/parser.ts'
 
 const MAX_BODY_BYTES = 64 * 1024
+const MAX_SYNC_BODY_BYTES = 512 * 1024
 const VALID_STATUSES = new Set<NoteQueryStatus>([
   'active',
   'unread',
@@ -30,6 +32,7 @@ export interface HttpReceiverOptions {
     blockerCount: number
     notes: InboxNote[]
   }
+  onSync?: (remote: { notes?: unknown; deleted?: unknown }) => Promise<PeerSyncPayload>
   onLog?: (message: string) => void
 }
 
@@ -53,10 +56,10 @@ function checkAuth(req: http.IncomingMessage, token: string): boolean {
   return Boolean(provided && timingSafeTokenMatch(token, provided))
 }
 
-function readRequestBody(req: http.IncomingMessage): Promise<string> {
+function readRequestBody(req: http.IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<string> {
   return new Promise((resolve, reject) => {
     const contentLength = Number(req.headers['content-length'])
-    if (Number.isFinite(contentLength) && contentLength > MAX_BODY_BYTES) {
+    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
       req.resume()
       reject(Object.assign(new Error('Payload too large'), { statusCode: 413 }))
       return
@@ -69,7 +72,7 @@ function readRequestBody(req: http.IncomingMessage): Promise<string> {
     req.on('data', (chunk: Buffer) => {
       if (tooLarge) return
       total += chunk.length
-      if (total > MAX_BODY_BYTES) {
+      if (total > maxBytes) {
         tooLarge = true
         chunks.length = 0
         return
@@ -140,6 +143,38 @@ export function startHttpReceiver(options: HttpReceiverOptions): Promise<HttpRec
       const query = parseQueryOptions(rawUrl)
       const data = options.onQuery(query)
       sendJson(res, 200, { ok: true, ...data })
+      return
+    }
+
+    if (method === 'POST' && urlPath === '/sync') {
+      if (!checkAuth(req, token)) {
+        sendJson(res, 401, { ok: false, error: 'unauthorized' })
+        return
+      }
+      if (!options.onSync) {
+        sendJson(res, 501, { ok: false, error: 'sync_not_supported' })
+        return
+      }
+      try {
+        const rawBody = await readRequestBody(req, MAX_SYNC_BODY_BYTES)
+        const parsed = JSON.parse(rawBody) as { notes?: unknown; deleted?: unknown }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          sendJson(res, 400, { ok: false, error: 'invalid_sync_payload' })
+          return
+        }
+        const merged = await options.onSync(parsed)
+        sendJson(res, 200, { ok: true, ...merged })
+      } catch (err) {
+        const status =
+          typeof (err as { statusCode?: unknown })?.statusCode === 'number'
+            ? (err as { statusCode: number }).statusCode
+            : 400
+        options.onLog?.(`HTTP sync error: ${err instanceof Error ? err.message : String(err)}`)
+        sendJson(res, status, {
+          ok: false,
+          error: status === 413 ? 'payload_too_large' : 'invalid_json'
+        })
+      }
       return
     }
 

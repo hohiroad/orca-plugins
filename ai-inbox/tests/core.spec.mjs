@@ -36,6 +36,8 @@ import {
   discoverPairedWorkspaces,
   jumpViaPairedCli
 } from '../src/ingestors/orca-cli-bridge.ts'
+import { mergePeerState, recordDeletedIds } from '../src/core/sync-merge.ts'
+import { parseSyncPeers } from '../src/ingestors/peer-sync.ts'
 import activate, { deactivate } from '../src/worker.ts'
 
 const execFileAsync = promisify(execFile)
@@ -875,5 +877,187 @@ test('worker integration: end-to-end event capture, HTTP push, jump, and status 
   } finally {
     await deactivate()
     await fs.rm(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('peer-sync: LWW merge handles read/pin/delete tombstones and 2-node worker sync converges', async () => {
+  assert.deepEqual(
+    parseSyncPeers(
+      '# comment\nhttp://100.64.0.10:39421\nhttp://100.64.0.10:39421/notes\nhttps://peer.example.com/sync\nftp://invalid'
+    ),
+    ['http://100.64.0.10:39421/sync', 'https://peer.example.com/sync']
+  )
+
+  // Pure LWW merge + tombstone check
+  const t1 = 1_764_400_000_000
+  const baseNote = {
+    id: 'n_sync_1',
+    title: 'Shared note',
+    body: 'Initial',
+    level: 'warn',
+    source: 'http',
+    tags: [],
+    pinned: false,
+    read: false,
+    archived: false,
+    createdAt: t1,
+    updatedAt: t1
+  }
+  const mergedRead = mergePeerState(
+    { notes: [baseNote], deleted: {} },
+    { notes: [{ ...baseNote, read: true, pinned: true, updatedAt: t1 + 5000 }], deleted: {} },
+    200,
+    t1 + 6000
+  )
+  assert.equal(mergedRead.changed, true)
+  assert.equal(mergedRead.notes[0].read, true)
+  assert.equal(mergedRead.notes[0].pinned, true)
+
+  const deletedMap = recordDeletedIds({}, ['n_sync_1'], t1 + 10000)
+  const mergedDel = mergePeerState(
+    { notes: mergedRead.notes, deleted: {} },
+    { notes: [], deleted: deletedMap },
+    200,
+    t1 + 11000
+  )
+  assert.equal(mergedDel.notes.length, 0)
+  assert.ok(mergedDel.deleted.n_sync_1)
+
+  // Live 2-node worker E2E sync over HTTP POST /sync with Bearer token
+  async function getFreePort() {
+    const p = await startHttpReceiver({
+      host: '127.0.0.1',
+      port: 0,
+      onNotes: async () => ({ added: 0, updated: 0, deduplicated: 0, suppressed: 0, results: [] })
+    })
+    const port = p.port
+    await p.close()
+    return port
+  }
+
+  function makeMockWorkerOrca(settingsOverrides) {
+    const storageMap = new Map()
+    const handlers = new Map()
+    const settingsData = {
+      localInboxFile: '',
+      stateSnapshotFile: '',
+      httpEnabled: true,
+      httpHost: '127.0.0.1',
+      httpPort: 0,
+      httpToken: 'shared-secret-token',
+      sshTargets: '',
+      syncPeers: '',
+      syncPeerToken: '',
+      discoverPairedEnvironments: false,
+      pollIntervalSec: 300,
+      autoCaptureAgentAlerts: false,
+      captureDoneAlerts: false,
+      scanTerminalMarkers: false,
+      notifyOnPriority: 'none',
+      maxItems: 200,
+      ...settingsOverrides
+    }
+    return {
+      handlers,
+      orca: {
+        api: { major: 1, minor: 10 },
+        grantedCapabilities: ['workspace:read', 'storage:own', 'settings:own'],
+        log: () => {},
+        storage: {
+          get: async (k) => storageMap.get(k) ?? null,
+          set: async (k, v) => {
+            storageMap.set(k, v)
+          },
+          delete: async (k) => {
+            storageMap.delete(k)
+          },
+          keys: async () => [...storageMap.keys()],
+          onDidChange: () => ({ dispose: () => {} })
+        },
+        settings: {
+          get: async (k) => (k ? settingsData[k] : { ...settingsData }),
+          set: async (k, v) => {
+            settingsData[k] = v
+          },
+          onDidChange: () => ({ dispose: () => {} })
+        },
+        secrets: { get: async () => null, set: async () => {}, delete: async () => {} },
+        commands: { register: () => ({ dispose: () => {} }) },
+        events: { on: () => ({ dispose: () => {} }) },
+        hooks: { on: () => ({ dispose: () => {} }) },
+        panels: {
+          handle: (name, fn) => {
+            handlers.set(name, fn)
+            return { dispose: () => {} }
+          },
+          post: () => {}
+        },
+        host: {
+          has: () => true,
+          call: async (method) => {
+            if (method === 'workspace.list') return { workspaces: [], truncated: false }
+            if (method === 'workspace.readContext') return null
+            if (method === 'statusBar.update') return { ok: true }
+            return {}
+          }
+        }
+      }
+    }
+  }
+
+  const portA = await getFreePort()
+  const portB = await getFreePort()
+  const nodeA = makeMockWorkerOrca({
+    httpPort: portA,
+    syncPeers: `http://127.0.0.1:${portB}`
+  })
+  const nodeB = makeMockWorkerOrca({
+    httpPort: portB,
+    syncPeers: `http://127.0.0.1:${portA}`
+  })
+
+  activate(nodeA.orca)
+  activate(nodeB.orca)
+
+  try {
+    const snapA0 = await nodeA.handlers.get('inbox.snapshot')()
+    const snapB0 = await nodeB.handlers.get('inbox.snapshot')()
+    assert.equal(snapA0.status.httpListening, true)
+    assert.equal(snapB0.status.httpListening, true)
+    assert.equal(snapA0.status.peerCount, 1)
+
+    // 1. Add note on Windows (Node A) -> sync -> appears on Mac (Node B)
+    await nodeA.handlers.get('inbox.add')({
+      title: 'Check deploy logs',
+      body: 'From Windows Orca',
+      level: 'warn'
+    })
+    await nodeA.handlers.get('inbox.sync')()
+    const snapB1 = await nodeB.handlers.get('inbox.snapshot')()
+    assert.equal(snapB1.notes.length, 1)
+    assert.equal(snapB1.notes[0].title, 'Check deploy logs')
+    assert.equal(snapB1.notes[0].read, false)
+
+    // 2. Mark read & pin on Mac (Node B) -> sync -> converges on Windows (Node A)
+    const noteId = snapB1.notes[0].id
+    await nodeB.handlers.get('inbox.setRead')({ id: noteId, read: true })
+    await nodeB.handlers.get('inbox.setPinned')({ id: noteId, pinned: true })
+    await nodeB.handlers.get('inbox.sync')()
+    const snapA2 = await nodeA.handlers.get('inbox.snapshot')()
+    assert.equal(snapA2.notes[0].read, true)
+    assert.equal(snapA2.notes[0].pinned, true)
+    assert.equal(snapA2.unreadCount, 0)
+
+    // 3. Delete on Windows (Node A) -> sync -> removed on Mac (Node B) without resurrection
+    await nodeA.handlers.get('inbox.delete')({ id: noteId })
+    await nodeA.handlers.get('inbox.sync')()
+    const snapB3 = await nodeB.handlers.get('inbox.snapshot')()
+    assert.equal(snapB3.notes.length, 0)
+    // Sync again from B -> A to verify deleted note stays deleted (tombstone works)
+    await nodeB.handlers.get('inbox.sync')()
+    const snapA3 = await nodeA.handlers.get('inbox.snapshot')()
+    assert.equal(snapA3.notes.length, 0)
+  } finally {
+    await deactivate()
   }
 })

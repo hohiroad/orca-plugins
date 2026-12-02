@@ -1,0 +1,151 @@
+import type { InboxNote, PeerSyncPayload } from '../protocol.ts'
+import { deserializeNotes, pruneNotes } from './store.ts'
+
+const TOMBSTONE_TTL_MS = 14 * 24 * 60 * 60 * 1000
+const MAX_TOMBSTONES = 1000
+
+export function deserializeDeleted(raw: unknown, now = Date.now()): Record<string, number> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const entries: [string, number][] = []
+  for (const [id, ts] of Object.entries(raw as Record<string, unknown>)) {
+    if (!id.trim()) continue
+    if (typeof ts !== 'number' || !Number.isFinite(ts) || ts <= 0) continue
+    if (now - ts > TOMBSTONE_TTL_MS) continue
+    entries.push([id, Math.floor(ts)])
+  }
+  entries.sort((a, b) => b[1] - a[1])
+  const out: Record<string, number> = {}
+  for (const [id, ts] of entries.slice(0, MAX_TOMBSTONES)) {
+    out[id] = ts
+  }
+  return out
+}
+
+export function recordDeletedIds(
+  deleted: Readonly<Record<string, number>>,
+  ids: readonly string[],
+  now = Date.now()
+): Record<string, number> {
+  const next: Record<string, number> = { ...deleted }
+  for (const id of ids) {
+    if (!id) continue
+    next[id] = Math.max(next[id] ?? 0, now)
+  }
+  return deserializeDeleted(next, now)
+}
+
+function notesEqual(a: InboxNote, b: InboxNote): boolean {
+  return (
+    a.id === b.id &&
+    a.updatedAt === b.updatedAt &&
+    a.read === b.read &&
+    a.pinned === b.pinned &&
+    a.archived === b.archived &&
+    a.title === b.title &&
+    a.body === b.body &&
+    a.level === b.level &&
+    a.workspaceId === b.workspaceId &&
+    a.terminalId === b.terminalId &&
+    a.filePath === b.filePath
+  )
+}
+
+function pickNewerNote(a: InboxNote, b: InboxNote): InboxNote {
+  if (b.updatedAt !== a.updatedAt) {
+    return b.updatedAt > a.updatedAt ? b : a
+  }
+  // Deterministic tie-breaker: prefer archived > read > pinned > lexicographical id
+  if (b.archived !== a.archived) return b.archived ? b : a
+  if (b.read !== a.read) return b.read ? b : a
+  if (b.pinned !== a.pinned) return b.pinned ? b : a
+  return b.createdAt >= a.createdAt ? b : a
+}
+
+export interface MergeSyncResult {
+  notes: InboxNote[]
+  deleted: Record<string, number>
+  changed: boolean
+  addedNotes: InboxNote[]
+}
+
+/**
+ * Last-Write-Wins (LWW) bidirectional merge of notes + deletion tombstones
+ * between two Orca Desktop AI Inbox instances.
+ */
+export function mergePeerState(
+  local: PeerSyncPayload,
+  remoteRaw: { notes?: unknown; deleted?: unknown },
+  maxItems: number,
+  now = Date.now()
+): MergeSyncResult {
+  const remoteNotes = deserializeNotes(remoteRaw.notes)
+  const remoteDeleted = deserializeDeleted(remoteRaw.deleted, now)
+
+  // 1. Merge tombstones (keep latest deletion timestamp per id)
+  const mergedDeleted: Record<string, number> = deserializeDeleted(local.deleted, now)
+  let deletedChanged = false
+  for (const [id, ts] of Object.entries(remoteDeleted)) {
+    if ((mergedDeleted[id] ?? 0) < ts) {
+      mergedDeleted[id] = ts
+      deletedChanged = true
+    }
+  }
+  const cleanDeleted = deserializeDeleted(mergedDeleted, now)
+
+  // 2. Index notes by id (and track dedupeKey -> id so same event captured on two machines merges cleanly)
+  const byId = new Map<string, InboxNote>()
+  const idByDedupeKey = new Map<string, string>()
+
+  const localMap = new Map<string, InboxNote>()
+  for (const n of local.notes) {
+    localMap.set(n.id, n)
+    const delTs = cleanDeleted[n.id] ?? 0
+    if (delTs >= n.updatedAt) continue
+    byId.set(n.id, n)
+    if (n.dedupeKey) idByDedupeKey.set(n.dedupeKey, n.id)
+  }
+
+  const addedNotes: InboxNote[] = []
+  for (const rn of remoteNotes) {
+    const delTs = cleanDeleted[rn.id] ?? 0
+    if (delTs >= rn.updatedAt) continue
+
+    const targetId =
+      byId.has(rn.id)
+        ? rn.id
+        : rn.dedupeKey && idByDedupeKey.has(rn.dedupeKey)
+          ? idByDedupeKey.get(rn.dedupeKey)!
+          : rn.id
+
+    const existing = byId.get(targetId)
+    if (!existing) {
+      byId.set(rn.id, rn)
+      if (rn.dedupeKey) idByDedupeKey.set(rn.dedupeKey, rn.id)
+      addedNotes.push(rn)
+    } else {
+      const winner = pickNewerNote(existing, rn)
+      byId.set(targetId, { ...winner, id: targetId })
+    }
+  }
+
+  const mergedNotes = pruneNotes([...byId.values()], maxItems)
+
+  // Detect whether local state actually changed
+  let notesChanged = mergedNotes.length !== local.notes.length
+  if (!notesChanged) {
+    for (const mn of mergedNotes) {
+      const prev = localMap.get(mn.id)
+      if (!prev || !notesEqual(prev, mn)) {
+        notesChanged = true
+        break
+      }
+    }
+  }
+
+  return {
+    notes: mergedNotes,
+    deleted: cleanDeleted,
+    changed: notesChanged || deletedChanged,
+    addedNotes
+  }
+}

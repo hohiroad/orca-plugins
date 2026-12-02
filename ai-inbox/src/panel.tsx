@@ -39,6 +39,7 @@ const EMPTY_SNAPSHOT: InboxSnapshot = {
     httpUrl: null,
     httpError: null,
     sshTargetCount: 0,
+    peerCount: 0,
     lastSyncAt: null,
     lastError: null,
     remoteWorkspaceCount: 0,
@@ -574,6 +575,12 @@ export default function AIInboxPanel() {
               SSH Pull Targets
             </Text>
             <Text size="xs">{`${snap.status.sshTargetCount} configured`}</Text>
+          </Row>
+          <Row justify="between">
+            <Text size="xs" muted>
+              Sync Peers
+            </Text>
+            <Text size="xs">{`${snap.status.peerCount} configured`}</Text>
           </Row>
           <Row justify="between">
             <Text size="xs" muted>

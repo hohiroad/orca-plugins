@@ -90,10 +90,16 @@ export interface SyncStatus {
   httpUrl: string | null
   httpError: string | null
   sshTargetCount: number
+  peerCount: number
   lastSyncAt: number | null
   lastError: string | null
   remoteWorkspaceCount: number
   localWorkspaceCount: number
+}
+
+export interface PeerSyncPayload {
+  notes: InboxNote[]
+  deleted: Record<string, number>
 }
 
 export interface InboxSnapshot {
@@ -117,6 +123,8 @@ export interface PluginSettings {
   httpPort: number
   httpToken: string
   sshTargets: string
+  syncPeers: string
+  syncPeerToken: string
   discoverPairedEnvironments: boolean
   pollIntervalSec: number
   autoCaptureAgentAlerts: boolean
@@ -134,6 +142,8 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   httpPort: 39421,
   httpToken: '',
   sshTargets: '',
+  syncPeers: '',
+  syncPeerToken: '',
   discoverPairedEnvironments: true,
   pollIntervalSec: 15,
   autoCaptureAgentAlerts: true,
@@ -144,6 +154,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
 }
 
 export const STORAGE_KEY_NOTES = 'inbox.notes.v1'
+export const STORAGE_KEY_DELETED = 'inbox.deleted.v1'
 
 declare module 'orca' {
   interface PluginRequests {
