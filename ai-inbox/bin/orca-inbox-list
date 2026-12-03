@@ -236,7 +236,7 @@ async function readJsonlFallback(filePath, opts, scopePath, scopeBranch) {
         })
       }
     } catch {
-      // ignore malformed line
+      continue
     }
   }
   return {
@@ -275,21 +275,21 @@ async function main() {
     try {
       data = await fetchFromHttp(opts, scopePath, scopeBranch)
     } catch {
-      // Fall back to state snapshot file
+      data = null
     }
   }
   if (!data && opts.stateFile) {
     try {
       data = await readStateFile(opts.stateFile, opts, scopePath, scopeBranch)
     } catch {
-      // Fall back to raw JSONL
+      data = null
     }
   }
   if (!data && opts.file) {
     try {
       data = await readJsonlFallback(opts.file, opts, scopePath, scopeBranch)
     } catch {
-      // Empty inbox
+      data = null
     }
   }
   if (!data) {

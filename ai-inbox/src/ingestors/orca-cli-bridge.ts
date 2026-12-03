@@ -154,10 +154,6 @@ export function parseWorktreePsEntries(
   return out
 }
 
-/**
- * Discover workspaces across all paired Orca runtime environments (e.g. WSL, remote Macs/Linux servers)
- * that are omitted from the local-only `workspace.list` Host API response.
- */
 export async function discoverPairedWorkspaces(
   runner: OrcaCliRunner = defaultOrcaCliRunner,
   timeoutMs = 8000
@@ -248,9 +244,6 @@ async function resolveTerminalHandle(
   }
 }
 
-/**
- * Jump to a workspace / terminal / file hosted on a paired Orca environment via the local Orca CLI.
- */
 export async function jumpViaPairedCli(
   target: {
     environment: string

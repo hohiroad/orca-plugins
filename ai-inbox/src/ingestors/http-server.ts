@@ -118,8 +118,25 @@ function parseQueryOptions(rawUrl: string): NoteQueryOptions {
   }
 }
 
+export function isLoopbackHost(host: string): boolean {
+  const normalized = host.trim().toLowerCase().replace(/^\[|\]$/g, '')
+  if (normalized === 'localhost' || normalized === '::1' || normalized === '0:0:0:0:0:0:0:1') {
+    return true
+  }
+  const ipv4 = normalized.match(/^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
+  if (!ipv4) return false
+  return Number(ipv4[1]) <= 255 && Number(ipv4[2]) <= 255 && Number(ipv4[3]) <= 255
+}
+
 export function startHttpReceiver(options: HttpReceiverOptions): Promise<HttpReceiverHandle> {
   const token = options.token?.trim() || ''
+  if (!isLoopbackHost(options.host) && !token) {
+    return Promise.reject(
+      new Error(
+        `Refusing to bind HTTP receiver to non-loopback host "${options.host}" without an HTTP Bearer Token.`
+      )
+    )
+  }
 
   const server = http.createServer(async (req, res) => {
     const method = (req.method ?? 'GET').toUpperCase()

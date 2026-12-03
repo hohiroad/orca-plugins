@@ -1,9 +1,5 @@
 import type { PeerSyncPayload } from '../protocol.ts'
 
-/**
- * Parse multiline syncPeers setting into normalized `.../sync` HTTP(S) URLs.
- * Accepts base URLs (`http://100.64.0.10:39421`), `/notes`, or `/sync`.
- */
 export function parseSyncPeers(raw: string): string[] {
   const seen = new Set<string>()
   const out: string[] = []
@@ -29,7 +25,7 @@ export function parseSyncPeers(raw: string): string[] {
       seen.add(normalized)
       out.push(normalized)
     } catch {
-      // Skip malformed URLs gracefully
+      continue
     }
   }
 

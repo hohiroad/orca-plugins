@@ -68,10 +68,6 @@ export interface MergeSyncResult {
   addedNotes: InboxNote[]
 }
 
-/**
- * Last-Write-Wins (LWW) bidirectional merge of notes + deletion tombstones
- * between two Orca Desktop AI Inbox instances.
- */
 export function mergePeerState(
   local: PeerSyncPayload,
   remoteRaw: { notes?: unknown; deleted?: unknown },
@@ -81,7 +77,6 @@ export function mergePeerState(
   const remoteNotes = deserializeNotes(remoteRaw.notes)
   const remoteDeleted = deserializeDeleted(remoteRaw.deleted, now)
 
-  // 1. Merge tombstones (keep latest deletion timestamp per id)
   const mergedDeleted: Record<string, number> = deserializeDeleted(local.deleted, now)
   let deletedChanged = false
   for (const [id, ts] of Object.entries(remoteDeleted)) {
@@ -92,7 +87,6 @@ export function mergePeerState(
   }
   const cleanDeleted = deserializeDeleted(mergedDeleted, now)
 
-  // 2. Index notes by id (and track dedupeKey -> id so same event captured on two machines merges cleanly)
   const byId = new Map<string, InboxNote>()
   const idByDedupeKey = new Map<string, string>()
 
@@ -130,7 +124,6 @@ export function mergePeerState(
 
   const mergedNotes = pruneNotes([...byId.values()], maxItems)
 
-  // Detect whether local state actually changed
   let notesChanged = mergedNotes.length !== local.notes.length
   if (!notesChanged) {
     for (const mn of mergedNotes) {

@@ -24,30 +24,22 @@ function normalizeSlashes(p: string): string {
   return p.trim().replace(/\\/g, '/').replace(/\/+$/, '')
 }
 
-/**
- * Produce canonical comparable path variants so Windows/WSL UNC paths
- * (\\wsl.localhost\Ubuntu\home\dev\app, \\wsl$\Ubuntu\home\dev\app, C:\work\app)
- * match Linux/WSL paths (/home/dev/app, /mnt/c/work/app).
- */
 export function normalizePathVariants(raw: string): string[] {
   const norm = normalizeSlashes(raw)
   if (!norm) return []
 
   const variants = new Set<string>([norm.toLowerCase()])
 
-  // \\wsl.localhost\<distro>\path or \\wsl$\<distro>\path -> /path
   const wslUnc = norm.match(/^\/\/(?:wsl\.localhost|wsl\$)\/[^/]+(\/.*)$/i)
   if (wslUnc && wslUnc[1]) {
     variants.add(wslUnc[1].toLowerCase())
   }
 
-  // /mnt/<drive>/path -> <drive>:/path
   const wslDrive = norm.match(/^\/mnt\/([a-z])(\/.*)$/i)
   if (wslDrive) {
     variants.add(`${wslDrive[1].toLowerCase()}:${wslDrive[2].toLowerCase()}`)
   }
 
-  // <drive>:/path -> /mnt/<drive>/path
   const winDrive = norm.match(/^([a-z]):(\/.*)$/i)
   if (winDrive) {
     variants.add(`/mnt/${winDrive[1].toLowerCase()}${winDrive[2].toLowerCase()}`)
@@ -82,23 +74,17 @@ function hostMatches(
   return false
 }
 
-/**
- * Match an incoming note (from local or remote host) to a known Orca workspace
- * so clicking the note in the sidebar can open the exact workspace/file/terminal.
- */
 export function matchWorkspace(
   note: Pick<NewNoteInput, 'workspaceId' | 'workspacePath' | 'workspaceName' | 'branch' | 'hostId' | 'hostLabel'>,
   workspaces: readonly WorkspaceEntry[]
 ): WorkspaceEntry | null {
   if (workspaces.length === 0) return null
 
-  // 1. Exact workspaceId match
   if (note.workspaceId) {
     const exact = workspaces.find((w) => w.id === note.workspaceId)
     if (exact) return exact
   }
 
-  // 2. Path match (exact or nested subdirectory, handling WSL UNC <-> Linux & Windows <-> /mnt/<drive>)
   if (note.workspacePath) {
     const targetVariants = normalizePathVariants(note.workspacePath)
     let best: WorkspaceEntry | null = null
@@ -134,7 +120,6 @@ export function matchWorkspace(
     if (best) return best
   }
 
-  // 3. Branch + workspaceName match
   if (note.branch && note.workspaceName) {
     const both = workspaces.filter(
       (w) =>
@@ -149,7 +134,6 @@ export function matchWorkspace(
     }
   }
 
-  // 4. Branch-only match (handles renamed workspaces whose displayName differs from folder name)
   if (note.branch) {
     const byBranch = workspaces.filter((w) => w.branch === note.branch)
     if (byBranch.length === 1) return byBranch[0]
@@ -159,7 +143,6 @@ export function matchWorkspace(
     }
   }
 
-  // 5. Workspace name-only match
   if (note.workspaceName) {
     const byName = workspaces.filter(
       (w) =>
