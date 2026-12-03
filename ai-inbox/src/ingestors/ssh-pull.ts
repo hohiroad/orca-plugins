@@ -21,11 +21,6 @@ export type SshCommandRunner = (
 const SAFE_HOST_RE = /^[A-Za-z0-9][A-Za-z0-9._@:-]{0,127}$/
 const SAFE_PATH_RE = /^(~\/|\/)[A-Za-z0-9._/@ -]{1,256}$/
 
-/**
- * Parse multiline sshTargets setting:
- *   dev-box
- *   user@gpu-box:/home/user/.orca/ai-inbox.jsonl
- */
 export function parseSshTargets(raw: string): SshPullTarget[] {
   const targets: SshPullTarget[] = []
   const seen = new Set<string>()

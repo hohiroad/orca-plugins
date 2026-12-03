@@ -11,11 +11,6 @@ export interface InboxStateSnapshotFile {
   notes: InboxNote[]
 }
 
-/**
- * Atomically write a read-only JSON snapshot of the current inbox state (including
- * read/pinned/archived flags) so local and WSL/remote AI agents can inspect what the
- * user has already seen before sending duplicate reminders.
- */
 export async function writeStateSnapshot(
   filePath: string,
   notes: readonly InboxNote[],
@@ -35,6 +30,10 @@ export async function writeStateSnapshot(
   const dir = path.dirname(resolved)
   await fs.mkdir(dir, { recursive: true })
   const tmpPath = `${resolved}.${process.pid}.${Date.now()}.tmp`
-  await fs.writeFile(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8')
+  await fs.writeFile(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, {
+    encoding: 'utf8',
+    mode: 0o600
+  })
+  await fs.chmod(tmpPath, 0o600).catch(() => {})
   await fs.rename(tmpPath, resolved)
 }

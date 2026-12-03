@@ -130,7 +130,6 @@ export default function activate(orca: OrcaWorkerApi): void {
     localWorkspaceCount: 0
   }
 
-  // Track last captured state per terminal/pane so repeated identical events don't spam
   const lastAgentState = new Map<string, string>()
   let lastPairedDiscoveryError: string | null = null
 
@@ -402,7 +401,6 @@ export default function activate(orca: OrcaWorkerApi): void {
 
     await refreshWorkspaces()
 
-    // 1. Local JSONL file
     if (settings.localInboxFile.trim()) {
       try {
         const localNotes = await readLocalJsonlFile(settings.localInboxFile)
@@ -412,7 +410,6 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
     }
 
-    // 2. Remote SSH Pull targets
     const sshTargets = parseSshTargets(settings.sshTargets)
     syncStatus.sshTargetCount = sshTargets.length
     if (sshTargets.length > 0) {
@@ -421,7 +418,6 @@ export default function activate(orca: OrcaWorkerApi): void {
       errors.push(...pulled.errors)
     }
 
-    // 3. Focused workspace terminal marker scan (fast, low-overhead)
     if (settings.scanTerminalMarkers) {
       try {
         const ctx = (await orca.host.call('workspace.readContext', {})) as {
@@ -440,7 +436,6 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
     }
 
-    // 4. Bidirectional sync with configured Orca Desktop peers
     const peerErrors = await syncPeersOnce()
     errors.push(...peerErrors)
 
@@ -556,8 +551,6 @@ export default function activate(orca: OrcaWorkerApi): void {
     syncStatus.peerCount = parseSyncPeers(settings.syncPeers).length
   }
 
-  // --- Event Subscriptions ---
-
   orca.events.on('agent.status.changed', async (event) => {
     const key = event.terminalId ?? event.paneKey
     const prevState = lastAgentState.get(key)
@@ -567,7 +560,6 @@ export default function activate(orca: OrcaWorkerApi): void {
     const wsId = event.workspaceListId ?? event.workspaceId ?? undefined
     const matchedWs = wsId ? workspaces.find((w) => w.id === wsId) ?? null : null
 
-    // Always scan for [[ORCA_NOTE:...]] markers when an agent pauses or finishes
     let tailSnippet = ''
     if (event.terminalId && (event.state === 'blocked' || event.state === 'waiting' || event.state === 'done')) {
       try {
@@ -637,8 +629,6 @@ export default function activate(orca: OrcaWorkerApi): void {
     await refreshWorkspaces()
     orca.panels.post('inbox.updated', buildSnapshot())
   })
-
-  // --- Panel Request Handlers ---
 
   let readyResolve!: () => void
   const readyPromise = new Promise<void>((resolve) => {
@@ -715,7 +705,6 @@ export default function activate(orca: OrcaWorkerApi): void {
     const note = notes.find((n) => n.id === id)
     if (!note) return { ok: false, action: 'none', message: 'Note not found.' }
 
-    // Resolve workspace (including paired environments)
     let matchedWs = matchWorkspace(note, workspaces)
     if (!matchedWs) {
       await refreshWorkspaces()
@@ -731,7 +720,6 @@ export default function activate(orca: OrcaWorkerApi): void {
     const isPaired = Boolean(matchedWs?.environment && matchedWs.environment !== 'local')
 
     if (openFile && note.filePath) {
-      // 1. Try desktop Host API editor.open first (fastest and works whenever the desktop renderer knows the workspace)
       if (workspaceId) {
         try {
           if (!isPaired) {
@@ -746,7 +734,6 @@ export default function activate(orca: OrcaWorkerApi): void {
         }
       }
 
-      // 2. For paired environments, try CLI file open; if headless server refuses, jump to workspace & explain clearly
       if (isPaired && matchedWs?.environment) {
         const pairedRes = await jumpViaPairedCli({
           environment: matchedWs.environment,
@@ -772,7 +759,6 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
     }
 
-    // Fast path: Host API terminal.focus (avoids spawning orca.exe when desktop already knows the handle)
     if (terminalId) {
       try {
         const res = (await orca.host.call('terminal.focus', {
@@ -786,7 +772,6 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
     }
 
-    // Paired environment path: switch Orca Desktop view via CLI
     if (isPaired && matchedWs?.environment) {
       const pairedRes = await jumpViaPairedCli({
         environment: matchedWs.environment,
@@ -822,8 +807,6 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { ok: false, action: 'none', message: 'No matching workspace or terminal found.' }
   })
 
-  // --- Commands ---
-
   orca.commands.register('ai-inbox.syncNow', async () => {
     const snap = await syncAll()
     return `AI Inbox synced: ${snap.unreadCount} unread (${snap.notes.length} total).`
@@ -843,8 +826,6 @@ export default function activate(orca: OrcaWorkerApi): void {
     await persistAndBroadcast()
     return `Removed ${archivedIds.length} archived notes.`
   })
-
-  // --- Settings & Storage Reactivity ---
 
   const settingsSub = orca.settings.onDidChange(async () => {
     const all = (await orca.settings.get()) as Record<string, unknown>
@@ -877,7 +858,6 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
   activeRuntimes.add(runtime)
 
-  // --- Bootstrap ---
   void (async () => {
     try {
       const [storedNotes, storedDeleted, storedSettings] = await Promise.all([

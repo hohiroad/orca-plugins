@@ -59,10 +59,6 @@ export function normalizeTags(value: unknown): string[] {
   return out
 }
 
-/**
- * Normalize a note title/body snippet so minor whitespace/punctuation differences
- * still match as the same topic during duplicate & repeat-reminder suppression.
- */
 export function normalizeTextForDedupe(value: string): string {
   return value
     .toLowerCase()
@@ -94,7 +90,6 @@ function sameWorkspaceScope(
   ) {
     return true
   }
-  // Both notes are unscoped (global)
   const existingHasScope = Boolean(
     existing.workspaceId || existing.workspacePath || existing.workspaceName || existing.branch
   )
@@ -236,7 +231,6 @@ function findMatchingNoteIndex(
   candidate: InboxNote,
   now: number
 ): number {
-  // 1. Exact ID or explicit dedupeKey match
   const exactIdx = existing.findIndex(
     (n) =>
       n.id === candidate.id ||
@@ -244,7 +238,6 @@ function findMatchingNoteIndex(
   )
   if (exactIdx >= 0) return exactIdx
 
-  // 2. Normalized title + workspace scope match (prevents repeat reminders from different agents/sessions)
   if (candidate.source === 'manual') return -1
   const normTitle = normalizeTextForDedupe(candidate.title)
   if (!normTitle) return -1
@@ -481,6 +474,5 @@ export function shouldNotify(level: NoteLevel, threshold: NotifyThreshold): bool
   if (threshold === 'none') return false
   if (threshold === 'all') return true
   if (threshold === 'blocker') return level === 'blocker'
-  // 'warn'
   return level === 'blocker' || level === 'warn'
 }

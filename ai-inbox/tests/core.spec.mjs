@@ -25,8 +25,9 @@ import {
   summarizeTerminalTail
 } from '../src/core/parser.ts'
 import { enrichNoteWithWorkspace, matchWorkspace } from '../src/core/workspace-match.ts'
-import { startHttpReceiver } from '../src/ingestors/http-server.ts'
+import { isLoopbackHost, startHttpReceiver } from '../src/ingestors/http-server.ts'
 import { readLocalJsonlFile, watchLocalInboxFile } from '../src/ingestors/local-file.ts'
+import { writeStateSnapshot } from '../src/ingestors/state-snapshot.ts'
 import {
   buildRemoteReadCommand,
   parseSshTargets,
@@ -48,12 +49,10 @@ test('store: upsert deduplicates, preserves pins on prune, and computes counts',
   notes = r1.notes
   assert.equal(r1.added?.title, 'First')
 
-  // Identical dedupeKey with same content is a no-op
   const r2 = upsertNote(notes, { dedupeKey: 'k1', title: 'First', level: 'blocker' }, 20, 2000)
   assert.equal(r2.updated, false)
   assert.equal(r2.added, null)
 
-  // Updated body merges in place without creating duplicate
   const r3 = upsertNote(
     notes,
     { dedupeKey: 'k1', title: 'First', body: 'More context', level: 'blocker' },
@@ -66,7 +65,6 @@ test('store: upsert deduplicates, preserves pins on prune, and computes counts',
   assert.equal(notes.length, 1)
   assert.equal(notes[0].body, 'More context')
 
-  // Pinning + pruning keeps pinned note even when exceeding maxItems
   notes = setNoteField(notes, notes[0].id, { pinned: true }, 4000)
   for (let i = 0; i < 25; i += 1) {
     notes = upsertNote(notes, { title: `Item ${i}`, level: 'info' }, 20, 5000 + i).notes
@@ -76,7 +74,6 @@ test('store: upsert deduplicates, preserves pins on prune, and computes counts',
   assert.equal(pruned[0].pinned, true)
   assert.equal(pruned[0].title, 'First')
 
-  // Counts, markAllRead, archive, clearArchived, delete
   const counts = computeCounts(pruned)
   assert.equal(counts.unreadCount, 20)
   assert.equal(counts.blockerCount, 1)
@@ -91,7 +88,6 @@ test('store: upsert deduplicates, preserves pins on prune, and computes counts',
   const deleted = deleteNote(cleared, cleared[0].id)
   assert.equal(deleted.length, 18)
 
-  // Serialization roundtrip & strict JSON (no undefined values in note objects)
   for (const n of deleted) {
     for (const [k, v] of Object.entries(n)) {
       assert.notEqual(v, undefined, `Note field "${k}" must not be undefined`)
@@ -100,7 +96,6 @@ test('store: upsert deduplicates, preserves pins on prune, and computes counts',
   const roundtrip = deserializeNotes(JSON.parse(JSON.stringify(deleted)))
   assert.equal(roundtrip.length, deleted.length)
 
-  // Notification threshold logic
   assert.equal(shouldNotify('blocker', 'none'), false)
   assert.equal(shouldNotify('blocker', 'blocker'), true)
   assert.equal(shouldNotify('warn', 'blocker'), false)
@@ -128,7 +123,6 @@ test('store: suppresses repeat reminders for unread, read, and archived notes un
   assert.equal(added.outcome, 'added')
   notes = added.notes
 
-  // Another agent sends same topic without dedupeKey and minor punctuation difference -> deduplicated
   const dup = upsertNote(
     notes,
     {
@@ -145,7 +139,6 @@ test('store: suppresses repeat reminders for unread, read, and archived notes un
   assert.equal(dup.outcome, 'deduplicated')
   assert.equal(dup.notes.length, 1)
 
-  // User marks it read -> repeating same reminder is suppressed and stays read
   notes = setNoteField(notes, notes[0].id, { read: true }, t0 + 120_000)
   const repeatAfterRead = upsertNote(
     notes,
@@ -162,7 +155,6 @@ test('store: suppresses repeat reminders for unread, read, and archived notes un
   assert.equal(repeatAfterRead.outcome, 'suppressed_read')
   assert.equal(repeatAfterRead.notes[0].read, true)
 
-  // User archives it -> even new body does not resurface unless reopen: true
   notes = setNoteField(notes, notes[0].id, { archived: true }, t0 + 240_000)
   const repeatArchived = upsertNote(
     notes,
@@ -179,7 +171,6 @@ test('store: suppresses repeat reminders for unread, read, and archived notes un
   assert.equal(repeatArchived.outcome, 'suppressed_archived')
   assert.equal(repeatArchived.notes[0].archived, true)
 
-  // Explicit reopen brings it back as unread
   const reopened = upsertNote(
     notes,
     {
@@ -197,7 +188,6 @@ test('store: suppresses repeat reminders for unread, read, and archived notes un
   assert.equal(reopened.notes[0].archived, false)
   assert.equal(reopened.notes[0].read, false)
 
-  // queryNotes filters by status and WSL/Linux path variants
   const found = queryNotes(reopened.notes, {
     status: 'unread',
     workspacePath: '\\\\wsl.localhost\\Ubuntu\\home\\dev\\work\\api'
@@ -284,7 +274,6 @@ test('workspace-match: matches remote notes by nested path, host, and branch', (
   assert.equal(enriched.hostId, 'ssh:dev-box')
   assert.equal(enriched.workspaceName, 'app-remote')
 
-  // WSL Linux path matches Windows WSL UNC path and renamed workspace by branch
   const wslWorkspaces = [
     {
       id: 'repo2::\\\\wsl.localhost\\Ubuntu\\home\\dev\\orca\\my-plugin',
@@ -347,6 +336,46 @@ test('ssh-pull: parses valid targets, rejects unsafe inputs, and pulls notes via
   assert.equal(res.notes[0].source, 'ssh')
   assert.equal(res.errors.length, 1)
   assert.ok(res.errors[0].includes('user@gpu-box'))
+})
+
+test('security: refuses non-loopback HTTP bind without token and writes snapshot with 0600 mode', async () => {
+  assert.equal(isLoopbackHost('127.0.0.1'), true)
+  assert.equal(isLoopbackHost('127.0.1.1'), true)
+  assert.equal(isLoopbackHost('::1'), true)
+  assert.equal(isLoopbackHost('[::1]'), true)
+  assert.equal(isLoopbackHost('localhost'), true)
+  assert.equal(isLoopbackHost('0.0.0.0'), false)
+  assert.equal(isLoopbackHost('100.64.0.10'), false)
+  assert.equal(isLoopbackHost('192.168.1.20'), false)
+
+  await assert.rejects(
+    () =>
+      startHttpReceiver({
+        host: '0.0.0.0',
+        port: 0,
+        token: '',
+        onNotes: async () => ({
+          added: 0,
+          updated: 0,
+          deduplicated: 0,
+          suppressed: 0,
+          results: []
+        })
+      }),
+    /non-loopback host/
+  )
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-inbox-sec-'))
+  const snapPath = path.join(tmpDir, 'state.json')
+  try {
+    await writeStateSnapshot(snapPath, [], { unreadCount: 0, blockerCount: 0 })
+    if (process.platform !== 'win32') {
+      const stat = await fs.stat(snapPath)
+      assert.equal(stat.mode & 0o777, 0o600)
+    }
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true })
+  }
 })
 
 test('http-server: handles /health, GET/POST /notes auth, suppression, invalid JSON, and 413 payload limit', async () => {
@@ -556,7 +585,6 @@ test('orca-cli-bridge: discovers paired environments from omittedHostSelectors a
   )
   assert.ok(matched)
 
-  // File open fails with renderer_unavailable on headless paired server -> resolves agent terminal & switches desktop view
   const jump = await jumpViaPairedCli(
     {
       environment: matched.environment,
@@ -610,7 +638,6 @@ test('worker integration: end-to-end event capture, HTTP push, jump, and status 
     maxItems: 200
   }
 
-  // Pick a free ephemeral port for the worker's HTTP receiver
   const probe = await startHttpReceiver({
     host: '127.0.0.1',
     port: 0,
@@ -724,7 +751,6 @@ test('worker integration: end-to-end event capture, HTTP push, jump, and status 
     assert.equal(initialSnap.status.httpListening, true)
     assert.equal(initialSnap.status.remoteWorkspaceCount, 1)
 
-    // 1. Push a note via the real bin/orca-inbox-send CLI over HTTP!
     const cliPath = fileURLToPath(new URL('../bin/orca-inbox-send', import.meta.url))
     const { stdout } = await execFileAsync(
       process.execPath,
@@ -755,7 +781,6 @@ test('worker integration: end-to-end event capture, HTTP push, jump, and status 
     assert.equal(cliReceipt.transports[0].kind, 'http')
     assert.equal(cliReceipt.transports[0].ok, true)
 
-    // 2. Emit an agent.status.changed blocked event
     await eventHandlers.get('agent.status.changed')({
       workspaceId: 'repo-1::/srv/remote-app',
       workspaceListId: 'repo-1::/srv/remote-app',
@@ -767,7 +792,6 @@ test('worker integration: end-to-end event capture, HTTP push, jump, and status 
     })
 
     const snap = await handlers.get('inbox.snapshot')()
-    // 1 HTTP note + 1 marker note + 1 blocked agent alert = 3 notes
     assert.equal(snap.notes.length, 3)
     assert.equal(snap.unreadCount, 3)
     assert.equal(snap.blockerCount, 1)
@@ -777,13 +801,11 @@ test('worker integration: end-to-end event capture, HTTP push, jump, and status 
     assert.equal(httpNote.workspaceId, 'repo-1::/srv/remote-app')
     assert.equal(httpNote.hostId, 'ssh:dev-box')
 
-    // 3. Test Jump to file on remote workspace
     const jumpRes = await handlers.get('inbox.jump')({ id: httpNote.id, openFile: true })
     assert.equal(jumpRes.ok, true)
     assert.equal(jumpRes.action, 'file')
     assert.ok(hostCalls.some((c) => c.method === 'editor.open' && c.params.path === 'src/webhook.ts'))
 
-    // 4. Test CLI fallback to JSONL when HTTP is unreachable + marker output
     const fallbackFile = path.join(tmpDir, 'fallback.jsonl')
     const { stdout: fbOut } = await execFileAsync(
       process.execPath,
@@ -805,18 +827,15 @@ test('worker integration: end-to-end event capture, HTTP push, jump, and status 
     assert.equal(fbNotes.length, 1)
     assert.equal(fbNotes[0].title, 'Fallback works')
 
-    // 5. Verify statusBar.update & panel broadcast happened
     assert.ok(hostCalls.some((c) => c.method === 'statusBar.update'))
     assert.ok(panelPosts.some((p) => p.event === 'inbox.updated'))
 
-    // 6. Test command palette markAllRead & verify AI read-back CLI sees read status + suppresses repeat
     const cmdReply = await commands.get('ai-inbox.markAllRead')()
     assert.ok(String(cmdReply).includes('marked as read'))
     const afterAllRead = await handlers.get('inbox.snapshot')()
     assert.equal(afterAllRead.unreadCount, 0)
 
     const listCliPath = fileURLToPath(new URL('../bin/orca-inbox-list', import.meta.url))
-    // 6a. Read via HTTP GET /notes
     const { stdout: listHttpOut } = await execFileAsync(
       process.execPath,
       [listCliPath, '--url', initialSnap.status.httpUrl, '--all-workspaces', '--json'],
@@ -829,7 +848,6 @@ test('worker integration: end-to-end event capture, HTTP push, jump, and status 
     assert.equal(listHttp.notes.length, 3)
     assert.equal(listHttp.notes.every((n) => n.read === true), true)
 
-    // 6b. Read via exported state snapshot file (no HTTP)
     const { stdout: listStateOut } = await execFileAsync(
       process.execPath,
       [
@@ -849,7 +867,6 @@ test('worker integration: end-to-end event capture, HTTP push, jump, and status 
     assert.ok(listState.source.startsWith('state-file:'))
     assert.equal(listState.notes.length, 3)
 
-    // 6c. Re-sending the same already-read reminder via HTTP is suppressed
     const { stdout: repeatOut } = await execFileAsync(
       process.execPath,
       [
@@ -888,7 +905,6 @@ test('peer-sync: LWW merge handles read/pin/delete tombstones and 2-node worker 
     ['http://100.64.0.10:39421/sync', 'https://peer.example.com/sync']
   )
 
-  // Pure LWW merge + tombstone check
   const t1 = 1_764_400_000_000
   const baseNote = {
     id: 'n_sync_1',
@@ -923,7 +939,6 @@ test('peer-sync: LWW merge handles read/pin/delete tombstones and 2-node worker 
   assert.equal(mergedDel.notes.length, 0)
   assert.ok(mergedDel.deleted.n_sync_1)
 
-  // Live 2-node worker E2E sync over HTTP POST /sync with Bearer token
   async function getFreePort() {
     const p = await startHttpReceiver({
       host: '127.0.0.1',
@@ -1026,7 +1041,6 @@ test('peer-sync: LWW merge handles read/pin/delete tombstones and 2-node worker 
     assert.equal(snapB0.status.httpListening, true)
     assert.equal(snapA0.status.peerCount, 1)
 
-    // 1. Add note on Windows (Node A) -> sync -> appears on Mac (Node B)
     await nodeA.handlers.get('inbox.add')({
       title: 'Check deploy logs',
       body: 'From Windows Orca',
@@ -1038,7 +1052,6 @@ test('peer-sync: LWW merge handles read/pin/delete tombstones and 2-node worker 
     assert.equal(snapB1.notes[0].title, 'Check deploy logs')
     assert.equal(snapB1.notes[0].read, false)
 
-    // 2. Mark read & pin on Mac (Node B) -> sync -> converges on Windows (Node A)
     const noteId = snapB1.notes[0].id
     await nodeB.handlers.get('inbox.setRead')({ id: noteId, read: true })
     await nodeB.handlers.get('inbox.setPinned')({ id: noteId, pinned: true })
@@ -1048,12 +1061,10 @@ test('peer-sync: LWW merge handles read/pin/delete tombstones and 2-node worker 
     assert.equal(snapA2.notes[0].pinned, true)
     assert.equal(snapA2.unreadCount, 0)
 
-    // 3. Delete on Windows (Node A) -> sync -> removed on Mac (Node B) without resurrection
     await nodeA.handlers.get('inbox.delete')({ id: noteId })
     await nodeA.handlers.get('inbox.sync')()
     const snapB3 = await nodeB.handlers.get('inbox.snapshot')()
     assert.equal(snapB3.notes.length, 0)
-    // Sync again from B -> A to verify deleted note stays deleted (tombstone works)
     await nodeB.handlers.get('inbox.sync')()
     const snapA3 = await nodeA.handlers.get('inbox.snapshot')()
     assert.equal(snapA3.notes.length, 0)

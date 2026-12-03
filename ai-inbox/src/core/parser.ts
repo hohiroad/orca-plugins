@@ -16,10 +16,6 @@ function toNumberOrUndefined(v: unknown): number | undefined {
   return undefined
 }
 
-/**
- * Normalize an untrusted JSON object (from HTTP POST, JSONL file, or terminal marker)
- * into a NewNoteInput. Returns null if the object has neither title nor body/message.
- */
 export function parseRawNoteObject(
   raw: unknown,
   defaults: Partial<NewNoteInput> & { source: NoteSource }
@@ -70,10 +66,6 @@ export function parseRawNoteObject(
   }
 }
 
-/**
- * Parse a JSONL document into NewNoteInput items.
- * Invalid/blank lines are skipped safely.
- */
 export function parseJsonlNotes(
   text: string,
   source: NoteSource,
@@ -93,21 +85,17 @@ export function parseJsonlNotes(
       })
       if (!note) continue
       if (!note.dedupeKey && !note.id) {
-        // Stable content-based key so re-polling the same JSONL file never duplicates
         const stamp = note.createdAt ?? 0
         note.dedupeKey = `${dedupePrefix}:${stamp}:${note.title}:${note.body.slice(0, 80)}`
       }
       results.push(note)
     } catch {
-      // Skip malformed JSONL lines gracefully
+      continue
     }
   }
   return results
 }
 
-/**
- * Extract inline [[ORCA_NOTE:{...}]] markers from terminal output lines.
- */
 export function extractTerminalMarkers(
   lines: readonly string[],
   context: Partial<NewNoteInput> = {}
@@ -138,17 +126,13 @@ export function extractTerminalMarkers(
         }
         notes.push(note)
       } catch {
-        // Ignore truncated or invalid JSON inside terminal scrollback
+        continue
       }
     }
   }
   return notes
 }
 
-/**
- * Extract a short, readable snippet from the tail of terminal output
- * (useful when an agent transitions to blocked/waiting/done).
- */
 export function summarizeTerminalTail(lines: readonly string[], maxLines = 6, maxChars = 420): string {
   const cleaned: string[] = []
   for (let i = lines.length - 1; i >= 0 && cleaned.length < maxLines; i -= 1) {
