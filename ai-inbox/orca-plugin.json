@@ -1,0 +1,207 @@
+{
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "ai-inbox",
+  "name": "AI Inbox",
+  "version": "0.1.0",
+  "description": "Collect handoff notes, questions, and blocked-agent alerts from local and remote AI agents in Orca's right sidebar.",
+  "author": {
+    "name": "hohiroad",
+    "url": "https://github.com/hohiroad"
+  },
+  "repository": "https://github.com/hohiroad/orca-plugins",
+  "homepage": "https://github.com/hohiroad/orca-plugins",
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.259"
+  },
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "capabilities": [
+    { "kind": "workspace:read" },
+    { "kind": "workspace:write" },
+    { "kind": "agent:read" },
+    { "kind": "terminal:read" },
+    { "kind": "notifications:show" },
+    { "kind": "storage:own" },
+    { "kind": "settings:own" }
+  ],
+  "contributes": {
+    "panels": [
+      {
+        "id": "inbox",
+        "title": "AI Inbox",
+        "icon": "bell",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "unread-badge",
+        "text": "AI Inbox",
+        "icon": "bell",
+        "tone": "neutral",
+        "tooltip": "AI Inbox — click to sync notes now",
+        "command": "ai-inbox.syncNow"
+      }
+    ],
+    "commands": [
+      {
+        "id": "ai-inbox.syncNow",
+        "title": "AI Inbox: Sync Notes Now",
+        "when": "global"
+      },
+      {
+        "id": "ai-inbox.markAllRead",
+        "title": "AI Inbox: Mark All Read",
+        "when": "global"
+      },
+      {
+        "id": "ai-inbox.clearArchived",
+        "title": "AI Inbox: Clear Archived Notes",
+        "when": "global"
+      }
+    ],
+    "events": [
+      { "on": "agent.status.changed" },
+      { "on": "workspace.changed" }
+    ],
+    "settings": [
+      {
+        "key": "localInboxFile",
+        "title": "Local Inbox JSONL File",
+        "description": "Path to a local JSONL file watched for notes appended by AI agents (supports ~).",
+        "type": "string",
+        "default": "~/.orca/ai-inbox.jsonl",
+        "placeholder": "~/.orca/ai-inbox.jsonl"
+      },
+      {
+        "key": "stateSnapshotFile",
+        "title": "AI Read-Back State Snapshot File",
+        "description": "Read-only JSON snapshot updated whenever notes change (including read/archived status) so AI agents can inspect existing notes and avoid repeating themselves. Leave empty to disable.",
+        "type": "string",
+        "default": "~/.orca/ai-inbox-state.json",
+        "placeholder": "~/.orca/ai-inbox-state.json"
+      },
+      {
+        "key": "httpEnabled",
+        "title": "Enable HTTP Push Receiver",
+        "description": "Run a lightweight HTTP endpoint in the plugin worker so remote/local AI agents can POST notes.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "httpHost",
+        "title": "HTTP Bind Host",
+        "description": "Address to bind the HTTP receiver. Keep 127.0.0.1 for local + SSH RemoteForward (-R), or set a Tailscale IP.",
+        "type": "string",
+        "default": "127.0.0.1",
+        "placeholder": "127.0.0.1"
+      },
+      {
+        "key": "httpPort",
+        "title": "HTTP Bind Port",
+        "description": "Port for the HTTP push receiver (POST /notes, GET /health).",
+        "type": "integer",
+        "default": 39421,
+        "minimum": 1024,
+        "maximum": 65535
+      },
+      {
+        "key": "httpToken",
+        "title": "HTTP Bearer Token (Optional)",
+        "description": "When set, POST /notes requires Authorization: Bearer <token>. Recommended if binding beyond 127.0.0.1.",
+        "type": "string",
+        "default": "",
+        "placeholder": "Leave empty for loopback-only access"
+      },
+      {
+        "key": "sshTargets",
+        "title": "Remote SSH Pull Targets",
+        "description": "One target per line: <ssh-host> or <ssh-host>:/path/to/ai-inbox.jsonl (defaults to ~/.orca/ai-inbox.jsonl).",
+        "type": "string",
+        "default": "",
+        "multiline": true,
+        "placeholder": "dev-box\ngpu-box:/home/dev/.orca/ai-inbox.jsonl"
+      },
+      {
+        "key": "syncPeers",
+        "title": "Orca Desktop Sync Peers",
+        "description": "Sync notes and read/pinned/archived states bidirectionally with other Orca Desktop instances (one base URL per line, e.g. http://100.64.0.10:39421).",
+        "type": "string",
+        "default": "",
+        "multiline": true,
+        "placeholder": "http://100.64.0.10:39421"
+      },
+      {
+        "key": "syncPeerToken",
+        "title": "Sync Peer Bearer Token (Optional)",
+        "description": "Bearer token sent to sync peers. Leave empty to reuse this instance's HTTP Bearer Token.",
+        "type": "string",
+        "default": "",
+        "placeholder": "Leave empty to reuse HTTP Bearer Token"
+      },
+      {
+        "key": "discoverPairedEnvironments",
+        "title": "Discover Paired Orca Environments",
+        "description": "Use the local Orca CLI to also discover and jump to workspaces on paired environments (e.g. WSL or remote Orca servers).",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "pollIntervalSec",
+        "title": "Remote Sync Interval (seconds)",
+        "description": "How often to poll remote SSH targets and check the local JSONL file.",
+        "type": "integer",
+        "default": 15,
+        "minimum": 5,
+        "maximum": 300
+      },
+      {
+        "key": "autoCaptureAgentAlerts",
+        "title": "Auto-Capture Blocked/Waiting Agents",
+        "description": "Automatically add an inbox item when an agent becomes blocked or waiting for approval.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "captureDoneAlerts",
+        "title": "Auto-Capture Completed Agents",
+        "description": "Also add an inbox item when an agent transitions to done.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "scanTerminalMarkers",
+        "title": "Scan Terminal [[ORCA_NOTE:...]] Markers",
+        "description": "Read recent terminal output on agent events and sync to extract inline [[ORCA_NOTE:{...}]] messages.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "notifyOnPriority",
+        "title": "Desktop Notification Threshold",
+        "description": "Minimum severity that triggers an OS desktop notification.",
+        "type": "string",
+        "default": "warn",
+        "enum": ["none", "blocker", "warn", "all"],
+        "enumLabels": [
+          "Off",
+          "Blockers only",
+          "Warnings & blockers",
+          "All new notes"
+        ]
+      },
+      {
+        "key": "maxItems",
+        "title": "Maximum Stored Notes",
+        "description": "Oldest unpinned notes beyond this limit are automatically pruned.",
+        "type": "integer",
+        "default": 200,
+        "minimum": 20,
+        "maximum": 1000
+      }
+    ]
+  }
+}

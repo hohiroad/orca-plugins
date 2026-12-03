@@ -1,0 +1,236 @@
+#!/usr/bin/env node
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { execFileSync } from 'node:child_process'
+
+const USAGE = `Usage: orca-inbox-send --title <text> [options]
+
+Send a structured note to Orca's AI Inbox plugin from any local or remote AI agent.
+
+Options:
+  --title <text>        Short headline (required unless --body / --body-stdin is given)
+  --body <text>         Markdown/plain-text details
+  --body-stdin          Read note body from stdin
+  --level <level>       info | warn | blocker | done (default: info)
+  --agent <name>        Agent name (e.g. claude, codex, antigravity)
+  --file-path <path>    Workspace-relative file path to jump to (e.g. src/app.ts)
+  --tags <a,b,c>        Comma-separated tags
+  --pin                 Pin the note at the top of the inbox
+  --reopen              Mark an existing read/archived matching note as unread again
+  --host <label>        Host label override (default: current hostname)
+  --workspace <name>    Workspace name override (default: basename of cwd)
+  --cwd <path>          Workspace path override (default: process.cwd())
+  --branch <name>       Git branch override (default: auto-detected)
+  --key <dedupeKey>     Optional deduplication key
+  --url <http-url>      Push via HTTP POST (or env ORCA_INBOX_URL)
+  --token <secret>      Optional Bearer token (or env ORCA_INBOX_TOKEN)
+  --file <jsonl-path>   Append to JSONL file (default: ~/.orca/ai-inbox.jsonl or ORCA_INBOX_FILE)
+  --marker              Emit [[ORCA_NOTE:{...}]] marker to stdout for terminal.read capture
+  --no-fallback         Do not fall back to JSONL file if HTTP POST fails
+  --json                Print machine-readable JSON receipt
+  --help                Show this help
+`
+
+function expandHome(p) {
+  if (!p) return ''
+  if (p === '~') return os.homedir()
+  if (p.startsWith('~/') || p.startsWith('~\\')) return path.join(os.homedir(), p.slice(2))
+  return p
+}
+
+function detectGitBranch(cwd) {
+  try {
+    const out = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
+      cwd,
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 1500
+    })
+      .toString('utf8')
+      .trim()
+    return out && out !== 'HEAD' ? out : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function parseArgs(argv) {
+  const opts = {
+    title: '',
+    body: '',
+    bodyStdin: false,
+    level: 'info',
+    agent: process.env.ORCA_AGENT_NAME || '',
+    filePath: '',
+    tags: [],
+    pinned: false,
+    reopen: false,
+    host: '',
+    workspace: '',
+    cwd: process.cwd(),
+    branch: '',
+    terminalId: process.env.ORCA_TERMINAL_HANDLE || '',
+    dedupeKey: '',
+    url: process.env.ORCA_INBOX_URL || '',
+    token: process.env.ORCA_INBOX_TOKEN || '',
+    file: process.env.ORCA_INBOX_FILE || '~/.orca/ai-inbox.jsonl',
+    marker: false,
+    fallback: true,
+    json: false,
+    help: false
+  }
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]
+    const next = () => {
+      if (i + 1 >= argv.length) throw new Error(`Missing value for ${arg}`)
+      i += 1
+      return argv[i]
+    }
+    if (arg === '--help' || arg === '-h') opts.help = true
+    else if (arg === '--title' || arg === '-t') opts.title = next()
+    else if (arg === '--body' || arg === '-b') opts.body = next()
+    else if (arg === '--body-stdin') opts.bodyStdin = true
+    else if (arg === '--level' || arg === '-l') opts.level = next()
+    else if (arg === '--agent') opts.agent = next()
+    else if (arg === '--file-path') opts.filePath = next()
+    else if (arg === '--tags') {
+      opts.tags = next()
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+    } else if (arg === '--pin') opts.pinned = true
+    else if (arg === '--reopen') opts.reopen = true
+    else if (arg === '--host') opts.host = next()
+    else if (arg === '--workspace') opts.workspace = next()
+    else if (arg === '--cwd') opts.cwd = next()
+    else if (arg === '--branch') opts.branch = next()
+    else if (arg === '--terminal') opts.terminalId = next()
+    else if (arg === '--key') opts.dedupeKey = next()
+    else if (arg === '--url') opts.url = next()
+    else if (arg === '--token') opts.token = next()
+    else if (arg === '--file') opts.file = next()
+    else if (arg === '--marker') opts.marker = true
+    else if (arg === '--no-fallback') opts.fallback = false
+    else if (arg === '--json') opts.json = true
+    else throw new Error(`Unknown option: ${arg}`)
+  }
+
+  return opts
+}
+
+async function readStdin() {
+  const chunks = []
+  for await (const chunk of process.stdin) {
+    chunks.push(Buffer.from(chunk))
+  }
+  return Buffer.concat(chunks).toString('utf8').trim()
+}
+
+async function postHttp(url, token, payload) {
+  const headers = { 'content-type': 'application/json' }
+  if (token) headers.authorization = `Bearer ${token}`
+  const res = await fetch(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(4000)
+  })
+  if (!res.ok) {
+    const text = await res.text().catch(() => '')
+    throw new Error(`HTTP ${res.status}: ${text || res.statusText}`)
+  }
+  return res.json().catch(() => ({ ok: true }))
+}
+
+async function appendJsonl(filePath, payload) {
+  const resolved = expandHome(filePath)
+  await fs.mkdir(path.dirname(resolved), { recursive: true })
+  await fs.appendFile(resolved, `${JSON.stringify(payload)}\n`, 'utf8')
+  return resolved
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2))
+  if (opts.help) {
+    process.stdout.write(USAGE)
+    return
+  }
+
+  if (opts.bodyStdin) {
+    opts.body = await readStdin()
+  }
+
+  const title = opts.title.trim() || opts.body.trim().split('\n')[0]?.slice(0, 120) || ''
+  if (!title) {
+    throw new Error('Either --title or --body/--body-stdin is required.')
+  }
+
+  const cwd = path.resolve(opts.cwd)
+  const payload = {
+    title,
+    body: opts.body.trim(),
+    level: opts.level,
+    hostLabel: opts.host || os.hostname(),
+    workspaceName: opts.workspace || path.basename(cwd),
+    workspacePath: cwd,
+    branch: opts.branch || detectGitBranch(cwd),
+    terminalId: opts.terminalId || undefined,
+    filePath: opts.filePath || undefined,
+    agent: opts.agent || undefined,
+    tags: opts.tags.length > 0 ? opts.tags : undefined,
+    pinned: opts.pinned || undefined,
+    reopen: opts.reopen || undefined,
+    dedupeKey: opts.dedupeKey || undefined,
+    createdAt: Date.now()
+  }
+
+  const receipt = { ok: true, transports: [], note: payload }
+
+  if (opts.marker) {
+    process.stdout.write(`[[ORCA_NOTE:${JSON.stringify(payload)}]]\n`)
+    receipt.transports.push({ kind: 'marker', ok: true })
+  }
+
+  let delivered = opts.marker
+  if (opts.url) {
+    try {
+      const httpRes = await postHttp(opts.url, opts.token, payload)
+      receipt.transports.push({ kind: 'http', url: opts.url, ok: true, response: httpRes })
+      delivered = true
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      receipt.transports.push({ kind: 'http', url: opts.url, ok: false, error: msg })
+      if (!opts.fallback && !opts.marker) {
+        throw new Error(`HTTP delivery failed: ${msg}`)
+      }
+    }
+  }
+
+  if (!delivered || (!opts.url && !opts.marker)) {
+    const writtenPath = await appendJsonl(opts.file, payload)
+    receipt.transports.push({ kind: 'file', path: writtenPath, ok: true })
+  }
+
+  if (opts.json) {
+    process.stdout.write(`${JSON.stringify(receipt)}\n`)
+  } else if (!opts.marker) {
+    const httpEntry = receipt.transports.find((t) => t.kind === 'http' && t.ok)
+    const outcome = httpEntry?.response?.results?.[0]?.outcome
+    if (outcome === 'suppressed_read' || outcome === 'suppressed_archived' || outcome === 'deduplicated') {
+      const existingId = httpEntry?.response?.results?.[0]?.existingId ?? ''
+      process.stdout.write(`AI Inbox: ${outcome}${existingId ? ` (existing: ${existingId})` : ''}\n`)
+      return
+    }
+    const summary = receipt.transports
+      .filter((t) => t.ok)
+      .map((t) => (t.kind === 'http' ? `HTTP (${t.url})` : `${t.kind} (${t.path ?? 'stdout'})`))
+      .join(', ')
+    process.stdout.write(`Sent to AI Inbox via ${summary}\n`)
+  }
+}
+
+main().catch((err) => {
+  process.stderr.write(`orca-inbox-send: ${err instanceof Error ? err.message : String(err)}\n`)
+  process.exit(1)
+})

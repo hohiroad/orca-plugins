@@ -1,0 +1,72 @@
+---
+name: ai-inbox
+description: >-
+  Read and write handoff notes, review requests, blockers, or completion summaries in the user's
+  Orca AI Inbox right-sidebar panel (works from both local and remote workspaces). Use before
+  repeating reminders or status updates to check what the user has already seen, or to leave a
+  clickable pointer to a workspace/file without interrupting their current flow.
+---
+
+# Orca AI Inbox
+
+Use `orca-inbox-list` to check what is already in the user's **AI Inbox** and `orca-inbox-send` to pin structured notes into it.
+
+## Rule: Check Before Repeating Yourself
+
+Before reminding the user about a blocker, review item, or follow-up (either in chat or via `orca-inbox-send`):
+
+1. Run `orca-inbox-list --json` (defaults to the current workspace/branch, or pass `--all-workspaces`).
+2. Respect the existing state:
+   - **`UNREAD` / `PINNED`**: Already visible in the sidebar. Do **not** repeat the same reminder. If there is genuinely new progress, update it in place using the same `--key`.
+   - **`READ`**: The user has already seen it. Do **not** re-notify unless new facts require action (pass `--reopen` only if the user truly needs to look again).
+   - **`ARCHIVED`**: The user dismissed it. Do **not** bring it up again unless the user explicitly asks.
+
+## Reading Existing Notes
+
+```bash
+# Current workspace (unread, read, pinned, and archived)
+orca-inbox-list
+
+# Search across all workspaces in JSON
+orca-inbox-list --all-workspaces --q "migration" --json
+```
+
+Environment variables supported by `orca-inbox-list`:
+- `ORCA_INBOX_URL` (e.g. `http://127.0.0.1:39421/notes`) + optional `ORCA_INBOX_TOKEN`
+- `ORCA_INBOX_STATE_FILE` (defaults to `~/.orca/ai-inbox-state.json`; on WSL, point to `/mnt/c/Users/<user>/.orca/ai-inbox-state.json` to read live read/archived state from Windows Orca Desktop)
+
+## Sending Notes
+
+- **Blocker (`--level blocker`)**: Blocked on a human decision, missing credential, or destructive approval.
+- **Review / Question (`--level warn`)**: Ready for review, or a non-trivial trade-off needs inspection.
+- **Done (`--level done`)**: Long-running task finished with a concise summary or file to inspect.
+- **Info (`--level info`)**: Useful context or follow-up reminder.
+
+Keep titles short (under 80 chars) and put details or checklists in `--body`. Always pass a stable `--key` for recurring topics so updates merge cleanly in place.
+
+```bash
+orca-inbox-send \
+  --key db-migration-users \
+  --level warn \
+  --title "DB migration needs review" \
+  --body "Added NOT NULL column to users. Please confirm default value before applying." \
+  --file-path db/schema.sql \
+  --tags db,review
+```
+
+Long Markdown body from stdin:
+
+```bash
+orca-inbox-send --key refactor-summary --level done --title "Refactor complete" --body-stdin < summary.md
+```
+
+Zero-network terminal marker mode (CLI agents inside an Orca terminal):
+
+```bash
+orca-inbox-send --marker --key tests-green --level info --title "Ready for review" --body "All 42 tests passed."
+```
+
+## Notes
+
+- `cwd`, Git `branch`, `workspace`, `host`, and `ORCA_TERMINAL_HANDLE` are auto-detected so clicking **Jump** in Orca switches directly to the local, WSL, or remote workspace/terminal.
+- If the plugin suppresses a duplicate or already-read note, `POST /notes` returns `suppressed_read`, `suppressed_archived`, or `deduplicated`—treat that as confirmation not to repeat the reminder.
