@@ -31,6 +31,7 @@ jobs:
         run: |
           python3 - <<'PY'
           import json
+          import os
           import pathlib
           import re
           import shutil
@@ -42,14 +43,28 @@ jobs:
           except ImportError:
               yaml = None
 
+          def escape_annotation(msg: str) -> str:
+              return msg.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+          def load_json_unique_keys(text: str):
+              def hook(pairs):
+                  seen = {}
+                  for key, value in pairs:
+                      if key in seen:
+                          raise ValueError(f"duplicate key {key!r}")
+                      seen[key] = value
+                  return seen
+              return json.loads(text, object_pairs_hook=hook)
+
+          repo_root = os.path.realpath(os.getcwd())
           raw = subprocess.check_output(["git", "ls-files", "-z"])
           tracked = [p for p in raw.decode("utf-8").split("\0") if p]
 
           forbidden_patterns = [
-              (re.compile(r"(^|/)\.orca(/|$)"), "committed .orca/ directory"),
-              (re.compile(r"(^|/)node_modules(/|$)"), "committed node_modules/ directory"),
-              (re.compile(r"(^|/)\.DS_Store$"), "committed .DS_Store file"),
-              (re.compile(r"\.log$"), "committed log file"),
+              (re.compile(r"(^|/)\.orca(/|$)", re.IGNORECASE), "committed .orca/ directory"),
+              (re.compile(r"(^|/)node_modules(/|$)", re.IGNORECASE), "committed node_modules/ directory"),
+              (re.compile(r"(^|/)\.DS_Store$", re.IGNORECASE), "committed .DS_Store file"),
+              (re.compile(r"\.log$", re.IGNORECASE), "committed log file"),
           ]
 
           errors = []
@@ -61,7 +76,30 @@ jobs:
                   if pattern.search(rel):
                       errors.append(f"Forbidden tracked path ({reason}): {rel}")
 
+              parts = rel.split("/")
+              if parts[-1] == "orca-plugin.json":
+                  is_top_level_plugin = (
+                      len(parts) == 2
+                      and not parts[0].startswith(".")
+                      and parts[0] != "node_modules"
+                  )
+                  is_test_fixture = len(parts) >= 3 and parts[1] == "tests"
+                  if not is_top_level_plugin and not is_test_fixture:
+                      errors.append(
+                          f"Misplaced plugin manifest ({rel}): plugins must live in top-level <plugin-id>/orca-plugin.json"
+                      )
+
               path = pathlib.Path(rel)
+              if path.is_symlink():
+                  target_real = os.path.realpath(rel)
+                  try:
+                      common = os.path.commonpath([repo_root, target_real])
+                  except ValueError:
+                      common = ""
+                  if common != repo_root or not os.path.exists(target_real):
+                      errors.append(f"Unsafe or broken symlink tracked in repository: {rel}")
+                  continue
+
               if not path.is_file():
                   continue
 
@@ -69,7 +107,7 @@ jobs:
               if suffix == ".json":
                   json_count += 1
                   try:
-                      json.loads(path.read_text(encoding="utf-8"))
+                      load_json_unique_keys(path.read_text(encoding="utf-8"))
                   except Exception as exc:
                       errors.append(f"Invalid JSON in {rel}: {exc}")
               elif suffix in (".yml", ".yaml"):
@@ -81,9 +119,11 @@ jobs:
                           subprocess.run(
                               [
                                   "ruby",
+                                  "-rdate",
                                   "-ryaml",
                                   "-e",
-                                  "YAML.safe_load_stream(File.read(ARGV[0]))",
+                                  'YAML.safe_load_stream(File.read(ARGV[0], encoding: "UTF-8"), permitted_classes: [Date, Time], aliases: true)',
+                                  "--",
                                   str(path),
                               ],
                               check=True,
@@ -105,7 +145,7 @@ jobs:
 
           if errors:
               for err in errors:
-                  print(f"::error::{err}", file=sys.stderr)
+                  print(f"::error::{escape_annotation(err)}", file=sys.stderr)
               sys.exit(1)
 
           print("Repository hygiene checks passed.")
@@ -139,6 +179,12 @@ jobs:
 
           const repoRoot = process.cwd()
           const summaryFile = process.env.GITHUB_STEP_SUMMARY
+          const VALID_EXECUTIONS = new Set(['data', 'declarative', 'sandboxed-ui', 'trusted-worker'])
+          const RESERVED_PLUGIN_IDS = new Set(['constructor', 'prototype', '__proto__'])
+
+          function escapeAnnotation(msg) {
+            return String(msg).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A')
+          }
 
           function isPlainObject(value) {
             return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -146,6 +192,11 @@ jobs:
 
           function isNonEmptyString(value) {
             return typeof value === 'string' && value.trim().length > 0
+          }
+
+          function isStrictlyInside(baseReal, targetReal) {
+            const rel = path.relative(baseReal, targetReal)
+            return Boolean(rel) && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)
           }
 
           function discoverPlugins(rootDir) {
@@ -157,8 +208,13 @@ jobs:
               if (entry.name.startsWith('.') || entry.name === 'node_modules') continue
 
               const manifestPath = path.join(rootDir, entry.name, 'orca-plugin.json')
-              if (fs.existsSync(manifestPath) && fs.statSync(manifestPath).isFile()) {
+              try {
+                fs.lstatSync(manifestPath)
                 plugins.push(entry.name)
+              } catch (err) {
+                if (err.code !== 'ENOENT') {
+                  throw err
+                }
               }
             }
 
@@ -167,8 +223,19 @@ jobs:
 
           function validatePluginManifest(pluginDir) {
             const pluginAbs = path.resolve(repoRoot, pluginDir)
+            const pluginReal = fs.realpathSync(pluginAbs)
             const manifestPath = path.join(pluginAbs, 'orca-plugin.json')
             const errors = []
+
+            let manifestStat
+            try {
+              manifestStat = fs.lstatSync(manifestPath)
+            } catch (err) {
+              return [`orca-plugin.json could not be inspected: ${err.message}`]
+            }
+            if (manifestStat.isSymbolicLink() || !manifestStat.isFile()) {
+              return ['orca-plugin.json must be a regular file (not a symlink or directory)']
+            }
 
             let manifest
             try {
@@ -185,15 +252,22 @@ jobs:
               errors.push(`manifestVersion must be 2 (got ${JSON.stringify(manifest.manifestVersion)})`)
             }
 
-            for (const field of ['id', 'name', 'version', 'description']) {
+            for (const field of ['id', 'name', 'version']) {
               if (!isNonEmptyString(manifest[field])) {
                 errors.push(`required field "${field}" must be a non-empty string`)
               }
             }
 
+            if (manifest.description !== undefined && !isNonEmptyString(manifest.description)) {
+              errors.push('"description" must be a non-empty string when specified')
+            }
+
             if (isNonEmptyString(manifest.id)) {
-              if (!/^[a-z0-9][a-z0-9_-]*$/.test(manifest.id)) {
-                errors.push(`"id" must match /^[a-z0-9][a-z0-9_-]*$/ (got "${manifest.id}")`)
+              if (manifest.id.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(manifest.id)) {
+                errors.push(`"id" must be kebab-case <= 64 chars (got "${manifest.id}")`)
+              }
+              if (RESERVED_PLUGIN_IDS.has(manifest.id)) {
+                errors.push(`"id" cannot be a reserved name ("${manifest.id}")`)
               }
               if (manifest.id !== pluginDir) {
                 errors.push(`"id" ("${manifest.id}") must match top-level directory "${pluginDir}"`)
@@ -207,50 +281,108 @@ jobs:
               errors.push(`"version" must be valid semver (got "${manifest.version}")`)
             }
 
+            if (!isNonEmptyString(manifest.execution) || !VALID_EXECUTIONS.has(manifest.execution)) {
+              errors.push(
+                `required field "execution" must be one of ${[...VALID_EXECUTIONS].join(', ')} (got ${JSON.stringify(manifest.execution)})`
+              )
+            }
+
+            if (!isPlainObject(manifest.engines) || !isNonEmptyString(manifest.engines.orca)) {
+              errors.push('required field "engines.orca" must be a non-empty string')
+            }
+
             function assertRelativeEntryFile(fieldName, relPath) {
               if (!isNonEmptyString(relPath)) {
                 errors.push(`${fieldName} must be a non-empty relative path`)
                 return
               }
-              if (path.isAbsolute(relPath)) {
-                errors.push(`${fieldName} must be relative to the plugin directory (got "${relPath}")`)
+              if (relPath.includes('\\')) {
+                errors.push(`${fieldName} must use forward slashes (got "${relPath}")`)
+                return
+              }
+              if (path.isAbsolute(relPath) || relPath.split('/').includes('..')) {
+                errors.push(`${fieldName} must be a relative path without ".." segments (got "${relPath}")`)
                 return
               }
               const resolved = path.resolve(pluginAbs, relPath)
-              const relCheck = path.relative(pluginAbs, resolved)
-              if (!relCheck || relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
+              if (!isStrictlyInside(pluginAbs, resolved)) {
                 errors.push(`${fieldName} must stay inside "${pluginDir}/" (got "${relPath}")`)
                 return
               }
-              if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
+              let entryLstat
+              try {
+                entryLstat = fs.lstatSync(resolved)
+              } catch {
                 errors.push(`${fieldName} points to missing file "${pluginDir}/${relPath}"`)
+                return
+              }
+              let targetReal
+              try {
+                targetReal = fs.realpathSync(resolved)
+              } catch {
+                errors.push(`${fieldName} points to broken symlink "${pluginDir}/${relPath}"`)
+                return
+              }
+              if (!isStrictlyInside(pluginReal, targetReal)) {
+                errors.push(`${fieldName} escapes "${pluginDir}/" via symlink (got "${relPath}")`)
+                return
+              }
+              if (entryLstat.isSymbolicLink() || !fs.statSync(targetReal).isFile()) {
+                errors.push(`${fieldName} must point to a regular file inside "${pluginDir}/" (got "${relPath}")`)
               }
             }
 
-            if (manifest.execution !== undefined) {
-              if (!isNonEmptyString(manifest.execution)) {
-                errors.push('"execution" must be a non-empty string when specified')
-              } else if (
-                ['trusted-worker', 'sandboxed-worker', 'worker'].includes(manifest.execution) &&
-                manifest.main === undefined
-              ) {
-                errors.push(`"main" is required when execution is "${manifest.execution}"`)
+            function validatePathList(items, listName, fieldName = 'path', required = true) {
+              if (items === undefined) return
+              if (!Array.isArray(items)) {
+                errors.push(`"${listName}" must be an array`)
+                return
               }
+              items.forEach((item, index) => {
+                const prefix = `${listName}[${index}]`
+                if (!isPlainObject(item)) {
+                  errors.push(`${prefix} must be an object`)
+                  return
+                }
+                if (required || item[fieldName] !== undefined) {
+                  assertRelativeEntryFile(`${prefix}.${fieldName}`, item[fieldName])
+                }
+              })
             }
 
-            if (manifest.main !== undefined) {
-              assertRelativeEntryFile('main', manifest.main)
+            if (manifest.execution === 'trusted-worker') {
+              if (manifest.main === undefined) {
+                errors.push('"main" is required when execution is "trusted-worker"')
+              } else {
+                assertRelativeEntryFile('main', manifest.main)
+              }
+            } else if (manifest.main !== undefined) {
+              errors.push(`"main" is only valid when execution is "trusted-worker" (got execution ${JSON.stringify(manifest.execution)})`)
             }
+
+            if (manifest.icon !== undefined) {
+              assertRelativeEntryFile('icon', manifest.icon)
+            }
+            if (manifest.cover !== undefined) {
+              if (!isPlainObject(manifest.cover)) {
+                errors.push('"cover" must be an object when specified')
+              } else {
+                assertRelativeEntryFile('cover.path', manifest.cover.path)
+              }
+            }
+            validatePathList(manifest.screenshots, 'screenshots', 'path', true)
 
             if (manifest.contributes !== undefined) {
               if (!isPlainObject(manifest.contributes)) {
                 errors.push('"contributes" must be a JSON object when specified')
               } else {
-                if (manifest.contributes.panels !== undefined) {
-                  if (!Array.isArray(manifest.contributes.panels)) {
+                const c = manifest.contributes
+
+                if (c.panels !== undefined) {
+                  if (!Array.isArray(c.panels)) {
                     errors.push('"contributes.panels" must be an array')
                   } else {
-                    manifest.contributes.panels.forEach((panel, index) => {
+                    c.panels.forEach((panel, index) => {
                       const prefix = `contributes.panels[${index}]`
                       if (!isPlainObject(panel)) {
                         errors.push(`${prefix} must be an object`)
@@ -267,19 +399,55 @@ jobs:
                   }
                 }
 
-                if (manifest.contributes.editors !== undefined) {
-                  if (!Array.isArray(manifest.contributes.editors)) {
-                    errors.push('"contributes.editors" must be an array')
+                if (c.customEditors !== undefined) {
+                  if (!Array.isArray(c.customEditors)) {
+                    errors.push('"contributes.customEditors" must be an array')
                   } else {
-                    manifest.contributes.editors.forEach((editor, index) => {
-                      const prefix = `contributes.editors[${index}]`
+                    c.customEditors.forEach((editor, index) => {
+                      const prefix = `contributes.customEditors[${index}]`
                       if (!isPlainObject(editor)) {
                         errors.push(`${prefix} must be an object`)
                         return
                       }
-                      if (editor.entry !== undefined) {
-                        assertRelativeEntryFile(`${prefix}.entry`, editor.entry)
+                      if (!isNonEmptyString(editor.id)) {
+                        errors.push(`${prefix}.id must be a non-empty string`)
                       }
+                      if (!isNonEmptyString(editor.title)) {
+                        errors.push(`${prefix}.title must be a non-empty string`)
+                      }
+                      assertRelativeEntryFile(`${prefix}.entry`, editor.entry)
+                      if (editor.icon !== undefined && editor.icon.includes('/')) {
+                        assertRelativeEntryFile(`${prefix}.icon`, editor.icon)
+                      }
+                    })
+                  }
+                }
+
+                validatePathList(c.themes, 'contributes.themes', 'path', true)
+                validatePathList(c.terminalThemes, 'contributes.terminalThemes', 'path', true)
+                validatePathList(c.iconThemes, 'contributes.iconThemes', 'path', true)
+                validatePathList(c.languagePacks, 'contributes.languagePacks', 'path', true)
+                validatePathList(c.vmRecipes, 'contributes.vmRecipes', 'path', true)
+
+                if (c.syntaxes !== undefined) {
+                  validatePathList(c.syntaxes, 'contributes.syntaxes', 'path', true)
+                  validatePathList(c.syntaxes, 'contributes.syntaxes', 'configuration', false)
+                }
+
+                if (c.newFiles !== undefined) {
+                  validatePathList(c.newFiles, 'contributes.newFiles', 'template', false)
+                }
+
+                if (c.fonts !== undefined) {
+                  if (!Array.isArray(c.fonts)) {
+                    errors.push('"contributes.fonts" must be an array')
+                  } else {
+                    c.fonts.forEach((font, index) => {
+                      if (!isPlainObject(font)) {
+                        errors.push(`contributes.fonts[${index}] must be an object`)
+                        return
+                      }
+                      validatePathList(font.faces, `contributes.fonts[${index}].faces`, 'path', true)
                     })
                   }
                 }
@@ -291,7 +459,13 @@ jobs:
 
           function discoverTestFiles(pluginDir) {
             const testsDir = path.join(repoRoot, pluginDir, 'tests')
-            if (!fs.existsSync(testsDir) || !fs.statSync(testsDir).isDirectory()) {
+            let stat
+            try {
+              stat = fs.lstatSync(testsDir)
+            } catch {
+              return []
+            }
+            if (stat.isSymbolicLink() || !stat.isDirectory()) {
               return []
             }
             return fs
@@ -299,6 +473,15 @@ jobs:
               .filter((entry) => entry.isFile() && entry.name.endsWith('.spec.mjs'))
               .map((entry) => path.join(pluginDir, 'tests', entry.name))
               .sort()
+          }
+
+          function createSanitizedTestEnv() {
+            const env = { ...process.env }
+            delete env.GITHUB_ENV
+            delete env.GITHUB_PATH
+            delete env.GITHUB_OUTPUT
+            delete env.GITHUB_STEP_SUMMARY
+            return env
           }
 
           const plugins = discoverPlugins(repoRoot)
@@ -317,6 +500,7 @@ jobs:
           console.log(`Discovered ${plugins.length} plugin(s): ${plugins.join(', ')}`)
 
           const results = []
+          const testEnv = createSanitizedTestEnv()
           let hasFailure = false
 
           for (const pluginDir of plugins) {
@@ -328,7 +512,7 @@ jobs:
               manifestStatus = 'failed'
               hasFailure = true
               for (const err of manifestErrors) {
-                console.error(`::error file=${pluginDir}/orca-plugin.json::${err}`)
+                console.error(`::error file=${pluginDir}/orca-plugin.json::${escapeAnnotation(err)}`)
               }
             } else {
               console.log(`Manifest validation passed for ${pluginDir}/orca-plugin.json`)
@@ -341,13 +525,18 @@ jobs:
             } else {
               console.log(`Running Node.js ${process.version} tests: ${testFiles.join(' ')}`)
               const run = spawnSync(process.execPath, ['--test', ...testFiles], {
-                stdio: 'inherit'
+                stdio: 'inherit',
+                env: testEnv
               })
               if (run.error || run.status !== 0) {
                 testStatus = 'failed'
                 hasFailure = true
-                const detail = run.error ? run.error.message : `exit code ${run.status}`
-                console.error(`::error::Tests failed for plugin "${pluginDir}" (${detail})`)
+                const detail = run.error
+                  ? run.error.message
+                  : run.signal
+                    ? `signal ${run.signal}`
+                    : `exit code ${run.status}`
+                console.error(`::error::${escapeAnnotation(`Tests failed for plugin "${pluginDir}" (${detail})`)}`)
               } else {
                 testStatus = `passed (${testFiles.length} file${testFiles.length === 1 ? '' : 's'})`
               }
