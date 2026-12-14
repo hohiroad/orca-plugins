@@ -2089,3 +2089,26 @@ test('thread: an id-less line dated more than 5 minutes ahead keeps one id acros
   assert.equal(notes[0].replies.length, 1)
   assert.equal(notes[0].read, true)
 })
+
+test('thread: peers whose dropped lists differ beyond the bound settle after a merge each way', () => {
+  const fill = (prefix, base) => {
+    let notes = threadNote()
+    for (let i = 0; i < 400; i += 1) {
+      notes = applyAiReply(notes, { id: `${prefix}${String(i).padStart(3, '0')}`, noteId: 'note_1', text: 't', at: base + i }, base + i).notes
+    }
+    return notes
+  }
+  let a = fill('a', 1000)
+  let b = fill('b', 1200)
+  const changes = []
+  for (let round = 0; round < 3; round += 1) {
+    const atA = mergePeerState({ notes: a, deleted: {} }, { notes: b, deleted: {} }, 20, 10_000 + round)
+    a = atA.notes
+    const atB = mergePeerState({ notes: b, deleted: {} }, { notes: a, deleted: {} }, 20, 10_000 + round)
+    b = atB.notes
+    changes.push([atA.changed, atB.changed])
+  }
+  assert.deepEqual(changes.at(-1), [false, false])
+  assert.deepEqual(a[0].replies.map((r) => r.id), b[0].replies.map((r) => r.id))
+  assert.equal(a[0].droppedReplyIds.length, 200)
+})
