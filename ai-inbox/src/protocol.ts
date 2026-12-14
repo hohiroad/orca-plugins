@@ -37,6 +37,8 @@ export interface InboxNote {
   archived: boolean
   createdAt: number
   updatedAt: number
+  /** Newest send time (sender's clock) seen from file, SSH or marker lines; older such lines are replays. */
+  lastSentAt?: number
   replies?: NoteReply[]
 }
 
@@ -58,6 +60,8 @@ export interface NewNoteInput {
   agent?: string
   tags?: string[]
   pinned?: boolean
+  /** Sender says no action is needed: create or mark the note read. Never un-reads; `reopen` wins. */
+  read?: boolean
   reopen?: boolean
   createdAt?: number
 }

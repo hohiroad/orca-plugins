@@ -1,4 +1,5 @@
 import type { NewNoteInput, NoteLevel, NoteSource } from '../protocol.ts'
+import { normalizeLevel } from './store.ts'
 
 export const NOTE_MARKER_PREFIX = '[[ORCA_NOTE:'
 export const NOTE_MARKER_SUFFIX = ']]'
@@ -39,12 +40,18 @@ export function parseRawNoteObject(
     ? obj.tags.filter((t): t is string => typeof t === 'string')
     : undefined
 
+  const levelRaw = toStringOrUndefined(obj.level) ?? toStringOrUndefined(obj.severity) ?? defaults.level
+  const reopen = typeof obj.reopen === 'boolean' ? obj.reopen : defaults.reopen
+  // A sender that reports a note as done is closing it, so it needs no action from the user.
+  const read =
+    obj.read === true || defaults.read === true || (levelRaw !== undefined && normalizeLevel(levelRaw) === 'done')
+
   return {
     id: toStringOrUndefined(obj.id) ?? defaults.id,
     dedupeKey: toStringOrUndefined(obj.dedupeKey) ?? toStringOrUndefined(obj.key) ?? defaults.dedupeKey,
     title: title ?? body.split('\n')[0].slice(0, 120),
     body,
-    level: (toStringOrUndefined(obj.level) ?? toStringOrUndefined(obj.severity) ?? defaults.level) as NoteLevel | undefined,
+    level: levelRaw as NoteLevel | undefined,
     source: defaults.source,
     hostId: toStringOrUndefined(obj.hostId) ?? defaults.hostId,
     hostLabel: toStringOrUndefined(obj.hostLabel) ?? toStringOrUndefined(obj.host) ?? defaults.hostLabel,
@@ -61,7 +68,8 @@ export function parseRawNoteObject(
     agent: toStringOrUndefined(obj.agent) ?? defaults.agent,
     tags: tags ?? defaults.tags,
     pinned: typeof obj.pinned === 'boolean' ? obj.pinned : defaults.pinned,
-    reopen: typeof obj.reopen === 'boolean' ? obj.reopen : defaults.reopen,
+    read: read || undefined,
+    reopen,
     createdAt: toNumberOrUndefined(obj.createdAt) ?? toNumberOrUndefined(obj.ts) ?? defaults.createdAt
   }
 }
