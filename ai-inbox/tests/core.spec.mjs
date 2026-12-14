@@ -35,8 +35,17 @@ import {
 } from '../src/ingestors/ssh-pull.ts'
 import {
   discoverPairedWorkspaces,
-  jumpViaPairedCli
+  jumpViaPairedCli,
+  sendViaPairedCli,
+  showPairedTerminal
 } from '../src/ingestors/orca-cli-bridge.ts'
+import {
+  appendReply,
+  formatReplyMessage,
+  resolveReplyRoute,
+  sanitizeReplyText
+} from '../src/core/reply.ts'
+import { clipboardCommands, writeClipboard } from '../src/ingestors/clipboard.ts'
 import { mergePeerState, recordDeletedIds } from '../src/core/sync-merge.ts'
 import { parseSyncPeers } from '../src/ingestors/peer-sync.ts'
 import activate, { deactivate } from '../src/worker.ts'
@@ -1071,4 +1080,214 @@ test('peer-sync: LWW merge handles read/pin/delete tombstones and 2-node worker 
   } finally {
     await deactivate()
   }
+})
+
+const ESC = String.fromCharCode(0x1b)
+const BEL = String.fromCharCode(0x07)
+
+test('reply: sanitizes control characters, escape sequences, line breaks, and length', () => {
+  const colored = sanitizeReplyText(`${ESC}[31mred${ESC}[0m and ${ESC}]0;title${BEL}plain`)
+  assert.deepEqual(colored, { ok: true, text: 'red and plain' })
+
+  const multiLine = sanitizeReplyText('line one\r\nline two\n\n  line three\tend')
+  assert.deepEqual(multiLine, { ok: true, text: 'line one line two line three end' })
+
+  const c0c1 = sanitizeReplyText(
+    `a${String.fromCharCode(0x00)}b${String.fromCharCode(0x7f)}c${String.fromCharCode(0x8d)}d${String.fromCharCode(0x202e)}e${String.fromCharCode(0x15)}f`
+  )
+  assert.deepEqual(c0c1, { ok: true, text: 'abcdef' })
+
+  assert.equal(sanitizeReplyText(`  ${ESC}[2J \n `).ok, false)
+  assert.equal(sanitizeReplyText(undefined).ok, false)
+
+  assert.equal(sanitizeReplyText('x'.repeat(2000)).ok, true)
+  const tooLong = sanitizeReplyText('x'.repeat(2001))
+  assert.equal(tooLong.ok, false)
+  assert.match(tooLong.reason, /2001 \/ 2000/)
+  // Length counts code points, so an emoji is one character, not two UTF-16 units.
+  assert.equal(sanitizeReplyText('😀'.repeat(2000)).ok, true)
+})
+
+test('reply: prefixes the message with a sanitized key and the note id', () => {
+  assert.equal(
+    formatReplyMessage({ id: 'note_abc', dedupeKey: 'db-migration' }, 'go ahead'),
+    '[AI Inbox reply key=db-migration id=note_abc] go ahead'
+  )
+  assert.equal(
+    formatReplyMessage({ id: 'note_abc' }, 'ok'),
+    '[AI Inbox reply id=note_abc] ok'
+  )
+  assert.equal(
+    formatReplyMessage({ id: 'note_abc', dedupeKey: `evil] key\n${ESC}[31m[x` }, 'ok'),
+    '[AI Inbox reply key=evil_key_x id=note_abc] ok'
+  )
+  // Shell syntax in a sender-controlled key or id must not reach a shell prompt intact.
+  const hostile = formatReplyMessage(
+    { id: 'n;rm -rf ~|x&y', dedupeKey: 'k$(curl${IFS}x|sh)`id`>out' },
+    'ok'
+  )
+  assert.equal(hostile, '[AI Inbox reply key=k_curl_IFS_x_sh_id_out id=n_rm_-rf_x_y] ok')
+  assert.doesNotMatch(hostile.slice(0, hostile.indexOf(']')), /[$`;|&<>(){}~]/)
+  assert.equal(
+    formatReplyMessage({ id: 'note_1', dedupeKey: 'repo/feat:db-migration@v2+日本語' }, 'ok'),
+    '[AI Inbox reply key=repo/feat:db-migration@v2+日本語 id=note_1] ok'
+  )
+})
+
+test('reply: resolves local, paired, and missing-terminal destinations from the note terminalId only', () => {
+  const workspaces = [
+    {
+      id: 'repo-1::/home/dev/work/api',
+      kind: 'worktree',
+      name: 'api',
+      path: '/home/dev/work/api',
+      branch: 'main',
+      hostId: 'local',
+      defaultTerminalId: 'term_default_local'
+    },
+    {
+      id: 'repo-2::/home/dev/work/app',
+      kind: 'worktree',
+      name: 'app',
+      path: '/home/dev/work/app',
+      branch: 'feat/x',
+      hostId: 'runtime:dev-box',
+      environment: 'dev-box',
+      worktreeSelector: 'id:repo-2::/home/dev/work/app',
+      defaultTerminalId: 'term_default_paired'
+    }
+  ]
+  const base = { title: 't', body: '', level: 'info', source: 'http', tags: [], pinned: false, read: false, archived: false, createdAt: 1, updatedAt: 1 }
+
+  const local = resolveReplyRoute(
+    { ...base, id: 'n1', workspacePath: '/home/dev/work/api', terminalId: 'term_local_1' },
+    workspaces
+  )
+  assert.deepEqual(local, {
+    ok: true,
+    route: 'local',
+    terminalId: 'term_local_1',
+    workspaceId: 'repo-1::/home/dev/work/api',
+    workspaceName: 'api'
+  })
+
+  const paired = resolveReplyRoute(
+    { ...base, id: 'n2', workspacePath: '/home/dev/work/app/src', terminalId: 'term_remote_1' },
+    workspaces
+  )
+  assert.deepEqual(paired, {
+    ok: true,
+    route: 'paired',
+    terminalId: 'term_remote_1',
+    environment: 'dev-box',
+    workspaceName: 'app'
+  })
+
+  // A matched workspace's default terminal is never used as a fallback destination.
+  const noTerminal = resolveReplyRoute({ ...base, id: 'n3', workspacePath: '/home/dev/work/app' }, workspaces)
+  assert.equal(noTerminal.ok, false)
+  assert.match(noTerminal.reason, /no terminal/)
+
+  const flagLike = resolveReplyRoute({ ...base, id: 'n4', terminalId: '--environment=x' }, workspaces)
+  assert.equal(flagLike.ok, false)
+
+  const unmatched = resolveReplyRoute({ ...base, id: 'n5', terminalId: 'term_9' }, workspaces)
+  assert.deepEqual(unmatched, {
+    ok: true,
+    route: 'local',
+    terminalId: 'term_9',
+    workspaceId: undefined,
+    workspaceName: undefined
+  })
+})
+
+test('orca-cli-bridge: sends a reply to a paired terminal once and reports stale handles', async () => {
+  const calls = []
+  const okRunner = async (args) => {
+    calls.push(args)
+    return JSON.stringify({ ok: true, result: { send: { handle: 'term_r', accepted: true } } })
+  }
+  const sent = await sendViaPairedCli(
+    { environment: 'dev-box', terminalId: 'term_r', text: '[AI Inbox reply id=n1] hi' },
+    okRunner
+  )
+  assert.equal(sent.ok, true)
+  assert.deepEqual(calls, [
+    ['terminal', 'send', '--environment', 'dev-box', '--terminal', 'term_r', '--text', '[AI Inbox reply id=n1] hi', '--enter', '--json']
+  ])
+
+  let staleCalls = 0
+  const staleRunner = async () => {
+    staleCalls += 1
+    throw new Error('{\n  "ok": false,\n  "error": {\n    "code": "terminal_handle_stale",\n    "message": "terminal_handle_stale"')
+  }
+  const stale = await sendViaPairedCli({ environment: 'dev-box', terminalId: 'term_gone', text: 'x' }, staleRunner)
+  assert.equal(stale.ok, false)
+  assert.match(stale.message, /not found on dev-box/)
+  assert.equal(staleCalls, 1)
+
+  const refused = await sendViaPairedCli(
+    { environment: 'dev-box', terminalId: 'term_r', text: 'x' },
+    async () => JSON.stringify({ ok: false, error: { code: 'forbidden', message: 'input refused by hook' } })
+  )
+  assert.deepEqual(refused, { ok: false, message: 'input refused by hook' })
+
+  const shown = await showPairedTerminal(
+    { environment: 'dev-box', terminalId: 'term_r' },
+    async (args) => {
+      assert.deepEqual(args, ['terminal', 'show', '--environment', 'dev-box', '--terminal', 'term_r', '--json'])
+      return JSON.stringify({ ok: true, result: { terminal: { handle: 'term_r', title: 'claude', writable: true } } })
+    }
+  )
+  assert.deepEqual(shown, { found: true, title: 'claude', writable: true, message: 'ok' })
+
+  const timedOut = await sendViaPairedCli(
+    { environment: 'dev-box', terminalId: 'term_r', text: 'x' },
+    async () => { throw new Error('Command failed: orca terminal send') }
+  )
+  assert.equal(timedOut.ok, false)
+  assert.match(timedOut.message, /Could not confirm delivery .* Check the terminal before sending again/)
+
+  const missing = await showPairedTerminal({ environment: 'dev-box', terminalId: 'term_gone' }, staleRunner)
+  assert.equal(missing.found, false)
+})
+
+test('reply: records survive storage round-trip and peer merge with a newer read change', () => {
+  const note = upsertNote([], { id: 'note_1', title: 'Question', terminalId: 'term_1' }, 20, 1000).notes[0]
+  const reply = { id: 'reply_1', at: 2000, text: 'yes', terminalId: 'term_1', target: 'api · term_1 · local', by: 'desk-a' }
+  const withReply = appendReply([note], 'note_1', reply, 2000)
+
+  const restored = deserializeNotes(JSON.parse(JSON.stringify(withReply)))
+  assert.deepEqual(restored[0].replies, [reply])
+
+  // The peer read the note later but never saw the reply; the reply must not be dropped.
+  const remoteRead = { ...note, read: true, updatedAt: 3000 }
+  const merged = mergePeerState({ notes: withReply, deleted: {} }, { notes: [remoteRead], deleted: {} }, 20, 4000)
+  assert.equal(merged.changed, true)
+  assert.equal(merged.notes[0].read, true)
+  assert.deepEqual(merged.notes[0].replies, [reply])
+
+  const pulled = mergePeerState({ notes: [note], deleted: {} }, { notes: withReply, deleted: {} }, 20, 4000)
+  assert.equal(pulled.changed, true)
+  assert.deepEqual(pulled.notes[0].replies, [reply])
+})
+
+test('clipboard: falls back across tools and fails when none works', async () => {
+  assert.deepEqual(clipboardCommands('darwin'), [{ command: 'pbcopy', args: [] }])
+
+  const tried = []
+  await writeClipboard(
+    'note_1',
+    async (cmd, input) => {
+      tried.push([cmd.command, input])
+      if (cmd.command === 'wl-copy') throw Object.assign(new Error('spawn wl-copy ENOENT'), { code: 'ENOENT' })
+    },
+    'linux'
+  )
+  assert.deepEqual(tried, [['wl-copy', 'note_1'], ['xclip', 'note_1']])
+
+  await assert.rejects(
+    writeClipboard('x', async () => { throw new Error('nope') }, 'linux'),
+    /No clipboard tool worked/
+  )
 })

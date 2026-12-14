@@ -360,3 +360,95 @@ export async function jumpViaPairedCli(
     }
   }
 }
+
+export interface PairedTerminalInfo {
+  found: boolean
+  title?: string
+  writable?: boolean
+  message: string
+}
+
+function describeCliFailure(raw: string, environment: string): string {
+  if (raw.includes('terminal_handle_stale') || raw.includes('terminal_not_found')) {
+    return `Terminal not found on ${environment} (it may have been closed).`
+  }
+  // The CLI prints its error as JSON on stdout; a failed exec folds that into the message.
+  const jsonMessage = raw.match(/"message":\s*"([^"]{1,300})"/)
+  if (jsonMessage) return jsonMessage[1]
+  return raw.split('\n')[0].slice(0, 300) || 'orca CLI failed'
+}
+
+export async function showPairedTerminal(
+  target: { environment: string; terminalId: string },
+  runner: OrcaCliRunner = defaultOrcaCliRunner,
+  timeoutMs = 8000
+): Promise<PairedTerminalInfo> {
+  try {
+    const stdout = await runner(
+      ['terminal', 'show', '--environment', target.environment, '--terminal', target.terminalId, '--json'],
+      timeoutMs
+    )
+    const parsed = parseJsonSafe(stdout)
+    const terminal = (parsed?.result as Record<string, unknown> | undefined)?.terminal as
+      | Record<string, unknown>
+      | undefined
+    if (parsed?.ok !== true || !terminal) {
+      return { found: false, message: describeCliFailure(stdout, target.environment) }
+    }
+    return {
+      found: true,
+      title: typeof terminal.title === 'string' && terminal.title.trim() ? terminal.title.trim() : undefined,
+      writable: typeof terminal.writable === 'boolean' ? terminal.writable : undefined,
+      message: 'ok'
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    return { found: false, message: describeCliFailure(msg, target.environment) }
+  }
+}
+
+/**
+ * Sends once and never retries: after a timeout the text may already be in the terminal,
+ * and a second send would type the reply twice.
+ */
+export async function sendViaPairedCli(
+  target: { environment: string; terminalId: string; text: string },
+  runner: OrcaCliRunner = defaultOrcaCliRunner,
+  timeoutMs = 15000
+): Promise<{ ok: boolean; message: string }> {
+  try {
+    const stdout = await runner(
+      [
+        'terminal',
+        'send',
+        '--environment',
+        target.environment,
+        '--terminal',
+        target.terminalId,
+        '--text',
+        target.text,
+        '--enter',
+        '--json'
+      ],
+      timeoutMs
+    )
+    const parsed = parseJsonSafe(stdout)
+    const send = (parsed?.result as Record<string, unknown> | undefined)?.send as
+      | Record<string, unknown>
+      | undefined
+    if (parsed?.ok === true && send?.accepted === true) {
+      return { ok: true, message: `Sent to ${target.terminalId} on ${target.environment}` }
+    }
+    return { ok: false, message: describeCliFailure(stdout, target.environment) }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    if (msg.includes('"ok": false') || msg.includes('terminal_handle_stale')) {
+      return { ok: false, message: describeCliFailure(msg, target.environment) }
+    }
+    // A timeout or a lost reply does not tell us whether the text was typed.
+    return {
+      ok: false,
+      message: `Could not confirm delivery to ${target.terminalId} on ${target.environment} (${msg.split('\n')[0].slice(0, 200)}). Check the terminal before sending again.`
+    }
+  }
+}

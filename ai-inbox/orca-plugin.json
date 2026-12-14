@@ -22,6 +22,7 @@
     { "kind": "workspace:write" },
     { "kind": "agent:read" },
     { "kind": "terminal:read" },
+    { "kind": "terminal:send" },
     { "kind": "notifications:show" },
     { "kind": "storage:own" },
     { "kind": "settings:own" }
@@ -176,6 +177,13 @@
         "key": "scanTerminalMarkers",
         "title": "Scan Terminal [[ORCA_NOTE:...]] Markers",
         "description": "Read recent terminal output on agent events and sync to extract inline [[ORCA_NOTE:{...}]] messages.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "replyEnabled",
+        "title": "Enable Replies to Agent Terminals",
+        "description": "Show a Reply button on notes that carry a terminal id. The reply is typed into that terminal (local or paired environment) with an [AI Inbox reply ...] prefix and Enter.",
         "type": "boolean",
         "default": true
       },

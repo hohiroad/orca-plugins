@@ -28,12 +28,20 @@ import {
   Textarea,
   type PanelContext
 } from 'orca'
-import type { InboxNote, InboxSnapshot, NoteLevel } from './protocol.ts'
+import {
+  MAX_REPLY_LENGTH,
+  shortNoteId,
+  type InboxNote,
+  type InboxSnapshot,
+  type NoteLevel,
+  type ReplyTarget
+} from './protocol.ts'
 
 const EMPTY_SNAPSHOT: InboxSnapshot = {
   notes: [],
   unreadCount: 0,
   blockerCount: 0,
+  replyEnabled: false,
   status: {
     httpListening: false,
     httpUrl: null,
@@ -59,6 +67,12 @@ const composeOpenAtom = atom<boolean>('composeOpen', false)
 const draftTitleAtom = atom<string>('draftTitle', '')
 const draftBodyAtom = atom<string>('draftBody', '')
 const draftLevelAtom = atom<string>('draftLevel', 'info')
+
+const replyNoteIdAtom = atom<string | null>('replyNoteId', null)
+const replyTargetAtom = atom<ReplyTarget | null>('replyTarget', null)
+const replyDraftAtom = atom<string>('replyDraft', '')
+const replyBusyAtom = atom<boolean>('replyBusy', false)
+const copiedAtom = atom<string | null>('copied', null)
 
 const hostOptionsAtom = derived(() => {
   const { notes } = read(snapshotAtom)
@@ -102,6 +116,8 @@ const filteredNotesAtom = derived(() => {
         n.branch ?? '',
         n.hostLabel ?? '',
         n.agent ?? '',
+        n.dedupeKey ?? '',
+        n.id,
         ...n.tags
       ]
         .join(' ')
@@ -190,6 +206,130 @@ async function handleJump(note: InboxNote, openFile = false): Promise<void> {
   }
 }
 
+function closeReply(): void {
+  set(replyNoteIdAtom, null)
+  set(replyTargetAtom, null)
+  set(replyDraftAtom, '')
+}
+
+async function handleOpenReply(note: InboxNote): Promise<void> {
+  set(feedbackAtom, null)
+  set(replyNoteIdAtom, note.id)
+  set(replyTargetAtom, null)
+  set(replyDraftAtom, '')
+  try {
+    const target = await plugin.request('inbox.replyTarget', { id: note.id })
+    if (read(replyNoteIdAtom) === note.id) set(replyTargetAtom, target)
+  } catch (err) {
+    if (read(replyNoteIdAtom) === note.id) {
+      set(replyTargetAtom, {
+        ok: false,
+        message: err instanceof Error ? err.message : String(err)
+      })
+    }
+  }
+}
+
+async function handleSendReply(note: InboxNote): Promise<void> {
+  const text = read(replyDraftAtom).trim()
+  if (!text || read(replyBusyAtom)) return
+  set(replyBusyAtom, true)
+  try {
+    const res = await plugin.request('inbox.reply', { id: note.id, text })
+    if (res.ok) {
+      if (res.snapshot) set(snapshotAtom, res.snapshot)
+      closeReply()
+      set(feedbackAtom, null)
+    } else {
+      set(feedbackAtom, res.message)
+    }
+  } catch (err) {
+    set(feedbackAtom, err instanceof Error ? err.message : String(err))
+  } finally {
+    set(replyBusyAtom, false)
+  }
+}
+
+async function handleCopy(note: InboxNote, field: 'id' | 'dedupeKey'): Promise<void> {
+  try {
+    const res = await plugin.request('inbox.copy', { id: note.id, field })
+    set(feedbackAtom, res.ok ? null : res.message)
+    set(copiedAtom, res.ok ? `${note.id}:${field}` : null)
+  } catch (err) {
+    set(feedbackAtom, err instanceof Error ? err.message : String(err))
+  }
+}
+
+function truncateEnd(value: string, max: number): string {
+  return value.length <= max ? value : `${value.slice(0, max - 1)}…`
+}
+
+function renderReplyForm(note: InboxNote) {
+  const target = read(replyTargetAtom)
+  const draft = read(replyDraftAtom)
+  const busy = read(replyBusyAtom)
+
+  if (!target) {
+    return <Spinner label="Checking reply destination" />
+  }
+
+  if (!target.ok) {
+    return (
+      <Callout tone="warning" title="Cannot reply" icon="warning">
+        <Stack gap="xs">
+          <Text size="xs">{target.message}</Text>
+          <Row justify="end">
+            <Button size="xs" variant="ghost" onPress={() => closeReply()}>
+              Close
+            </Button>
+          </Row>
+        </Stack>
+      </Callout>
+    )
+  }
+
+  const length = [...draft].length
+  return (
+    <Stack gap="xs">
+      <Text size="xs" muted>
+        {`To: ${target.message}${target.verified === false ? ' (not verified)' : ''}`}
+      </Text>
+      {note.source === 'agent-event' ? (
+        <Text size="xs" tone="warning">
+          This agent may be waiting at an approval prompt; the reply and its Enter would answer that prompt.
+        </Text>
+      ) : null}
+      <Textarea
+        label="Reply"
+        placeholder="Typed into the agent's terminal and submitted with Enter"
+        rows={3}
+        maxLength={MAX_REPLY_LENGTH}
+        value={draft}
+        disabled={busy}
+        onChange={(v) => set(replyDraftAtom, v)}
+      />
+      <Row justify="between" align="center" gap="xs">
+        <Text size="xs" muted>{`${length} / ${MAX_REPLY_LENGTH}`}</Text>
+        <Row gap="xs">
+          <Button size="xs" variant="ghost" disabled={busy} onPress={() => closeReply()}>
+            Cancel
+          </Button>
+          <Button
+            size="xs"
+            variant="solid"
+            tone="accent"
+            icon="next"
+            disabled={busy || !draft.trim()}
+            onPress={() => void handleSendReply(note)}
+          >
+            Send Reply
+          </Button>
+        </Row>
+      </Row>
+    </Stack>
+  )
+}
+
 export function setup(ctx: PanelContext): void {
   ctx.subscriptions.push(
     plugin.on('inbox.updated', (snap) => {
@@ -213,7 +353,10 @@ export function setup(ctx: PanelContext): void {
     })
 }
 
-function renderNoteCard(note: InboxNote) {
+function renderNoteCard(note: InboxNote, replyEnabled: boolean) {
+  const canReply = replyEnabled && Boolean(note.terminalId)
+  const replyOpen = read(replyNoteIdAtom) === note.id
+  const copied = read(copiedAtom)
   const hostText = note.hostLabel ?? note.hostId ?? 'local'
   const canJump = Boolean(note.workspaceId || note.terminalId || note.workspacePath)
   const canOpenFile = Boolean(note.filePath && (note.workspaceId || note.workspacePath))
@@ -256,6 +399,29 @@ function renderNoteCard(note: InboxNote) {
 
       {note.body ? <Markdown content={note.body} /> : null}
 
+      <Row gap="xs" align="center" wrap>
+        <Button
+          size="xs"
+          variant="ghost"
+          icon={copied === `${note.id}:id` ? 'check' : 'copy'}
+          tooltip={`Copy note ID: ${note.id}`}
+          onPress={() => void handleCopy(note, 'id')}
+        >
+          {`id ${shortNoteId(note.id)}`}
+        </Button>
+        {note.dedupeKey ? (
+          <Button
+            size="xs"
+            variant="ghost"
+            icon={copied === `${note.id}:dedupeKey` ? 'check' : 'copy'}
+            tooltip={`Copy key: ${note.dedupeKey}`}
+            onPress={() => void handleCopy(note, 'dedupeKey')}
+          >
+            {`key ${truncateEnd(note.dedupeKey, 32)}`}
+          </Button>
+        ) : null}
+      </Row>
+
       {note.tags.length > 0 ? (
         <Row gap="xs" wrap>
           {note.tags.map((tag) => (
@@ -277,6 +443,17 @@ function renderNoteCard(note: InboxNote) {
               onPress={() => void handleJump(note, false)}
             >
               Jump
+            </Button>
+          ) : null}
+          {canReply ? (
+            <Button
+              size="xs"
+              variant={replyOpen ? 'solid' : 'outline'}
+              icon="edit"
+              tooltip="Reply to the agent's terminal"
+              onPress={() => (replyOpen ? closeReply() : void handleOpenReply(note))}
+            >
+              Reply
             </Button>
           ) : null}
           {canOpenFile ? (
@@ -346,11 +523,27 @@ function renderNoteCard(note: InboxNote) {
           ) : null}
         </Row>
       </Row>
+
+      {note.replies && note.replies.length > 0 ? (
+        <Stack gap="xs">
+          {note.replies.map((r) => (
+            <Box key={r.id} direction="column" gap="none" paddingX="sm" background="muted" radius="sm">
+              <Text size="xs" muted>
+                {`↩ ${r.by} → ${r.target} · `}
+                <RelativeTime at={r.at} muted />
+              </Text>
+              <Text size="xs">{r.text}</Text>
+            </Box>
+          ))}
+        </Stack>
+      ) : null}
+
+      {replyOpen ? renderReplyForm(note) : null}
     </Box>
   )
 }
 
-function renderNoteList(notes: readonly InboxNote[], activeTab: string) {
+function renderNoteList(notes: readonly InboxNote[], activeTab: string, replyEnabled: boolean) {
   if (notes.length === 0) {
     const emptyTitle =
       activeTab === 'unread'
@@ -369,7 +562,7 @@ function renderNoteList(notes: readonly InboxNote[], activeTab: string) {
 
   return (
     <Stack gap="sm">
-      {notes.map((note) => renderNoteCard(note))}
+      {notes.map((note) => renderNoteCard(note, replyEnabled))}
     </Stack>
   )
 }
@@ -518,13 +711,13 @@ export default function AIInboxPanel() {
           onChange={(v) => set(tabAtom, v)}
         >
           <Tab value="unread" label={`Unread (${snap.unreadCount})`} icon="bell">
-            {activeTab === 'unread' ? renderNoteList(filtered, 'unread') : null}
+            {activeTab === 'unread' ? renderNoteList(filtered, 'unread', snap.replyEnabled) : null}
           </Tab>
           <Tab value="all" label="All" icon="layers">
-            {activeTab === 'all' ? renderNoteList(filtered, 'all') : null}
+            {activeTab === 'all' ? renderNoteList(filtered, 'all', snap.replyEnabled) : null}
           </Tab>
           <Tab value="pinned" label="Pinned" icon="star">
-            {activeTab === 'pinned' ? renderNoteList(filtered, 'pinned') : null}
+            {activeTab === 'pinned' ? renderNoteList(filtered, 'pinned', snap.replyEnabled) : null}
           </Tab>
           <Tab value="archived" label="Archived" icon="folder">
             {activeTab === 'archived' ? (
@@ -542,7 +735,7 @@ export default function AIInboxPanel() {
                     </Button>
                   </Row>
                 ) : null}
-                {renderNoteList(filtered, 'archived')}
+                {renderNoteList(filtered, 'archived', snap.replyEnabled)}
               </Stack>
             ) : null}
           </Tab>
