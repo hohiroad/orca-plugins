@@ -66,6 +66,16 @@ Zero-network terminal marker mode (CLI agents inside an Orca terminal):
 orca-inbox-send --marker --key tests-green --level info --title "Ready for review" --body "All 42 tests passed."
 ```
 
+## Replies From the Inbox
+
+The user can answer a note from the panel. The answer is typed into the terminal that sent the note (`ORCA_TERMINAL_HANDLE`, or `--terminal`) as one line:
+
+```
+[AI Inbox reply key=<your --key> id=<note id>] <the user's answer>
+```
+
+`key=` is present only when the note had a `--key`. Treat that line as the user's answer to that note; line breaks the user typed arrive as spaces.
+
 ## Notes
 
 - `cwd`, Git `branch`, `workspace`, `host`, and `ORCA_TERMINAL_HANDLE` are auto-detected so clicking **Jump** in Orca switches directly to the local, WSL, or remote workspace/terminal.

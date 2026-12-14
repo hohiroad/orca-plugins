@@ -48,6 +48,7 @@ export default defineCheck({
         },
         {
           id: 'note-2',
+          dedupeKey: 'e2e-approval',
           title: 'Codex: Approval / input required',
           body: 'Waiting for permission to run `pnpm test:e2e`.',
           level: 'warn',
@@ -63,7 +64,17 @@ export default defineCheck({
           read: false,
           archived: false,
           createdAt: NOW - 480000,
-          updatedAt: NOW - 480000
+          updatedAt: NOW - 60000,
+          replies: [
+            {
+              id: 'reply-1',
+              at: NOW - 60000,
+              text: 'Approved, run the e2e suite.',
+              terminalId: 'term_42',
+              target: 'dashboard-v2 · term_42 · gpu-srv',
+              by: 'desk'
+            }
+          ]
         }
       ]
     },

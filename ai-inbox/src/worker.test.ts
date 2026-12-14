@@ -1,6 +1,9 @@
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import { afterEach, assert, mockHost, mountWorker, test, type TestWorker } from 'orca/testing'
 import * as main from './worker.ts'
-import type { InboxSnapshot, JumpResult } from './protocol.ts'
+import type { InboxSnapshot, JumpResult, ReplyResult, ReplyTarget } from './protocol.ts'
 
 let worker: TestWorker | undefined
 afterEach(async () => {
@@ -125,4 +128,403 @@ test('adds manual note, marks read, and archives cleanly', async () => {
   })) as InboxSnapshot
   assert.equal(afterArchive.notes[0].archived, true)
   assert.deepEqual(worker.refusals, [])
+})
+
+const REPLY_SETTINGS = {
+  httpEnabled: false,
+  localInboxFile: '',
+  stateSnapshotFile: '',
+  sshTargets: '',
+  discoverPairedEnvironments: false
+}
+
+const REPLY_RESULTS = {
+  'workspace.list': {
+    workspaces: [
+      {
+        id: 'repo-1::/home/dev/work/api',
+        kind: 'worktree',
+        name: 'api',
+        path: '/home/dev/work/api',
+        branch: 'main',
+        hostId: 'local'
+      }
+    ],
+    truncated: false
+  },
+  'terminal.list': { terminals: [{ id: 'term_7', title: 'claude' }], truncated: false },
+  'terminal.sendText': { accepted: true },
+  'statusBar.update': { ok: true }
+}
+
+test('replies to the note terminal on this Orca and records the reply under the note', async () => {
+  const host = mockHost({ settings: REPLY_SETTINGS, results: REPLY_RESULTS })
+  worker = await mountWorker(main, { host })
+
+  const added = (await worker.request('inbox.add', {
+    dedupeKey: 'deploy-approval',
+    title: 'Deploy to staging?',
+    workspacePath: '/home/dev/work/api',
+    terminalId: 'term_7'
+  })) as InboxSnapshot
+  const note = added.notes[0]
+  assert.equal(added.replyEnabled, true)
+
+  const target = (await worker.request('inbox.replyTarget', { id: note.id })) as ReplyTarget
+  assert.equal(target.ok, true)
+  assert.equal(target.route, 'local')
+  assert.equal(target.verified, true)
+  assert.equal(target.message, 'api · claude (term_7) · local')
+
+  const res = (await worker.request('inbox.reply', {
+    id: note.id,
+    text: 'yes,\nship it',
+    terminalId: 'term_7'
+  })) as ReplyResult
+  assert.equal(res.ok, true)
+  assert.deepEqual(host.callsOf('terminal.sendText'), [
+    {
+      terminalId: 'term_7',
+      text: `[AI Inbox reply key=deploy-approval id=${note.id}] yes, ship it`,
+      enter: true
+    }
+  ])
+
+  const replies = res.snapshot?.notes.find((n) => n.id === note.id)?.replies ?? []
+  assert.equal(replies.length, 1)
+  assert.equal(replies[0].text, 'yes, ship it')
+  assert.equal(replies[0].terminalId, 'term_7')
+  assert.equal(replies[0].by, 'Orca Desktop')
+  assert.deepEqual(worker.refusals, [])
+})
+
+test('refuses to reply without a terminal, to a closed terminal, or when replies are off', async () => {
+  const host = mockHost({ settings: REPLY_SETTINGS, results: REPLY_RESULTS })
+  worker = await mountWorker(main, { host })
+
+  const noTerminal = (await worker.request('inbox.add', {
+    title: 'FYI only',
+    workspacePath: '/home/dev/work/api'
+  })) as InboxSnapshot
+  const fyi = noTerminal.notes[0]
+  const fyiTarget = (await worker.request('inbox.replyTarget', { id: fyi.id })) as ReplyTarget
+  assert.equal(fyiTarget.ok, false)
+  const fyiReply = (await worker.request('inbox.reply', {
+    id: fyi.id,
+    text: 'hi',
+    terminalId: 'term_7'
+  })) as ReplyResult
+  assert.equal(fyiReply.ok, false)
+
+  const closed = (await worker.request('inbox.add', {
+    title: 'Closed terminal',
+    workspacePath: '/home/dev/work/api',
+    terminalId: 'term_gone'
+  })) as InboxSnapshot
+  const closedNote = closed.notes.find((n) => n.terminalId === 'term_gone')
+  assert.ok(closedNote)
+  const closedTarget = (await worker.request('inbox.replyTarget', { id: closedNote.id })) as ReplyTarget
+  assert.equal(closedTarget.ok, false)
+  assert.match(closedTarget.message, /no longer open/)
+
+  const tooLong = (await worker.request('inbox.reply', {
+    id: closedNote.id,
+    text: 'x'.repeat(2001),
+    terminalId: 'term_gone'
+  })) as ReplyResult
+  assert.equal(tooLong.ok, false)
+
+  // Sending re-checks the terminal, not only the preview.
+  const closedReply = (await worker.request('inbox.reply', {
+    id: closedNote.id,
+    text: 'hello',
+    terminalId: 'term_gone'
+  })) as ReplyResult
+  assert.equal(closedReply.ok, false)
+  assert.match(closedReply.message, /no longer open/)
+
+  assert.equal(host.callsOf('terminal.sendText').length, 0)
+})
+
+test('reply requests are refused when the replyEnabled setting is off', async () => {
+  const host = mockHost({
+    settings: { ...REPLY_SETTINGS, replyEnabled: false },
+    results: REPLY_RESULTS
+  })
+  worker = await mountWorker(main, { host })
+
+  const added = (await worker.request('inbox.add', {
+    title: 'Question',
+    workspacePath: '/home/dev/work/api',
+    terminalId: 'term_7'
+  })) as InboxSnapshot
+  assert.equal(added.replyEnabled, false)
+
+  const target = (await worker.request('inbox.replyTarget', { id: added.notes[0].id })) as ReplyTarget
+  assert.equal(target.ok, false)
+  assert.match(target.message, /turned off/)
+
+  const res = (await worker.request('inbox.reply', {
+    id: added.notes[0].id,
+    text: 'yes',
+    terminalId: 'term_7'
+  })) as ReplyResult
+  assert.equal(res.ok, false)
+  assert.equal(host.callsOf('terminal.sendText').length, 0)
+})
+
+test('refuses a reply when the note was re-pointed to another terminal after the preview', async () => {
+  const host = mockHost({
+    settings: REPLY_SETTINGS,
+    results: {
+      ...REPLY_RESULTS,
+      'terminal.list': {
+        terminals: [
+          { id: 'term_7', title: 'claude' },
+          { id: 'term_other', title: 'shell' }
+        ],
+        truncated: false
+      }
+    }
+  })
+  worker = await mountWorker(main, { host })
+
+  const added = (await worker.request('inbox.add', {
+    dedupeKey: 'deploy-approval',
+    title: 'Deploy to staging?',
+    workspacePath: '/home/dev/work/api',
+    terminalId: 'term_7'
+  })) as InboxSnapshot
+  const note = added.notes[0]
+  const preview = (await worker.request('inbox.replyTarget', { id: note.id })) as ReplyTarget
+  assert.equal(preview.terminalId, 'term_7')
+
+  const rebound = (await worker.request('inbox.add', {
+    dedupeKey: 'deploy-approval',
+    title: 'Deploy to staging?',
+    workspacePath: '/home/dev/work/api',
+    terminalId: 'term_other'
+  })) as InboxSnapshot
+  assert.equal(rebound.notes.find((n) => n.id === note.id)?.terminalId, 'term_other')
+
+  const res = (await worker.request('inbox.reply', {
+    id: note.id,
+    text: 'yes',
+    terminalId: 'term_7'
+  })) as ReplyResult
+  assert.equal(res.ok, false)
+  assert.match(res.message, /destination of this note changed/)
+  assert.equal(host.callsOf('terminal.sendText').length, 0)
+})
+
+// A stand-in `orca` CLI, reached through the ORCA_CLI_COMMAND override the bridge already honors.
+const FAKE_ORCA = `#!/usr/bin/env node
+const fs = require('node:fs')
+const args = process.argv.slice(2)
+fs.appendFileSync(process.env.FAKE_ORCA_LOG, JSON.stringify(args) + '\\n')
+const out = (v) => process.stdout.write(JSON.stringify(v))
+const has = (x) => args.includes(x)
+if (args[0] === 'worktree' && args[1] === 'ps' && !has('--environment')) {
+  out({ ok: true, result: { worktrees: [], hostScope: { omittedHostSelectors: [{ hostId: 'runtime:dev-box', selector: '--environment dev-box' }] } } })
+} else if (args[0] === 'worktree' && args[1] === 'ps') {
+  out({ ok: true, result: { worktrees: [{ worktreeId: 'repo-2::/home/dev/work/app', repoId: 'repo-2', repo: 'app', displayName: 'app', path: '/home/dev/work/app', branch: 'feat/x', hostId: 'local', address: { environment: 'dev-box', worktree: 'id:repo-2::/home/dev/work/app' } }] } })
+} else if (args[0] === 'terminal' && args[1] === 'show') {
+  const handle = args[args.indexOf('--terminal') + 1]
+  if (handle === 'term_remote' || handle === 'term_readonly') {
+    out({ ok: true, result: { terminal: { handle, title: 'claude', writable: handle === 'term_remote' } } })
+  } else {
+    out({ ok: false, error: { code: 'terminal_handle_stale', message: 'terminal_handle_stale' } })
+    process.exit(1)
+  }
+} else if (args[0] === 'terminal' && args[1] === 'send') {
+  const delay = Number(process.env.FAKE_ORCA_SEND_DELAY_MS || 0)
+  if (delay > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay)
+  out({ ok: true, result: { send: { handle: args[args.indexOf('--terminal') + 1], accepted: true } } })
+} else {
+  out({ ok: true, result: {} })
+}
+`
+
+async function withFakeOrca(
+  run: (logFile: string) => Promise<void>,
+  sendDelayMs = 0
+): Promise<void> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-inbox-fake-orca-'))
+  const bin = path.join(dir, 'orca')
+  const logFile = path.join(dir, 'calls.jsonl')
+  await fs.writeFile(bin, FAKE_ORCA, { mode: 0o755 })
+  await fs.writeFile(logFile, '')
+  const prevCli = process.env.ORCA_CLI_COMMAND
+  const prevLog = process.env.FAKE_ORCA_LOG
+  process.env.ORCA_CLI_COMMAND = bin
+  process.env.FAKE_ORCA_LOG = logFile
+  process.env.FAKE_ORCA_SEND_DELAY_MS = String(sendDelayMs)
+  try {
+    await run(logFile)
+  } finally {
+    if (prevCli === undefined) delete process.env.ORCA_CLI_COMMAND
+    else process.env.ORCA_CLI_COMMAND = prevCli
+    if (prevLog === undefined) delete process.env.FAKE_ORCA_LOG
+    else process.env.FAKE_ORCA_LOG = prevLog
+    delete process.env.FAKE_ORCA_SEND_DELAY_MS
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+}
+
+async function readCalls(logFile: string): Promise<string[][]> {
+  const raw = await fs.readFile(logFile, 'utf8')
+  return raw.split('\n').filter(Boolean).map((line) => JSON.parse(line) as string[])
+}
+
+test('replies to a paired-environment terminal through orca terminal send --environment', async () => {
+  await withFakeOrca(async (logFile) => {
+    const host = mockHost({
+      settings: { ...REPLY_SETTINGS, discoverPairedEnvironments: true },
+      results: {
+        'workspace.list': { workspaces: [], truncated: false },
+        'statusBar.update': { ok: true }
+      }
+    })
+    worker = await mountWorker(main, { host })
+
+    const added = (await worker.request('inbox.add', {
+      dedupeKey: 'review',
+      title: 'Review the plan?',
+      workspacePath: '/home/dev/work/app',
+      terminalId: 'term_remote'
+    })) as InboxSnapshot
+    const note = added.notes[0]
+
+    const target = (await worker.request('inbox.replyTarget', { id: note.id })) as ReplyTarget
+    assert.equal(target.ok, true)
+    assert.equal(target.route, 'paired')
+    assert.equal(target.environment, 'dev-box')
+    assert.equal(target.message, 'app · claude (term_remote) · dev-box')
+
+    const res = (await worker.request('inbox.reply', {
+      id: note.id,
+      text: 'looks good',
+      terminalId: 'term_remote',
+      environment: 'dev-box'
+    })) as ReplyResult
+    assert.equal(res.ok, true)
+
+    const sends = (await readCalls(logFile)).filter((a) => a[0] === 'terminal' && a[1] === 'send')
+    assert.deepEqual(sends, [
+      [
+        'terminal', 'send', '--environment', 'dev-box', '--terminal', 'term_remote',
+        '--text', `[AI Inbox reply key=review id=${note.id}] looks good`, '--enter', '--json'
+      ]
+    ])
+    assert.equal(host.callsOf('terminal.sendText').length, 0)
+
+    // A preview taken as local does not authorize a send to the paired environment.
+    const mismatch = (await worker.request('inbox.reply', {
+      id: note.id,
+      text: 'again',
+      terminalId: 'term_remote'
+    })) as ReplyResult
+    assert.equal(mismatch.ok, false)
+  })
+})
+
+test('refuses paired replies when the terminal is gone or does not accept input', async () => {
+  await withFakeOrca(async (logFile) => {
+    const host = mockHost({
+      settings: { ...REPLY_SETTINGS, discoverPairedEnvironments: true },
+      results: {
+        'workspace.list': { workspaces: [], truncated: false },
+        'statusBar.update': { ok: true }
+      }
+    })
+    worker = await mountWorker(main, { host })
+
+    for (const [terminalId, pattern] of [
+      ['term_gone', /not found on dev-box/],
+      ['term_readonly', /does not accept input/]
+    ] as const) {
+      const added = (await worker.request('inbox.add', {
+        title: `Question for ${terminalId}`,
+        workspacePath: '/home/dev/work/app',
+        terminalId
+      })) as InboxSnapshot
+      const note = added.notes.find((n) => n.terminalId === terminalId)
+      assert.ok(note)
+
+      const target = (await worker.request('inbox.replyTarget', { id: note.id })) as ReplyTarget
+      assert.equal(target.ok, false)
+      assert.match(target.message, pattern)
+
+      const res = (await worker.request('inbox.reply', {
+        id: note.id,
+        text: 'hi',
+        terminalId,
+        environment: 'dev-box'
+      })) as ReplyResult
+      assert.equal(res.ok, false)
+      assert.match(res.message, pattern)
+    }
+
+    const sends = (await readCalls(logFile)).filter((a) => a[0] === 'terminal' && a[1] === 'send')
+    assert.deepEqual(sends, [])
+  })
+})
+
+test('a second reply to the same note is refused while the first is still being sent', async () => {
+  await withFakeOrca(async (logFile) => {
+    const host = mockHost({
+      settings: { ...REPLY_SETTINGS, discoverPairedEnvironments: true },
+      results: {
+        'workspace.list': { workspaces: [], truncated: false },
+        'statusBar.update': { ok: true }
+      }
+    })
+    worker = await mountWorker(main, { host })
+
+    const added = (await worker.request('inbox.add', {
+      title: 'Review the plan?',
+      workspacePath: '/home/dev/work/app',
+      terminalId: 'term_remote'
+    })) as InboxSnapshot
+    const note = added.notes[0]
+    const input = { id: note.id, text: 'go', terminalId: 'term_remote', environment: 'dev-box' }
+
+    const [first, second] = (await Promise.all([
+      worker.request('inbox.reply', input),
+      worker.request('inbox.reply', input)
+    ])) as ReplyResult[]
+
+    assert.equal(first.ok, true)
+    assert.equal(second.ok, false)
+    assert.match(second.message, /still being sent/)
+    const sends = (await readCalls(logFile)).filter((a) => a[0] === 'terminal' && a[1] === 'send')
+    assert.equal(sends.length, 1)
+  }, 400)
+})
+
+test('a local note with no matching workspace is shown as unverified and still sent to its own terminal', async () => {
+  const host = mockHost({ settings: REPLY_SETTINGS, results: REPLY_RESULTS })
+  worker = await mountWorker(main, { host })
+
+  const added = (await worker.request('inbox.add', {
+    title: 'Question from an unknown folder',
+    terminalId: 'term_loose'
+  })) as InboxSnapshot
+  const note = added.notes[0]
+
+  const target = (await worker.request('inbox.replyTarget', { id: note.id })) as ReplyTarget
+  assert.equal(target.ok, true)
+  assert.equal(target.route, 'local')
+  assert.equal(target.verified, false)
+  assert.equal(target.message, 'unknown workspace · term_loose · local')
+
+  const res = (await worker.request('inbox.reply', {
+    id: note.id,
+    text: 'ok',
+    terminalId: 'term_loose'
+  })) as ReplyResult
+  assert.equal(res.ok, true)
+  assert.deepEqual(host.callsOf('terminal.sendText'), [
+    { terminalId: 'term_loose', text: `[AI Inbox reply id=${note.id}] ok`, enter: true }
+  ])
 })

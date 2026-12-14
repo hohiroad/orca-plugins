@@ -4,6 +4,17 @@ export type NoteSource = 'http' | 'file' | 'ssh' | 'marker' | 'agent-event' | 'm
 
 export type NotifyThreshold = 'none' | 'blocker' | 'warn' | 'all'
 
+export const MAX_REPLY_LENGTH = 2000
+
+export interface NoteReply {
+  id: string
+  at: number
+  text: string
+  terminalId: string
+  target: string
+  by: string
+}
+
 export interface InboxNote {
   id: string
   dedupeKey?: string
@@ -26,6 +37,7 @@ export interface InboxNote {
   archived: boolean
   createdAt: number
   updatedAt: number
+  replies?: NoteReply[]
 }
 
 export interface NewNoteInput {
@@ -106,6 +118,7 @@ export interface InboxSnapshot {
   notes: InboxNote[]
   unreadCount: number
   blockerCount: number
+  replyEnabled: boolean
   status: SyncStatus
 }
 
@@ -113,6 +126,32 @@ export interface JumpResult {
   ok: boolean
   action: 'terminal' | 'file' | 'workspace' | 'none'
   message: string
+}
+
+export interface ReplyTarget {
+  ok: boolean
+  route?: 'local' | 'paired'
+  terminalId?: string
+  environment?: string
+  workspaceName?: string
+  terminalTitle?: string
+  verified?: boolean
+  message: string
+}
+
+export interface ReplyResult {
+  ok: boolean
+  message: string
+  snapshot?: InboxSnapshot
+}
+
+export interface CopyResult {
+  ok: boolean
+  message: string
+}
+
+export function shortNoteId(id: string): string {
+  return id.length <= 12 ? id : `…${id.slice(-8)}`
 }
 
 export interface PluginSettings {
@@ -130,6 +169,8 @@ export interface PluginSettings {
   autoCaptureAgentAlerts: boolean
   captureDoneAlerts: boolean
   scanTerminalMarkers: boolean
+  replyEnabled: boolean
+  replyAuthorLabel: string
   notifyOnPriority: NotifyThreshold
   maxItems: number
 }
@@ -149,6 +190,8 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   autoCaptureAgentAlerts: true,
   captureDoneAlerts: false,
   scanTerminalMarkers: true,
+  replyEnabled: true,
+  replyAuthorLabel: '',
   notifyOnPriority: 'warn',
   maxItems: 200
 }
@@ -171,6 +214,12 @@ declare module 'orca' {
       input: { id: string; openFile?: boolean }
       output: JumpResult
     }
+    'inbox.replyTarget': { input: { id: string }; output: ReplyTarget }
+    'inbox.reply': {
+      input: { id: string; text: string; terminalId: string; environment?: string }
+      output: ReplyResult
+    }
+    'inbox.copy': { input: { id: string; field: 'id' | 'dedupeKey' }; output: CopyResult }
   }
 
   interface PluginPanelEvents {

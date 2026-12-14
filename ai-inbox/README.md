@@ -11,6 +11,9 @@ See [docs/architecture-diagram.html](./docs/architecture-diagram.html) for an in
    - Clicking **Jump** opens the exact local or remote workspace (`workspace.open`) or focuses its terminal (`terminal.focus`).
    - Clicking **Open File** jumps straight to the referenced file (`editor.open`).
    - Bottom status bar badge updates live with unread & blocker counts; click it to sync immediately.
+   - Clicking **Reply** on a note that carries a terminal id types your answer into that terminal (local via `terminal.sendText`, paired environments via `orca terminal send --environment`) and presses Enter. The destination workspace and terminal are shown before you send, and each sent reply is recorded under the note (the sender name comes from **Reply Author Label**). Turn it off with **Settings → Plugins → AI Inbox → Enable Replies to Agent Terminals**.
+   - Reply types into whatever runs in that terminal, and anyone who can post a note chooses its terminal, so check the destination shown before sending.
+   - Each note shows its short ID and `dedupeKey`; click either to copy the full value.
 2. **Automatic Agent Monitoring (`agent.status.changed` + `terminal.read`)**
    - Automatically surfaces agents that become `blocked` or `waiting` (and optionally `done`), including a snippet of recent terminal output.
    - Extracts inline `[[ORCA_NOTE:{...}]]` markers emitted in local or SSH terminals—no extra network setup required.
