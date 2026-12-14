@@ -226,17 +226,41 @@ export function normalizeReplies(raw: unknown): NoteReply[] {
   return mergeReplies(out, [])
 }
 
+/** Code-unit order, the same on every machine (localeCompare depends on the locale). */
+function compareText(x: string, y: string): number {
+  return x < y ? -1 : x > y ? 1 : 0
+}
+
+/** Thread order: time, then id. */
+function compareEntries(x: { at: number; id: string }, y: { at: number; id: string }): number {
+  return x.at - y.at || compareText(x.id, y.id)
+}
+
+/**
+ * Two copies of one reply can carry different times (two machines read the same line at different
+ * moments). Keep the earlier one, whichever side it came from, so every machine ends with the same
+ * thread; an exact tie falls back to the content.
+ */
+function pickReply(x: NoteReply, y: NoteReply): NoteReply {
+  if (x.at !== y.at) return x.at < y.at ? x : y
+  return compareText(JSON.stringify(x), JSON.stringify(y)) <= 0 ? x : y
+}
+
+function unionReplies(list: readonly NoteReply[], skip?: ReadonlySet<string>): NoteReply[] {
+  const byId = new Map<string, NoteReply>()
+  for (const r of list) {
+    if (skip?.has(r.id)) continue
+    const seen = byId.get(r.id)
+    byId.set(r.id, seen ? pickReply(seen, r) : r)
+  }
+  return [...byId.values()].sort(compareEntries)
+}
+
 export function mergeReplies(
   a: readonly NoteReply[] | undefined,
   b: readonly NoteReply[] | undefined
 ): NoteReply[] {
-  const byId = new Map<string, NoteReply>()
-  for (const r of [...(a ?? []), ...(b ?? [])]) {
-    if (!byId.has(r.id)) byId.set(r.id, r)
-  }
-  return [...byId.values()]
-    .sort((x, y) => x.at - y.at || x.id.localeCompare(y.id))
-    .slice(-MAX_REPLIES_PER_NOTE)
+  return unionReplies([...(a ?? []), ...(b ?? [])]).slice(-MAX_REPLIES_PER_NOTE)
 }
 
 export interface ThreadState {
@@ -256,7 +280,7 @@ function boundDropped(entries: Iterable<DroppedReply>): DroppedReply[] {
   for (const d of entries) byId.set(d.id, Math.max(byId.get(d.id) ?? -Infinity, d.at))
   return [...byId]
     .map(([id, at]) => ({ id, at }))
-    .sort((x, y) => x.at - y.at || (x.id < y.id ? -1 : x.id > y.id ? 1 : 0))
+    .sort(compareEntries)
     .slice(-MAX_DROPPED_REPLY_IDS)
 }
 
@@ -268,11 +292,7 @@ function boundDropped(entries: Iterable<DroppedReply>): DroppedReply[] {
 export function mergeThread(a: ThreadSide, b: ThreadSide): ThreadState {
   const known = [...(a.droppedReplies ?? []), ...(b.droppedReplies ?? [])]
   const droppedSet = new Set(known.map((d) => d.id))
-  const byId = new Map<string, NoteReply>()
-  for (const r of [...(a.replies ?? []), ...(b.replies ?? [])]) {
-    if (!droppedSet.has(r.id) && !byId.has(r.id)) byId.set(r.id, r)
-  }
-  const sorted = [...byId.values()].sort((x, y) => x.at - y.at || x.id.localeCompare(y.id))
+  const sorted = unionReplies([...(a.replies ?? []), ...(b.replies ?? [])], droppedSet)
   const cut = Math.max(0, sorted.length - MAX_REPLIES_PER_NOTE)
   const newlyDropped = sorted.slice(0, cut).map((r) => ({ id: r.id, at: r.at }))
   return { replies: sorted.slice(cut), droppedReplies: boundDropped([...known, ...newlyDropped]) }

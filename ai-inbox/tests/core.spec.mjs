@@ -47,6 +47,8 @@ import {
   appendReply,
   applyAiReply,
   cleanThreadText,
+  mergeReplies,
+  mergeThread,
   nextThreadAt,
   formatReplyMessage,
   isValidEnvironmentName,
@@ -2180,4 +2182,55 @@ test('sync: two peers that drop answers and sync at the same time settle within 
     assert.deepEqual(a[0].droppedReplies, b[0].droppedReplies)
     assert.deepEqual(a[0].replies.map((r) => r.id), b[0].replies.map((r) => r.id))
   }
+})
+
+test('sync: the same dropped id with a newer time on the peer changes the note and keeps the newer time', () => {
+  const base = threadNote()[0]
+  const local = [{ ...base, droppedReplies: [{ id: 'x', at: 10 }] }]
+  const remote = [{ ...base, droppedReplies: [{ id: 'x', at: 20 }] }]
+  const atA = mergePeerState({ notes: local, deleted: {} }, { notes: remote, deleted: {} }, 20, 1000)
+  assert.equal(atA.changed, true)
+  assert.deepEqual(atA.notes[0].droppedReplies, [{ id: 'x', at: 20 }])
+  const atB = mergePeerState({ notes: remote, deleted: {} }, { notes: local, deleted: {} }, 20, 1000)
+  assert.equal(atB.changed, false)
+})
+
+test('thread: two copies of one reply with different times merge to the same thread in either order', () => {
+  const a = { replies: [{ id: 'q', from: 'user', at: 100, text: 'question' }, { id: 'r', from: 'ai', at: 300, text: 'answer' }] }
+  const b = { replies: [{ id: 'r', from: 'ai', at: 250, text: 'answer' }, { id: 's', from: 'ai', at: 260, text: 'other' }] }
+  const ab = mergeThread(a, b)
+  const ba = mergeThread(b, a)
+  assert.deepEqual(ab, ba)
+  assert.deepEqual(ab.replies.map((r) => [r.id, r.at]), [['q', 100], ['r', 250], ['s', 260]])
+  // An exact tie in time is decided by content, not by which side came first.
+  const t1 = { replies: [{ id: 't', from: 'ai', at: 5, text: 'one' }] }
+  const t2 = { replies: [{ id: 't', from: 'ai', at: 5, text: 'two' }] }
+  assert.deepEqual(mergeThread(t1, t2), mergeThread(t2, t1))
+  // Equal times sort by id in code-unit order on every machine ('B' < 'a').
+  assert.deepEqual(mergeReplies([{ id: 'a', from: 'ai', at: 1, text: 'x' }], [{ id: 'B', from: 'ai', at: 1, text: 'y' }]).map((r) => r.id), ['B', 'a'])
+
+  // A peer that holds the earlier copy changes the note here, so both machines end with the same time.
+  const note = threadNote()[0]
+  const here = [{ ...note, replies: a.replies }]
+  const there = [{ ...note, replies: [{ id: 'q', from: 'user', at: 100, text: 'question' }, { id: 'r', from: 'ai', at: 250, text: 'answer' }] }]
+  const merged = mergePeerState({ notes: here, deleted: {} }, { notes: there, deleted: {} }, 20, 1000)
+  assert.equal(merged.changed, true)
+  assert.equal(merged.notes[0].replies.find((r) => r.id === 'r').at, 250)
+  assert.deepEqual(merged.addedReplies, [])
+})
+
+test('thread: a dropped entry whose time is negative, not a number or NaN is read with time 0', () => {
+  const notes = deserializeNotes([
+    {
+      ...threadNote()[0],
+      droppedReplies: [{ id: 'neg', at: -5 }, { id: 'str', at: '12' }, { id: 'nan', at: Number.NaN }, { id: 'none' }, { id: 'ok', at: 7 }, 'bare', null]
+    }
+  ])
+  assert.deepEqual(notes[0].droppedReplies, [
+    { id: 'nan', at: 0 },
+    { id: 'neg', at: 0 },
+    { id: 'none', at: 0 },
+    { id: 'str', at: 0 },
+    { id: 'ok', at: 7 }
+  ])
 })

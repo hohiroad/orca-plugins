@@ -230,8 +230,9 @@ async function handleOpenReply(note: InboxNote): Promise<void> {
   }
 }
 
-async function handleSendReply(note: InboxNote): Promise<void> {
-  const text = read(replyDraftAtom).trim()
+/** `submitted` is what the field held when Cmd+Enter was pressed; Send Reply reads the draft. */
+async function handleSendReply(note: InboxNote, submitted?: string): Promise<void> {
+  const text = (submitted ?? read(replyDraftAtom)).trim()
   const target = read(replyTargetAtom)
   if (!text || read(replyBusyAtom) || !target?.ok || !target.terminalId) return
   set(replyBusyAtom, true)
@@ -348,7 +349,7 @@ function renderReplyForm(note: InboxNote) {
         value={draft}
         disabled={busy}
         onChange={(v) => set(replyDraftAtom, v)}
-        onSubmit={() => void handleSendReply(note)}
+        onSubmit={(value) => void handleSendReply(note, value)}
       />
       <Row justify="between" align="center" gap="xs">
         <Text size="xs" muted>{`${length} / ${MAX_REPLY_LENGTH}`}</Text>
