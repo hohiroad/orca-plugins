@@ -8,10 +8,11 @@ See [docs/architecture-diagram.html](./docs/architecture-diagram.html) for an in
 
 1. **Right-Sidebar Panel (`AI Inbox`) + Status Bar Badge**
    - Unread / All / Pinned / Archived tabs, search, and host filter (`local`, `ssh:...`, `runtime:...`).
+   - The panel is an HTML page in Orca's isolated plugin frame, so it runs in the **Orca desktop app**. Orca opened in a web browser (`orca serve`) cannot load its script and shows a short notice instead. See [The Panel Frame](#the-panel-frame).
    - Clicking **Jump** opens the exact local or remote workspace (`workspace.open`) or focuses its terminal (`terminal.focus`).
    - Clicking **Open File** jumps straight to the referenced file (`editor.open`).
    - Bottom status bar badge updates live with unread & blocker counts; click it to sync immediately.
-   - Clicking **Reply** on a note that carries a terminal id types your answer into that terminal (local via `terminal.sendText`, paired environments via `orca terminal send --environment`) and presses Enter. Send with **Send Reply** or Cmd+Enter (Ctrl+Enter off macOS); Enter in the reply box inserts a line break. The destination workspace and terminal are shown before you send, and each sent reply is added to the note's thread (the sender name comes from **Reply Author Label**). Turn it off with **Settings → Plugins → AI Inbox → Enable Replies to Agent Terminals**.
+   - Clicking **Reply** on a note that carries a terminal id types your answer into that terminal (local via `terminal.sendText`, paired environments via `orca terminal send --environment`) and presses Enter. In the reply box, Enter sends and Shift+Enter inserts a line break; the Enter that confirms Japanese (or any IME) input never sends, and an empty or whitespace-only reply is not sent. **Send Reply** sends too. The destination workspace and terminal are shown before you send, and each sent reply is added to the note's thread (the sender name comes from **Reply Author Label**). Turn it off with **Settings → Plugins → AI Inbox → Enable Replies to Agent Terminals**.
    - Each note has a thread under its body: your replies and the agent's answers, oldest first. Agents answer with `orca-inbox-reply` or `POST /replies`; see [Threads: Answering in the Inbox](#threads-answering-in-the-inbox).
    - Reply types into whatever runs in that terminal, and anyone who can post a note chooses its terminal, so check the destination shown before sending.
    - Each note shows its short ID and `dedupeKey`; click either to copy the full value.
@@ -40,7 +41,7 @@ On the machine running the Orca Desktop app (from the repository root, or replac
 # 1. Validate the plugin
 orca plugin validate ./ai-inbox --json
 
-# 2. Run Orca's built-in panel/worker tests and render check
+# 2. Run Orca's worker tests and checks (the panel's tests are the Node tests below)
 orca plugin test ./ai-inbox --json
 orca plugin check ./ai-inbox --json
 
@@ -146,6 +147,15 @@ Replays and sync:
 - With no HTTP Bearer Token (loopback only), `POST /replies` is as open as `POST /notes`: any local process or web page that can reach `127.0.0.1` can post to it. Set a token if that matters.
 - A sync peer is trusted with threads: one that lists reply ids as dropped hides those replies here, and they do not come back. With no token, any local process that can reach `127.0.0.1` can send such a `POST /sync`.
 
+### The Panel Frame
+
+The panel (`src/frame/`) is plain TypeScript modules that Orca's desktop app transpiles when it serves them; there is no build step.
+
+- **Talks only to its worker.** Every action is an `orca.plugin.request` to the worker (`inbox.snapshot`, `inbox.reply`, `inbox.setRead`, …), and updates arrive as `inbox.updated` posts. Links open with `orca.shell.openExternal`, which asks before a new host.
+- **Its own Content-Security-Policy**, on top of Orca's: scripts and styles only from the plugin folder, no connections (`connect-src 'none'`), no frames, objects, forms or base URL. Inline styles stay allowed because Orca rewrites its theme variables in an inline style element.
+- **Markdown** (note bodies and agent answers) is tokenised by [marked](https://github.com/markedjs/marked) 18.4.1, vendored unchanged in `src/frame/vendor/` with its license; a test pins its SHA-256. The panel turns the tokens into a tree of allowed elements and builds the page with `createElement` and text nodes only (never `innerHTML`): raw HTML in the source is shown as text, links keep only `http`, `https` and `mailto` (relative and `//host` links stay text), and images show their alt text.
+- **Light and dark** follow Orca: colours, radius and fonts come from Orca's `--orca-*` theme variables.
+
 ### Teaching AI Agents to Use It
 Copy `skills/ai-inbox/SKILL.md` into your agent skills folder (e.g. `~/.agents/skills/ai-inbox/SKILL.md`).
 
@@ -157,7 +167,7 @@ Even on a headless host without Orca Desktop resources:
 node --test ai-inbox/tests/*.spec.mjs
 ```
 
-CI runs only these. The panel and worker tests in `src/*.test.ts(x)` need the Orca CLI; run them before a PR:
+CI runs only these; they include the panel frame (Markdown sanitising, keys, every bridge action, the DOM layer, and a scan for HTML strings, `eval` and network calls). The worker tests in `src/*.test.ts` need the Orca CLI; run them before a PR:
 
 ```bash
 orca plugin test ./ai-inbox --json

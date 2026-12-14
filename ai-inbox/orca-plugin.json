@@ -33,8 +33,7 @@
         "id": "inbox",
         "title": "AI Inbox",
         "icon": "bell",
-        "entry": "src/panel.tsx",
-        "ui": "components"
+        "entry": "src/frame/index.html"
       }
     ],
     "statusBarItems": [

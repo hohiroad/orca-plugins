@@ -1,0 +1,41 @@
+/**
+ * The AI Inbox panel frame. Runs only in the Orca desktop app's isolated frame, where this module
+ * loads from the plugin folder; elsewhere the page's static notice stays. Talks to the worker only
+ * through `orca.plugin` and opens links only through `orca.shell`.
+ */
+import type { InboxSnapshot } from '../protocol.ts'
+import { createActions, type Bridge } from './actions.ts'
+import { createStore, initialState } from './state.ts'
+import { patch, type MiniDocument, type MiniElement } from './vdom.ts'
+import { view } from './view.ts'
+
+const root = document.getElementById('root')
+document.getElementById('fallback')?.remove()
+
+if (root) {
+  const store = createStore(initialState(Date.now()))
+  const request = orca.plugin.request as unknown as (name: string, input?: unknown) => Promise<unknown>
+  const shell = orca.shell
+  const bridge: Bridge = {
+    request: (name, input) => (input === undefined ? request(name) : request(name, input)),
+    openExternal: shell ? (url) => shell.openExternal(url) : undefined
+  }
+  const actions = createActions(bridge, store)
+
+  let scheduled = false
+  const render = (): void => {
+    scheduled = false
+    patch(document as unknown as MiniDocument, root as unknown as MiniElement, view(store.get(), actions))
+  }
+  store.subscribe(() => {
+    if (scheduled) return
+    scheduled = true
+    queueMicrotask(render)
+  })
+
+  orca.plugin.on('inbox.updated', (snapshot: InboxSnapshot) => actions.received(snapshot))
+  void actions.load()
+  // Relative times ("5m ago") move on without the worker sending anything.
+  setInterval(() => actions.tick(Date.now()), 30_000)
+  render()
+}
