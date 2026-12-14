@@ -232,3 +232,37 @@ test('reply form warns that an auto-captured blocked agent may take the reply as
   assert.ok(panel.find({ text: /waiting at an approval prompt/ }))
   assert.deepEqual(panel.errors, [])
 })
+
+test('sends the previewed terminal even if the note is re-pointed while the form is open', async () => {
+  const sent: unknown[] = []
+  const host = mockHost({
+    requests: {
+      'inbox.snapshot': () => ({ ...BASE_SNAPSHOT, notes: [REPLY_NOTE] }),
+      'inbox.replyTarget': () => ({
+        ok: true,
+        route: 'local',
+        terminalId: 'term_7',
+        verified: true,
+        message: 'api · claude (term_7) · local'
+      }),
+      'inbox.reply': (input) => {
+        sent.push(input)
+        return { ok: false, message: 'The destination of this note changed since you opened Reply.' }
+      }
+    }
+  })
+
+  panel = await mount(panelModule, { host })
+
+  await panel.press({ role: 'button', text: 'Reply' })
+  panel.post('inbox.updated', {
+    ...BASE_SNAPSHOT,
+    notes: [{ ...REPLY_NOTE, terminalId: 'term_other' }]
+  })
+  await panel.type({ label: 'Reply' }, 'Go ahead')
+  await panel.press({ role: 'button', text: 'Send Reply' })
+
+  assert.deepEqual(sent, [{ id: 'note_mi3k2x_ab12cd', text: 'Go ahead', terminalId: 'term_7' }])
+  assert.ok(panel.find({ text: /destination of this note changed/ }))
+  assert.deepEqual(panel.errors, [])
+})

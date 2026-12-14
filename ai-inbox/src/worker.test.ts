@@ -337,13 +337,18 @@ if (args[0] === 'worktree' && args[1] === 'ps' && !has('--environment')) {
     process.exit(1)
   }
 } else if (args[0] === 'terminal' && args[1] === 'send') {
+  const delay = Number(process.env.FAKE_ORCA_SEND_DELAY_MS || 0)
+  if (delay > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay)
   out({ ok: true, result: { send: { handle: args[args.indexOf('--terminal') + 1], accepted: true } } })
 } else {
   out({ ok: true, result: {} })
 }
 `
 
-async function withFakeOrca(run: (logFile: string) => Promise<void>): Promise<void> {
+async function withFakeOrca(
+  run: (logFile: string) => Promise<void>,
+  sendDelayMs = 0
+): Promise<void> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-inbox-fake-orca-'))
   const bin = path.join(dir, 'orca')
   const logFile = path.join(dir, 'calls.jsonl')
@@ -353,6 +358,7 @@ async function withFakeOrca(run: (logFile: string) => Promise<void>): Promise<vo
   const prevLog = process.env.FAKE_ORCA_LOG
   process.env.ORCA_CLI_COMMAND = bin
   process.env.FAKE_ORCA_LOG = logFile
+  process.env.FAKE_ORCA_SEND_DELAY_MS = String(sendDelayMs)
   try {
     await run(logFile)
   } finally {
@@ -360,6 +366,7 @@ async function withFakeOrca(run: (logFile: string) => Promise<void>): Promise<vo
     else process.env.ORCA_CLI_COMMAND = prevCli
     if (prevLog === undefined) delete process.env.FAKE_ORCA_LOG
     else process.env.FAKE_ORCA_LOG = prevLog
+    delete process.env.FAKE_ORCA_SEND_DELAY_MS
     await fs.rm(dir, { recursive: true, force: true })
   }
 }
@@ -461,4 +468,63 @@ test('refuses paired replies when the terminal is gone or does not accept input'
     const sends = (await readCalls(logFile)).filter((a) => a[0] === 'terminal' && a[1] === 'send')
     assert.deepEqual(sends, [])
   })
+})
+
+test('a second reply to the same note is refused while the first is still being sent', async () => {
+  await withFakeOrca(async (logFile) => {
+    const host = mockHost({
+      settings: { ...REPLY_SETTINGS, discoverPairedEnvironments: true },
+      results: {
+        'workspace.list': { workspaces: [], truncated: false },
+        'statusBar.update': { ok: true }
+      }
+    })
+    worker = await mountWorker(main, { host })
+
+    const added = (await worker.request('inbox.add', {
+      title: 'Review the plan?',
+      workspacePath: '/home/dev/work/app',
+      terminalId: 'term_remote'
+    })) as InboxSnapshot
+    const note = added.notes[0]
+    const input = { id: note.id, text: 'go', terminalId: 'term_remote', environment: 'dev-box' }
+
+    const [first, second] = (await Promise.all([
+      worker.request('inbox.reply', input),
+      worker.request('inbox.reply', input)
+    ])) as ReplyResult[]
+
+    assert.equal(first.ok, true)
+    assert.equal(second.ok, false)
+    assert.match(second.message, /still being sent/)
+    const sends = (await readCalls(logFile)).filter((a) => a[0] === 'terminal' && a[1] === 'send')
+    assert.equal(sends.length, 1)
+  }, 400)
+})
+
+test('a local note with no matching workspace is shown as unverified and still sent to its own terminal', async () => {
+  const host = mockHost({ settings: REPLY_SETTINGS, results: REPLY_RESULTS })
+  worker = await mountWorker(main, { host })
+
+  const added = (await worker.request('inbox.add', {
+    title: 'Question from an unknown folder',
+    terminalId: 'term_loose'
+  })) as InboxSnapshot
+  const note = added.notes[0]
+
+  const target = (await worker.request('inbox.replyTarget', { id: note.id })) as ReplyTarget
+  assert.equal(target.ok, true)
+  assert.equal(target.route, 'local')
+  assert.equal(target.verified, false)
+  assert.equal(target.message, 'unknown workspace · term_loose · local')
+
+  const res = (await worker.request('inbox.reply', {
+    id: note.id,
+    text: 'ok',
+    terminalId: 'term_loose'
+  })) as ReplyResult
+  assert.equal(res.ok, true)
+  assert.deepEqual(host.callsOf('terminal.sendText'), [
+    { terminalId: 'term_loose', text: `[AI Inbox reply id=${note.id}] ok`, enter: true }
+  ])
 })
