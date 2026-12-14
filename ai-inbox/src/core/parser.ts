@@ -1,4 +1,4 @@
-import type { NewNoteInput, NoteLevel, NoteSource } from '../protocol.ts'
+import type { NewNoteInput, NewReplyInput, NoteLevel, NoteSource } from '../protocol.ts'
 import { normalizeLevel } from './store.ts'
 
 export const NOTE_MARKER_PREFIX = '[[ORCA_NOTE:'
@@ -23,6 +23,7 @@ export function parseRawNoteObject(
 ): NewNoteInput | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const obj = raw as Record<string, unknown>
+  if (isReplyRecord(obj)) return null
 
   const title =
     toStringOrUndefined(obj.title) ??
@@ -74,19 +75,65 @@ export function parseRawNoteObject(
   }
 }
 
+/** A line or marker with `"type": "reply"` answers an existing note instead of being a note. */
+export function isReplyRecord(raw: unknown): boolean {
+  return Boolean(raw && typeof raw === 'object' && (raw as Record<string, unknown>).type === 'reply')
+}
+
+/**
+ * Reads an agent's thread answer. Line breaks in the text are kept: replies render as Markdown.
+ * The send time is the sender's (`at`, `createdAt` or `ts`).
+ */
+export function parseRawReplyObject(raw: unknown): NewReplyInput | null {
+  if (!isReplyRecord(raw)) return null
+  const obj = raw as Record<string, unknown>
+  const text = [obj.text, obj.body].find((v): v is string => typeof v === 'string' && v.trim() !== '')
+  const noteId = toStringOrUndefined(obj.noteId)
+  const noteKey = toStringOrUndefined(obj.key) ?? toStringOrUndefined(obj.dedupeKey)
+  if (!text || (!noteId && !noteKey)) return null
+  return {
+    id: toStringOrUndefined(obj.id),
+    noteId,
+    noteKey,
+    text,
+    at: toNumberOrUndefined(obj.at) ?? toNumberOrUndefined(obj.createdAt) ?? toNumberOrUndefined(obj.ts),
+    by: toStringOrUndefined(obj.by) ?? toStringOrUndefined(obj.agent)
+  }
+}
+
+export interface ParsedRecords {
+  notes: NewNoteInput[]
+  replies: NewReplyInput[]
+}
+
 export function parseJsonlNotes(
   text: string,
   source: NoteSource,
   contextDefaults: Partial<NewNoteInput> = {},
   dedupePrefix = source
 ): NewNoteInput[] {
+  return parseJsonlRecords(text, source, contextDefaults, dedupePrefix).notes
+}
+
+export function parseJsonlRecords(
+  text: string,
+  source: NoteSource,
+  contextDefaults: Partial<NewNoteInput> = {},
+  dedupePrefix = source
+): ParsedRecords {
   const results: NewNoteInput[] = []
+  const replies: NewReplyInput[] = []
   const lines = text.split(/\r?\n/)
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i].trim()
     if (!line || line.startsWith('#')) continue
     try {
       const parsed = JSON.parse(line)
+      if (isReplyRecord(parsed)) {
+        const reply = parseRawReplyObject(parsed)
+        if (reply) replies.push(reply)
+        continue
+      }
       const note = parseRawNoteObject(parsed, {
         ...contextDefaults,
         source
@@ -101,14 +148,22 @@ export function parseJsonlNotes(
       continue
     }
   }
-  return results
+  return { notes: results, replies }
 }
 
 export function extractTerminalMarkers(
   lines: readonly string[],
   context: Partial<NewNoteInput> = {}
 ): NewNoteInput[] {
+  return extractTerminalRecords(lines, context).notes
+}
+
+export function extractTerminalRecords(
+  lines: readonly string[],
+  context: Partial<NewNoteInput> = {}
+): ParsedRecords {
   const notes: NewNoteInput[] = []
+  const replies: NewReplyInput[] = []
   for (const rawLine of lines) {
     let searchFrom = 0
     while (searchFrom < rawLine.length) {
@@ -123,6 +178,11 @@ export function extractTerminalMarkers(
       if (!payload.startsWith('{')) continue
       try {
         const parsed = JSON.parse(payload)
+        if (isReplyRecord(parsed)) {
+          const reply = parseRawReplyObject(parsed)
+          if (reply) replies.push(reply)
+          continue
+        }
         const note = parseRawNoteObject(parsed, {
           ...context,
           source: 'marker'
@@ -138,7 +198,7 @@ export function extractTerminalMarkers(
       }
     }
   }
-  return notes
+  return { notes, replies }
 }
 
 export function summarizeTerminalTail(lines: readonly string[], maxLines = 6, maxChars = 420): string {

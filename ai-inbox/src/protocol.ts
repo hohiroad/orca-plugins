@@ -5,14 +5,42 @@ export type NoteSource = 'http' | 'file' | 'ssh' | 'marker' | 'agent-event' | 'm
 export type NotifyThreshold = 'none' | 'blocker' | 'warn' | 'all'
 
 export const MAX_REPLY_LENGTH = 2000
+/** AI replies carry Markdown like a note body, so they share the body's limit. */
+export const MAX_AI_REPLY_LENGTH = 4000
 
+export type ReplyAuthor = 'user' | 'ai'
+
+/**
+ * One entry of a note's thread. `user` entries were typed into the agent's terminal from the panel
+ * (`terminalId`/`target` say where); `ai` entries were posted back by the agent.
+ */
 export interface NoteReply {
   id: string
+  from: ReplyAuthor
   at: number
   text: string
-  terminalId: string
-  target: string
-  by: string
+  terminalId?: string
+  target?: string
+  by?: string
+}
+
+/** An agent's answer in a note's thread, addressed by note id or by the note's dedupe key. */
+export interface NewReplyInput {
+  /** Reply id; the sender mints it so a replayed line is recognised. */
+  id?: string
+  noteId?: string
+  noteKey?: string
+  text: string
+  at?: number
+  by?: string
+}
+
+export type ReplyOutcome = 'added' | 'duplicate' | 'not_found' | 'invalid'
+
+export interface ReplyIngestResult {
+  outcome: ReplyOutcome
+  noteId?: string
+  replyId?: string
 }
 
 export interface InboxNote {

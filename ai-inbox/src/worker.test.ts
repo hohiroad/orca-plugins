@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises'
+import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, assert, mockHost, mountWorker, test, type TestWorker } from 'orca/testing'
@@ -241,6 +242,8 @@ test('an agent "Task finished" alert stays unread even though its level is done'
   assert.equal(host.callsOf('notifications.show').length, 1)
 })
 
+const HINT = (noteId: string) => ` (answer in the inbox: orca-inbox-reply --id ${noteId} --body-stdin)`
+
 const REPLY_SETTINGS = {
   httpEnabled: false,
   localInboxFile: '',
@@ -296,13 +299,14 @@ test('replies to the note terminal on this Orca and records the reply under the 
   assert.deepEqual(host.callsOf('terminal.sendText'), [
     {
       terminalId: 'term_7',
-      text: `[AI Inbox reply key=deploy-approval id=${note.id}] yes, ship it`,
+      text: `[AI Inbox reply key=deploy-approval id=${note.id}] yes, ship it${HINT(note.id)}`,
       enter: true
     }
   ])
 
   const replies = res.snapshot?.notes.find((n) => n.id === note.id)?.replies ?? []
   assert.equal(replies.length, 1)
+  assert.equal(replies[0].from, 'user')
   assert.equal(replies[0].text, 'yes, ship it')
   assert.equal(replies[0].terminalId, 'term_7')
   assert.equal(replies[0].by, 'Orca Desktop')
@@ -524,7 +528,7 @@ test('replies to a paired-environment terminal through orca terminal send --envi
     assert.deepEqual(sends, [
       [
         'terminal', 'send', '--environment', 'dev-box', '--terminal', 'term_remote',
-        '--text', `[AI Inbox reply key=review id=${note.id}] looks good`, '--enter', '--json'
+        '--text', `[AI Inbox reply key=review id=${note.id}] looks good${HINT(note.id)}`, '--enter', '--json'
       ]
     ])
     assert.equal(host.callsOf('terminal.sendText').length, 0)
@@ -636,6 +640,162 @@ test('a local note with no matching workspace is shown as unverified and still s
   })) as ReplyResult
   assert.equal(res.ok, true)
   assert.deepEqual(host.callsOf('terminal.sendText'), [
-    { terminalId: 'term_loose', text: `[AI Inbox reply id=${note.id}] ok`, enter: true }
+    { terminalId: 'term_loose', text: `[AI Inbox reply id=${note.id}] ok${HINT(note.id)}`, enter: true }
   ])
+})
+
+test('an AI reply line in the inbox file joins the thread, marks the note unread and notifies once', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-inbox-thread-'))
+  const file = path.join(dir, 'ai-inbox.jsonl')
+  const line = (obj: Record<string, unknown>) => `${JSON.stringify(obj)}\n`
+  try {
+    // The reply is in the file before its note: it waits for the note instead of being dropped.
+    await fs.writeFile(file, line({ type: 'reply', id: 'reply_ai_1', key: 'deploy', text: 'Deployed.\n```\nok\n```', at: 300, agent: 'claude' }))
+    const host = mockHost({
+      settings: { ...REPLY_SETTINGS, localInboxFile: file, scanTerminalMarkers: false, notifyOnPriority: 'blocker' },
+      results: { ...REPLY_RESULTS, 'notifications.show': { delivered: true } }
+    })
+    worker = await mountWorker(main, { host })
+    const before = (await worker.request('inbox.sync')) as InboxSnapshot
+    assert.equal(before.notes.length, 0)
+
+    await fs.appendFile(file, line({ key: 'deploy', title: 'Deploy?', level: 'info', read: true, createdAt: 100 }))
+    const synced = (await worker.request('inbox.sync')) as InboxSnapshot
+    const note = synced.notes[0]
+    assert.equal(synced.notes.length, 1)
+    assert.equal(note.read, false)
+    assert.deepEqual([note.level, note.title], ['info', 'Deploy?'])
+    assert.deepEqual(note.replies, [{ id: 'reply_ai_1', from: 'ai', at: 300, text: 'Deployed.\n```\nok\n```', by: 'claude' }])
+    // An info note is below the "blocker" threshold, but an answer to the user still notifies.
+    assert.deepEqual(host.callsOf('notifications.show'), [{ title: 'Reply: Deploy?', body: 'Deployed. ``` ok ```' }])
+
+    await worker.request('inbox.setRead', { id: note.id, read: true })
+    await worker.request('inbox.setArchived', { id: note.id, archived: true })
+    const resynced = (await worker.request('inbox.sync')) as InboxSnapshot
+    assert.equal(resynced.notes[0].read, true)
+    assert.equal(resynced.notes[0].archived, true)
+    assert.equal(resynced.notes[0].replies?.length, 1)
+    assert.equal(host.callsOf('notifications.show').length, 1)
+
+    // A new answer brings the archived note back, unread.
+    await fs.appendFile(file, line({ type: 'reply', id: 'reply_ai_2', noteId: note.id, text: 'Also done', at: 400 }))
+    const answered = (await worker.request('inbox.sync')) as InboxSnapshot
+    assert.equal(answered.notes[0].archived, false)
+    assert.equal(answered.notes[0].read, false)
+    assert.deepEqual(answered.notes[0].replies?.map((r) => r.id), ['reply_ai_1', 'reply_ai_2'])
+    assert.equal(host.callsOf('notifications.show').length, 2)
+    assert.deepEqual(worker.refusals, [])
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('a user reply and the AI answer share the thread in order, and notifications stay off when turned off', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-inbox-thread-'))
+  const file = path.join(dir, 'ai-inbox.jsonl')
+  try {
+    await fs.writeFile(file, '')
+    const host = mockHost({
+      settings: { ...REPLY_SETTINGS, localInboxFile: file, scanTerminalMarkers: false, notifyOnPriority: 'none' },
+      results: { ...REPLY_RESULTS, 'notifications.show': { delivered: true } }
+    })
+    worker = await mountWorker(main, { host })
+    const added = (await worker.request('inbox.add', {
+      title: 'Which DB?',
+      workspacePath: '/home/dev/work/api',
+      terminalId: 'term_7'
+    })) as InboxSnapshot
+    const note = added.notes[0]
+    const sent = (await worker.request('inbox.reply', { id: note.id, text: 'Postgres', terminalId: 'term_7' })) as ReplyResult
+    assert.equal(sent.ok, true)
+    assert.equal(host.callsOf('terminal.sendText').length, 1)
+
+    await fs.appendFile(file, `${JSON.stringify({ type: 'reply', id: 'reply_ai', noteId: note.id, text: 'Switched to Postgres', at: Date.now() + 1000 })}\n`)
+    const synced = (await worker.request('inbox.sync')) as InboxSnapshot
+    assert.deepEqual(
+      synced.notes[0].replies?.map((r) => [r.from, r.text]),
+      [['user', 'Postgres'], ['ai', 'Switched to Postgres']]
+    )
+    assert.equal(synced.notes[0].read, false)
+    assert.equal(host.callsOf('notifications.show').length, 0)
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+async function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer()
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address()
+      server.close(() => resolve(typeof addr === 'object' && addr ? addr.port : 0))
+    })
+  })
+}
+
+test('POST /replies on the worker appends an AI reply, marks unread and notifies; unknown notes get 404 and a token is required', async () => {
+  const port = await freePort()
+  const host = mockHost({
+    settings: { ...REPLY_SETTINGS, httpEnabled: true, httpHost: '127.0.0.1', httpPort: port, httpToken: 's3cret', notifyOnPriority: 'warn' },
+    results: { ...REPLY_RESULTS, 'notifications.show': { delivered: true } }
+  })
+  worker = await mountWorker(main, { host })
+  const added = (await worker.request('inbox.add', { dedupeKey: 'q1', title: 'Question', level: 'info' })) as InboxSnapshot
+  const note = added.notes[0]
+  await worker.request('inbox.setRead', { id: note.id, read: true })
+
+  const post = (body: unknown, token = 's3cret') =>
+    fetch(`http://127.0.0.1:${port}/replies`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify(body)
+    })
+
+  assert.equal((await post({ noteId: note.id, text: 'hi' }, '')).status, 401)
+  assert.equal((await post({ noteId: 'note_missing', text: 'hi' })).status, 404)
+  assert.equal(host.callsOf('notifications.show').length, 0)
+
+  const res = await post({ id: 'reply_http', key: 'q1', text: '**Answer**', agent: 'codex' })
+  assert.equal(res.status, 201)
+  const snap = (await worker.request('inbox.snapshot')) as InboxSnapshot
+  const after = snap.notes.find((n) => n.id === note.id)
+  assert.equal(after?.read, false)
+  assert.equal(after?.replies?.[0].from, 'ai')
+  assert.equal(after?.replies?.[0].by, 'codex')
+  assert.equal(host.callsOf('notifications.show').length, 1)
+
+  assert.equal((await post({ id: 'reply_http', key: 'q1', text: '**Answer**' })).status, 200)
+  assert.equal(host.callsOf('notifications.show').length, 1)
+  assert.deepEqual(worker.refusals, [])
+})
+
+test('an AI answer that arrives through peer sync (POST /sync) marks the note unread and notifies', async () => {
+  const port = await freePort()
+  const host = mockHost({
+    settings: { ...REPLY_SETTINGS, httpEnabled: true, httpHost: '127.0.0.1', httpPort: port, httpToken: 's3cret' },
+    results: { ...REPLY_RESULTS, 'notifications.show': { delivered: true } }
+  })
+  worker = await mountWorker(main, { host })
+  const added = (await worker.request('inbox.add', { dedupeKey: 'q2', title: 'Question', level: 'info' })) as InboxSnapshot
+  const note = added.notes[0]
+  const read = (await worker.request('inbox.setRead', { id: note.id, read: true })) as InboxSnapshot
+  const local = read.notes[0]
+
+  const peerNote = {
+    ...local,
+    read: false,
+    updatedAt: local.updatedAt + 1000,
+    replies: [{ id: 'reply_peer', from: 'ai', at: local.updatedAt + 500, text: 'Answered on the other desktop' }]
+  }
+  const res = await fetch(`http://127.0.0.1:${port}/sync`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: 'Bearer s3cret' },
+    body: JSON.stringify({ notes: [peerNote], deleted: {} })
+  })
+  assert.equal(res.status, 200)
+  const snap = (await worker.request('inbox.snapshot')) as InboxSnapshot
+  assert.equal(snap.notes[0].read, false)
+  assert.equal(snap.notes[0].replies?.[0].id, 'reply_peer')
+  assert.deepEqual(host.callsOf('notifications.show'), [{ title: 'Reply: Question', body: 'Answered on the other desktop' }])
 })

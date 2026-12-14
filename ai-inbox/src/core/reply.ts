@@ -1,7 +1,14 @@
-import { MAX_REPLY_LENGTH, type InboxNote, type NoteReply } from '../protocol.ts'
+import {
+  MAX_AI_REPLY_LENGTH,
+  MAX_REPLY_LENGTH,
+  type InboxNote,
+  type NewReplyInput,
+  type NoteReply,
+  type ReplyIngestResult
+} from '../protocol.ts'
 import { matchWorkspace, type WorkspaceEntry } from './workspace-match.ts'
 
-export const MAX_REPLIES_PER_NOTE = 20
+export const MAX_REPLIES_PER_NOTE = 100
 const MAX_MARKER_VALUE_LENGTH = 200
 const MAX_REPLY_TARGET_LENGTH = 300
 const MAX_REPLY_BY_LENGTH = 120
@@ -12,6 +19,10 @@ const ESCAPE_SEQUENCES =
 // A raw newline would press Enter early in the terminal, so each run of line breaks becomes one space.
 const LINE_BREAKS = /[ \t]*(?:(?:\r\n|[\r\n\v\f\u0085\u2028\u2029])[ \t]*)+/g
 const CONTROL_CHARS = /[\x00-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
+// Thread text is shown, never typed into a terminal, so it keeps its line breaks and tabs (Markdown
+// code blocks need both); every other control character still goes.
+const THREAD_LINE_BREAKS = /\r\n|[\r\v\f\u0085\u2028\u2029]/g
+const THREAD_CONTROL_CHARS = /[\x00-\x08\x0b-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
 
 const TERMINAL_HANDLE = /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,159}$/
 
@@ -48,12 +59,28 @@ function sanitizeMarkerValue(raw: string): string {
     : cleaned
 }
 
+/**
+ * How the agent answers back, as a CLI argument. Only a value that survives marker cleaning
+ * unchanged is offered, so the command it copies addresses the same note.
+ */
+export function replyCommandHint(note: Pick<InboxNote, 'id' | 'dedupeKey'>): string | null {
+  if (note.id && sanitizeMarkerValue(note.id) === note.id) {
+    return `orca-inbox-reply --id ${note.id} --body-stdin`
+  }
+  if (note.dedupeKey && sanitizeMarkerValue(note.dedupeKey) === note.dedupeKey) {
+    return `orca-inbox-reply --key ${note.dedupeKey} --body-stdin`
+  }
+  return null
+}
+
 export function formatReplyMessage(note: Pick<InboxNote, 'id' | 'dedupeKey'>, text: string): string {
   const parts = ['AI Inbox reply']
   const key = note.dedupeKey ? sanitizeMarkerValue(note.dedupeKey) : ''
   if (key) parts.push(`key=${key}`)
   parts.push(`id=${sanitizeMarkerValue(note.id)}`)
-  return `[${parts.join(' ')}] ${text}`
+  // Same line on purpose: a line break would press Enter in the terminal before the text ends.
+  const hint = replyCommandHint(note)
+  return `[${parts.join(' ')}] ${text}${hint ? ` (answer in the inbox: ${hint})` : ''}`
 }
 
 export function isValidTerminalHandle(value: unknown): value is string {
@@ -153,6 +180,22 @@ function cleanReplyString(value: unknown, maxLen: number): string | undefined {
   return trimmed.length > maxLen ? trimmed.slice(0, maxLen) : trimmed
 }
 
+export function cleanThreadText(value: unknown, maxLen = MAX_AI_REPLY_LENGTH): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const cleaned = value
+    .replace(ESCAPE_SEQUENCES, '')
+    .replace(THREAD_LINE_BREAKS, '\n')
+    .replace(THREAD_CONTROL_CHARS, '')
+    .replace(/^\s*\n|\s+$/g, '')
+  if (!cleaned.trim()) return undefined
+  const chars = [...cleaned]
+  return chars.length > maxLen ? `${chars.slice(0, maxLen - 1).join('')}…` : cleaned
+}
+
+function validTimestamp(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : null
+}
+
 export function normalizeReplies(raw: unknown): NoteReply[] {
   if (!Array.isArray(raw)) return []
   const out: NoteReply[] = []
@@ -160,18 +203,18 @@ export function normalizeReplies(raw: unknown): NoteReply[] {
     if (!item || typeof item !== 'object') continue
     const obj = item as Record<string, unknown>
     const id = cleanReplyString(obj.id, 80)
-    const text = cleanReplyString(obj.text, MAX_REPLY_LENGTH * 2)
+    const text = cleanThreadText(obj.text)
+    const at = validTimestamp(obj.at)
+    if (!id || !text || at === null) continue
+    // Records written before threads existed were all typed by the user into a terminal.
+    const reply: NoteReply = { id, from: obj.from === 'ai' ? 'ai' : 'user', at, text }
     const terminalId = cleanReplyString(obj.terminalId, 160)
-    const at = typeof obj.at === 'number' && Number.isFinite(obj.at) && obj.at > 0 ? obj.at : null
-    if (!id || !text || !terminalId || at === null) continue
-    out.push({
-      id,
-      at: Math.floor(at),
-      text,
-      terminalId,
-      target: cleanReplyString(obj.target, MAX_REPLY_TARGET_LENGTH) ?? terminalId,
-      by: cleanReplyString(obj.by, MAX_REPLY_BY_LENGTH) ?? 'unknown'
-    })
+    if (terminalId !== undefined) reply.terminalId = terminalId
+    const target = cleanReplyString(obj.target, MAX_REPLY_TARGET_LENGTH)
+    if (target !== undefined) reply.target = target
+    const by = cleanReplyString(obj.by, MAX_REPLY_BY_LENGTH)
+    if (by !== undefined) reply.by = by
+    out.push(reply)
   }
   return mergeReplies(out, [])
 }
@@ -193,6 +236,21 @@ export function createReplyId(now: number): string {
   return `reply_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`
 }
 
+function fnv1a(value: string, seed: number): string {
+  let hash = seed >>> 0
+  for (let i = 0; i < value.length; i += 1) {
+    hash ^= value.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193) >>> 0
+  }
+  return hash.toString(36)
+}
+
+/** A hand-written line without an id gets one from its content, so re-reading it is still a replay. */
+export function derivedReplyId(input: Pick<NewReplyInput, 'noteId' | 'noteKey' | 'at' | 'text'>): string {
+  const basis = `${input.noteId ?? ''}\u0000${input.noteKey ?? ''}\u0000${input.at ?? ''}\u0000${input.text}`
+  return `reply_h${fnv1a(basis, 0x811c9dc5)}${fnv1a(basis, 0x01000193)}`
+}
+
 export function appendReply(
   notes: readonly InboxNote[],
   noteId: string,
@@ -202,4 +260,53 @@ export function appendReply(
   return notes.map((n) =>
     n.id === noteId ? { ...n, replies: mergeReplies(n.replies, [reply]), updatedAt: now } : n
   )
+}
+
+export interface AiReplyApplied {
+  notes: InboxNote[]
+  result: ReplyIngestResult
+  /** Set only when the reply is new to the thread, which is when the user is told about it. */
+  added?: { note: InboxNote; reply: NoteReply }
+}
+
+/**
+ * Appends an agent's answer to a note's thread and marks the note unread (and back out of the
+ * archive) so the user sees it. Level, title and body stay as they are. A reply id the thread
+ * already holds changes nothing, so a JSONL line read again on every poll cannot undo the user's
+ * Mark read.
+ */
+export function applyAiReply(
+  notes: readonly InboxNote[],
+  input: NewReplyInput,
+  now = Date.now()
+): AiReplyApplied {
+  const unchanged = (result: ReplyIngestResult): AiReplyApplied => ({ notes: [...notes], result })
+  const text = cleanThreadText(input.text)
+  const noteId = cleanReplyString(input.noteId, 80)
+  const noteKey = cleanReplyString(input.noteKey, 200)
+  if (!text || (!noteId && !noteKey)) return unchanged({ outcome: 'invalid' })
+
+  let idx = noteId ? notes.findIndex((n) => n.id === noteId) : -1
+  if (idx < 0 && noteKey) idx = notes.findIndex((n) => n.dedupeKey === noteKey)
+  if (idx < 0) return unchanged({ outcome: 'not_found' })
+
+  const prev = notes[idx]
+  const at = validTimestamp(input.at) ?? now
+  const id =
+    cleanReplyString(input.id, 80) ??
+    derivedReplyId({ noteId, noteKey, at: validTimestamp(input.at) ?? undefined, text })
+  const reply: NoteReply = { id, from: 'ai', at, text }
+  const by = cleanReplyString(input.by, MAX_REPLY_BY_LENGTH)
+  if (by !== undefined) reply.by = by
+
+  const replies = mergeReplies(prev.replies, [reply])
+  // Already in the thread, or older than everything a full thread keeps (it was trimmed before).
+  if (prev.replies?.some((r) => r.id === id) || !replies.some((r) => r.id === id)) {
+    return unchanged({ outcome: 'duplicate', noteId: prev.id, replyId: id })
+  }
+
+  const note: InboxNote = { ...prev, replies, read: false, archived: false, updatedAt: now }
+  const next = [...notes]
+  next[idx] = note
+  return { notes: next, result: { outcome: 'added', noteId: prev.id, replyId: id }, added: { note, reply } }
 }

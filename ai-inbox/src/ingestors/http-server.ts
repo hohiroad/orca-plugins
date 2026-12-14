@@ -4,11 +4,13 @@ import type {
   InboxNote,
   IngestSummary,
   NewNoteInput,
+  NewReplyInput,
   NoteQueryOptions,
   NoteQueryStatus,
-  PeerSyncPayload
+  PeerSyncPayload,
+  ReplyIngestResult
 } from '../protocol.ts'
-import { parseRawNoteObject } from '../core/parser.ts'
+import { parseRawNoteObject, parseRawReplyObject } from '../core/parser.ts'
 
 const MAX_BODY_BYTES = 64 * 1024
 const MAX_SYNC_BODY_BYTES = 512 * 1024
@@ -33,6 +35,8 @@ export interface HttpReceiverOptions {
     notes: InboxNote[]
   }
   onSync?: (remote: { notes?: unknown; deleted?: unknown }) => Promise<PeerSyncPayload>
+  /** POST /replies: an agent's answer in an existing note's thread. */
+  onReply?: (reply: NewReplyInput) => Promise<ReplyIngestResult>
   onLog?: (message: string) => void
 }
 
@@ -191,6 +195,45 @@ export function startHttpReceiver(options: HttpReceiverOptions): Promise<HttpRec
           ok: false,
           error: status === 413 ? 'payload_too_large' : 'invalid_json'
         })
+      }
+      return
+    }
+
+    if (method === 'POST' && urlPath === '/replies') {
+      if (!checkAuth(req, token)) {
+        sendJson(res, 401, { ok: false, error: 'unauthorized' })
+        return
+      }
+      if (!options.onReply) {
+        sendJson(res, 501, { ok: false, error: 'reply_not_supported' })
+        return
+      }
+      try {
+        const parsed: unknown = JSON.parse(await readRequestBody(req))
+        // The endpoint already says what this is; the body need not repeat `"type": "reply"`.
+        const reply =
+          parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+            ? parseRawReplyObject({ ...(parsed as Record<string, unknown>), type: 'reply' })
+            : null
+        if (!reply) {
+          sendJson(res, 400, { ok: false, error: 'invalid_reply_payload' })
+          return
+        }
+        const result = await options.onReply(reply)
+        if (result.outcome === 'not_found') {
+          sendJson(res, 404, { ok: false, error: 'note_not_found', ...result })
+        } else if (result.outcome === 'invalid') {
+          sendJson(res, 400, { ok: false, error: 'invalid_reply_payload', ...result })
+        } else {
+          sendJson(res, result.outcome === 'added' ? 201 : 200, { ok: true, ...result })
+        }
+      } catch (err) {
+        const status =
+          typeof (err as { statusCode?: unknown })?.statusCode === 'number'
+            ? (err as { statusCode: number }).statusCode
+            : 400
+        options.onLog?.(`HTTP reply error: ${err instanceof Error ? err.message : String(err)}`)
+        sendJson(res, status, { ok: false, error: status === 413 ? 'payload_too_large' : 'invalid_json' })
       }
       return
     }

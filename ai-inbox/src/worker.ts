@@ -10,7 +10,10 @@ import {
   type IngestSummary,
   type JumpResult,
   type NewNoteInput,
+  type NewReplyInput,
+  type NoteReply,
   type PluginSettings,
+  type ReplyIngestResult,
   type ReplyResult,
   type ReplyTarget,
   type SyncStatus
@@ -31,7 +34,7 @@ import {
   mergePeerState,
   recordDeletedIds
 } from './core/sync-merge.ts'
-import { extractTerminalMarkers, summarizeTerminalTail } from './core/parser.ts'
+import { extractTerminalRecords, summarizeTerminalTail, type ParsedRecords } from './core/parser.ts'
 import {
   enrichNoteWithWorkspace,
   formatHostLabel,
@@ -39,7 +42,7 @@ import {
   type WorkspaceEntry
 } from './core/workspace-match.ts'
 import { startHttpReceiver, type HttpReceiverHandle } from './ingestors/http-server.ts'
-import { readLocalJsonlFile, watchLocalInboxFile } from './ingestors/local-file.ts'
+import { readLocalInboxRecords, watchLocalInboxFile } from './ingestors/local-file.ts'
 import { parseSshTargets, pullSshTargets } from './ingestors/ssh-pull.ts'
 import {
   discoverPairedWorkspaces,
@@ -49,6 +52,7 @@ import {
 } from './ingestors/orca-cli-bridge.ts'
 import {
   appendReply,
+  applyAiReply,
   cleanSingleLine,
   createReplyId,
   describeReplyTarget,
@@ -216,7 +220,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   async function persistAndBroadcast(
     notifyNewNotes: readonly InboxNote[] = [],
-    options: { pushPeers?: boolean } = {}
+    options: { pushPeers?: boolean; notifyReplies?: readonly { note: InboxNote; reply: NoteReply }[] } = {}
   ): Promise<InboxSnapshot> {
     await orca.storage.set(
       STORAGE_KEY_NOTES,
@@ -241,6 +245,23 @@ export default function activate(orca: OrcaWorkerApi): void {
         })
       } catch {
         // Ignore notification errors in headless/restricted environments
+      }
+    }
+
+    // An agent answering in a thread is answering the user, so the note's level does not gate it;
+    // only turning notifications off does.
+    if (settings.notifyOnPriority !== 'none') {
+      for (const { note, reply } of options.notifyReplies ?? []) {
+        try {
+          const prefix = note.hostLabel && note.hostLabel !== 'local' ? `[${note.hostLabel}] ` : ''
+          const text = reply.text.replace(/\s+/g, ' ')
+          await orca.host.call('notifications.show', {
+            title: `${prefix}Reply: ${note.title}`,
+            body: text.length > 200 ? `${text.slice(0, 199)}…` : text
+          })
+        } catch {
+          // Ignore notification errors in headless/restricted environments
+        }
       }
     }
 
@@ -281,7 +302,7 @@ export default function activate(orca: OrcaWorkerApi): void {
             if (merged.changed) {
               notes = merged.notes
               deleted = merged.deleted
-              await persistAndBroadcast(merged.addedNotes, { pushPeers: false })
+              await persistAndBroadcast(merged.addedNotes, { pushPeers: false, notifyReplies: merged.addedReplies })
             }
           } catch (err) {
             errors.push(`peer ${peerUrl}: ${err instanceof Error ? err.message : String(err)}`)
@@ -400,18 +421,36 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   }
 
+  async function ingestReplies(inputs: readonly NewReplyInput[]): Promise<ReplyIngestResult[]> {
+    const results: ReplyIngestResult[] = []
+    const added: { note: InboxNote; reply: NoteReply }[] = []
+    for (const input of inputs) {
+      const applied = applyAiReply(notes, input)
+      results.push(applied.result)
+      if (!applied.added) continue
+      notes = applied.notes
+      added.push(applied.added)
+    }
+    if (added.length > 0) {
+      // A later reply in the same batch may have replaced the note object; notify with the final one.
+      const final = added.map(({ note, reply }) => ({ note: notes.find((n) => n.id === note.id) ?? note, reply }))
+      await persistAndBroadcast([], { notifyReplies: final })
+    }
+    return results
+  }
+
   async function scanTerminalForMarkers(
     terminalId: string,
     workspace?: WorkspaceEntry | null
-  ): Promise<NewNoteInput[]> {
-    if (!settings.scanTerminalMarkers) return []
+  ): Promise<ParsedRecords> {
+    if (!settings.scanTerminalMarkers) return { notes: [], replies: [] }
     try {
       const res = (await orca.host.call('terminal.read', {
         terminalId,
         maxLines: 120
       })) as { lines?: string[] }
       const lines = Array.isArray(res?.lines) ? res.lines : []
-      return extractTerminalMarkers(lines, {
+      return extractTerminalRecords(lines, {
         terminalId,
         workspaceId: workspace?.id,
         workspaceName: workspace?.name,
@@ -421,20 +460,22 @@ export default function activate(orca: OrcaWorkerApi): void {
         hostLabel: formatHostLabel(workspace?.hostId)
       })
     } catch {
-      return []
+      return { notes: [], replies: [] }
     }
   }
 
   async function runSingleSyncPass(): Promise<InboxSnapshot> {
     const errors: string[] = []
     const collected: NewNoteInput[] = []
+    const collectedReplies: NewReplyInput[] = []
 
     await refreshWorkspaces()
 
     if (settings.localInboxFile.trim()) {
       try {
-        const localNotes = await readLocalJsonlFile(settings.localInboxFile)
-        collected.push(...localNotes)
+        const local = await readLocalInboxRecords(settings.localInboxFile)
+        collected.push(...local.notes)
+        collectedReplies.push(...local.replies)
       } catch (err) {
         errors.push(`local file: ${err instanceof Error ? err.message : String(err)}`)
       }
@@ -445,6 +486,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (sshTargets.length > 0) {
       const pulled = await pullSshTargets(sshTargets)
       collected.push(...pulled.notes)
+      collectedReplies.push(...pulled.replies)
       errors.push(...pulled.errors)
     }
 
@@ -459,7 +501,8 @@ export default function activate(orca: OrcaWorkerApi): void {
           : null
         for (const term of ctx?.terminals ?? []) {
           const markers = await scanTerminalForMarkers(term.id, activeWs)
-          collected.push(...markers)
+          collected.push(...markers.notes)
+          collectedReplies.push(...markers.replies)
         }
       } catch {
         // Ignore when no workspace is focused
@@ -472,9 +515,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     syncStatus.lastSyncAt = Date.now()
     syncStatus.lastError = errors.length > 0 ? errors.join(' | ') : null
 
-    if (collected.length > 0) {
-      await ingestNotes(collected)
-    } else {
+    // Notes first, so a reply to a note that arrives in the same pass finds it.
+    if (collected.length > 0) await ingestNotes(collected)
+    if (collectedReplies.length > 0) await ingestReplies(collectedReplies)
+    if (collected.length === 0) {
       await updateStatusBar()
       orca.panels.post('inbox.updated', buildSnapshot())
     }
@@ -530,13 +574,17 @@ export default function activate(orca: OrcaWorkerApi): void {
               notes: queryNotes(notes, query)
             }
           },
+          onReply: async (reply) => {
+            await readyPromise
+            return (await ingestReplies([reply]))[0] ?? { outcome: 'invalid' }
+          },
           onSync: async (remote) => {
             await readyPromise
             const merged = mergePeerState({ notes, deleted }, remote, settings.maxItems)
             if (merged.changed) {
               notes = merged.notes
               deleted = merged.deleted
-              await persistAndBroadcast(merged.addedNotes, { pushPeers: false })
+              await persistAndBroadcast(merged.addedNotes, { pushPeers: false, notifyReplies: merged.addedReplies })
             }
             return { notes, deleted }
           },
@@ -599,7 +647,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         })) as { lines?: string[] }
         const lines = Array.isArray(res?.lines) ? res.lines : []
         if (settings.scanTerminalMarkers) {
-          const markers = extractTerminalMarkers(lines, {
+          const markers = extractTerminalRecords(lines, {
             terminalId: event.terminalId,
             workspaceId: matchedWs?.id ?? wsId,
             workspaceName: matchedWs?.name,
@@ -608,7 +656,8 @@ export default function activate(orca: OrcaWorkerApi): void {
             hostId: matchedWs?.hostId ?? undefined,
             hostLabel: formatHostLabel(matchedWs?.hostId)
           })
-          if (markers.length > 0) await ingestNotes(markers)
+          if (markers.notes.length > 0) await ingestNotes(markers.notes)
+          if (markers.replies.length > 0) await ingestReplies(markers.replies)
         }
         tailSnippet = summarizeTerminalTail(lines)
       } catch {
@@ -978,6 +1027,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       const now = Date.now()
       notes = appendReply(notes, note.id, {
         id: createReplyId(now),
+        from: 'user',
         at: now,
         text: sanitized.text,
         terminalId: route.terminalId,

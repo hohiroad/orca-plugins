@@ -270,6 +270,41 @@ function truncateEnd(value: string, max: number): string {
   return value.length <= max ? value : `${value.slice(0, max - 1)}…`
 }
 
+/**
+ * The note's conversation, oldest first. The user's replies are what was typed into the agent's
+ * terminal (plain text); the agent's answers are Markdown, drawn by the same sanitized renderer as
+ * the note body.
+ */
+function renderThread(note: InboxNote) {
+  const replies = note.replies ?? []
+  if (replies.length === 0) return null
+  return (
+    <Stack gap="xs">
+      {replies.map((r) =>
+        r.from === 'ai' ? (
+          <Box key={r.id} direction="column" gap="xs" padding="sm" border="accent" radius="sm" background="card">
+            <Text size="xs" muted>
+              <Badge tone="accent">AI</Badge>
+              {` ${r.by ?? note.agent ?? 'Agent'} · `}
+              <RelativeTime at={r.at} muted />
+            </Text>
+            <Markdown content={r.text} />
+          </Box>
+        ) : (
+          <Box key={r.id} direction="column" gap="xs" paddingX="sm" paddingY="xs" background="muted" radius="sm">
+            <Text size="xs" muted>
+              <Badge tone="neutral">You</Badge>
+              {` ${r.by ?? 'You'}${r.target ? ` → ${r.target}` : ''} · `}
+              <RelativeTime at={r.at} muted />
+            </Text>
+            <Text size="sm">{r.text}</Text>
+          </Box>
+        )
+      )}
+    </Stack>
+  )
+}
+
 function renderReplyForm(note: InboxNote) {
   const target = read(replyTargetAtom)
   const draft = read(replyDraftAtom)
@@ -405,6 +440,10 @@ function renderNoteCard(note: InboxNote, replyEnabled: boolean) {
 
       {note.body ? <Markdown content={note.body} /> : null}
 
+      {renderThread(note)}
+
+      {replyOpen ? renderReplyForm(note) : null}
+
       <Row gap="xs" align="center" wrap>
         <Button
           size="xs"
@@ -529,22 +568,6 @@ function renderNoteCard(note: InboxNote, replyEnabled: boolean) {
           ) : null}
         </Row>
       </Row>
-
-      {note.replies && note.replies.length > 0 ? (
-        <Stack gap="xs">
-          {note.replies.map((r) => (
-            <Box key={r.id} direction="column" gap="none" paddingX="sm" background="muted" radius="sm">
-              <Text size="xs" muted>
-                {`↩ ${r.by} → ${r.target} · `}
-                <RelativeTime at={r.at} muted />
-              </Text>
-              <Text size="xs">{r.text}</Text>
-            </Box>
-          ))}
-        </Stack>
-      ) : null}
-
-      {replyOpen ? renderReplyForm(note) : null}
     </Box>
   )
 }

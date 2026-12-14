@@ -73,10 +73,19 @@ orca-inbox-send --marker --key tests-green --level info --title "Ready for revie
 The user can answer a note from the panel. The answer is typed into the terminal that sent the note (`ORCA_TERMINAL_HANDLE`, or `--terminal`) as one line:
 
 ```
-[AI Inbox reply key=<your --key> id=<note id>] <the user's answer>
+[AI Inbox reply key=<your --key> id=<note id>] <the user's answer> (answer in the inbox: orca-inbox-reply --id <note id> --body-stdin)
 ```
 
 `key=` is present only when the note had a `--key`. Treat that line as the user's answer to that note; line breaks the user typed arrive as spaces.
+
+Answer in the note's thread (not with a new note), so the question and answer stay together:
+
+```bash
+orca-inbox-reply --id <note id> --body "Done: switched to Postgres."
+orca-inbox-reply --key <your --key> --body-stdin < answer.md   # Markdown, code blocks render
+```
+
+The answer marks the note unread and notifies the user; it does not change the note's level, title or body (send an updated note with `orca-inbox-send --key` for that). It uses the same `ORCA_INBOX_URL` / token / JSONL fallback as `orca-inbox-send`. A 404 means the user's Orca has no such note: do not retry with the same id.
 
 ## Notes
 

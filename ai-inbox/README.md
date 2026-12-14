@@ -11,7 +11,8 @@ See [docs/architecture-diagram.html](./docs/architecture-diagram.html) for an in
    - Clicking **Jump** opens the exact local or remote workspace (`workspace.open`) or focuses its terminal (`terminal.focus`).
    - Clicking **Open File** jumps straight to the referenced file (`editor.open`).
    - Bottom status bar badge updates live with unread & blocker counts; click it to sync immediately.
-   - Clicking **Reply** on a note that carries a terminal id types your answer into that terminal (local via `terminal.sendText`, paired environments via `orca terminal send --environment`) and presses Enter. The destination workspace and terminal are shown before you send, and each sent reply is recorded under the note (the sender name comes from **Reply Author Label**). Turn it off with **Settings → Plugins → AI Inbox → Enable Replies to Agent Terminals**.
+   - Clicking **Reply** on a note that carries a terminal id types your answer into that terminal (local via `terminal.sendText`, paired environments via `orca terminal send --environment`) and presses Enter. The destination workspace and terminal are shown before you send, and each sent reply is added to the note's thread (the sender name comes from **Reply Author Label**). Turn it off with **Settings → Plugins → AI Inbox → Enable Replies to Agent Terminals**.
+   - Each note has a thread under its body: your replies and the agent's answers, oldest first. Agents answer with `orca-inbox-reply` or `POST /replies`; see [Threads: Answering in the Inbox](#threads-answering-in-the-inbox).
    - Reply types into whatever runs in that terminal, and anyone who can post a note chooses its terminal, so check the destination shown before sending.
    - Each note shows its short ID and `dedupeKey`; click either to copy the full value.
 2. **Automatic Agent Monitoring (`agent.status.changed` + `terminal.read`)**
@@ -19,7 +20,7 @@ See [docs/architecture-diagram.html](./docs/architecture-diagram.html) for an in
    - Extracts inline `[[ORCA_NOTE:{...}]]` markers emitted in local or SSH terminals—no extra network setup required.
 3. **Explicit Remote & Local Delivery (HTTP Push + Local JSONL + SSH Pull)**
    - **Local JSONL Watch**: Watches `~/.orca/ai-inbox.jsonl` on your desktop machine.
-   - **HTTP Push & Read-Back API**: Lightweight HTTP endpoint in the worker (`POST /notes` to submit, `GET /notes` to inspect existing notes; `http://127.0.0.1:39421/notes` by default; pair with SSH RemoteForward `-R 39421:127.0.0.1:39421` or bind to a Tailscale IP with a Bearer token).
+   - **HTTP Push & Read-Back API**: Lightweight HTTP endpoint in the worker (`POST /notes` to submit, `POST /replies` to answer in a note's thread, `GET /notes` to inspect existing notes; `http://127.0.0.1:39421/notes` by default; pair with SSH RemoteForward `-R 39421:127.0.0.1:39421` or bind to a Tailscale IP with a Bearer token).
    - **SSH Pull**: Periodically reads `~/.orca/ai-inbox.jsonl` from configured SSH hosts (`Settings → Plugins → AI Inbox → Remote SSH Pull Targets`).
    - **Smart Workspace Matching & Paired Jump**: Automatically matches incoming notes across local, WSL (`\\wsl.localhost\...` ↔ `/home/...`), and paired Orca servers (`discoverPairedEnvironments`) so **Jump** switches directly to the right workspace/terminal.
 4. **AI Self-Awareness & Repeat-Reminder Suppression**
@@ -53,11 +54,12 @@ orca plugin open local.ai-inbox --panel inbox --json
 
 ## Sending Notes from AI Agents (Local or Remote)
 
-Install or symlink `bin/orca-inbox-send` and `bin/orca-inbox-list` into your `PATH` on local and remote hosts:
+Install or symlink `bin/orca-inbox-send`, `bin/orca-inbox-reply` and `bin/orca-inbox-list` into your `PATH` on local and remote hosts:
 
 ```bash
-chmod +x ai-inbox/bin/orca-inbox-send ai-inbox/bin/orca-inbox-list
+chmod +x ai-inbox/bin/orca-inbox-send ai-inbox/bin/orca-inbox-reply ai-inbox/bin/orca-inbox-list
 ln -sf "$(pwd)/ai-inbox/bin/orca-inbox-send" ~/.local/bin/orca-inbox-send
+ln -sf "$(pwd)/ai-inbox/bin/orca-inbox-reply" ~/.local/bin/orca-inbox-reply
 ln -sf "$(pwd)/ai-inbox/bin/orca-inbox-list" ~/.local/bin/orca-inbox-list
 ```
 
@@ -106,6 +108,38 @@ orca-inbox-send --key nightly --level done --reopen --title "Nightly build passe
 - `POST /notes`, agent alerts and panel notes are never replayed: every post with `read` applies, and their times are not recorded, so a wrong `createdAt` on an HTTP post cannot block later lines.
 - Notes saved before this rule existed have no recorded send time. On the first sync after updating, each stamped line still in an inbox file applies once, in order. A `done` line can therefore close, once, a note that had been reopened by hand.
 - Matching follows the usual dedupe rules. A `--read` or `done` send without `--key` can therefore close an existing note with the same title in the same workspace, including one the plugin captured from an agent. Pass `--key` to target one note.
+
+### Threads: Answering in the Inbox
+
+Every note keeps a thread of replies, each `{ id, from: "user" | "ai", text, at }`, shown under the note body oldest first. Your replies (plain text, with the terminal they went to) and the agent's answers (Markdown, drawn by the same sanitized renderer as note bodies, so code blocks show as code) look different.
+
+When you **Reply**, the line typed into the agent's terminal ends with how to answer back, so an agent that has never seen the command can still do it:
+
+```
+[AI Inbox reply key=deploy id=note_mi3k2x_ab12cd] Use Postgres (answer in the inbox: orca-inbox-reply --id note_mi3k2x_ab12cd --body-stdin)
+```
+
+The hint uses `--id`, or `--key` when the id has characters a shell would read; it is left out when neither is safe to paste. It stays on the same line, because a line break would press Enter early.
+
+The agent answers with `orca-inbox-reply`:
+
+```bash
+orca-inbox-reply --id note_mi3k2x_ab12cd --body "Switched to Postgres."
+orca-inbox-reply --key deploy --body-stdin < answer.md
+```
+
+- It uses the same `ORCA_INBOX_URL` / `ORCA_INBOX_TOKEN` / `ORCA_INBOX_FILE`, `--url` / `--token` / `--file`, `--marker` and `--no-fallback` as `orca-inbox-send`. Over HTTP it posts to `/replies` next to `/notes`.
+- If the answer is not accepted over HTTP (Orca unreachable, a timeout, a 5xx, or a receiver without `/replies`), it is appended to the JSONL file like a note, as a line `{"type":"reply","id":"reply_…","noteId":"…","key":"…","text":"…","at":…}`. Only Orca's own verdicts are final and queue nothing: 404 `note_not_found` (no such note), 401 and 400 exit with an error.
+- `--id` wins; `--key` addresses the note sent with that `--key`, and is also tried when the `--id` is unknown. A reply line in a file whose note has not arrived yet waits there and is applied once the note shows up.
+- An answer marks the note unread (and brings it back from the archive), so you see it, and raises a desktop notification unless **Desktop Notification Threshold** is **Off**. The note's level does not gate it: the agent is answering you. Level, title and body do not change.
+- Answers are up to 4000 characters, like a note body. Line breaks and tabs are kept; terminal escape sequences and other control characters are removed.
+
+`POST /replies` takes the same fields as JSON (`noteId` or `key`, `text`, optional `id`, `at`, `agent`) with the same `Authorization: Bearer` rule as `POST /notes`. It answers 201 when the reply was added, 200 when that reply `id` is already in the thread, 404 (`note_not_found`) for an unknown note, 401 without the token and 400 for a body without text or note.
+
+Replays and sync:
+- `orca-inbox-reply` fixes the reply `id` and `at` when it runs. JSONL files, SSH pull and terminal markers are read again on every sync; a reply whose `id` is already in the thread changes nothing, so it never marks the note unread again or undoes your **Mark read**. A hand-written line without `id` gets one from its note, `at` and text.
+- Peer sync merges threads by reply `id`: no reply is duplicated or dropped, and a replayed old line of the note itself keeps the thread.
+- A thread keeps its newest 100 entries.
 
 ### Teaching AI Agents to Use It
 Copy `skills/ai-inbox/SKILL.md` into your agent skills folder (e.g. `~/.agents/skills/ai-inbox/SKILL.md`).

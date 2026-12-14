@@ -223,7 +223,8 @@ async function readJsonlFallback(filePath, opts, scopePath, scopeBranch) {
     if (!t || t.startsWith('#')) continue
     try {
       const obj = JSON.parse(t)
-      if (obj && typeof obj === 'object' && (obj.title || obj.body)) {
+      // Thread answers (orca-inbox-reply) are not notes of their own.
+      if (obj && typeof obj === 'object' && obj.type !== 'reply' && (obj.title || obj.body)) {
         allNotes.push({
           id: obj.id || '',
           dedupeKey: obj.dedupeKey,

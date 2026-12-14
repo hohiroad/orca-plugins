@@ -3,7 +3,7 @@ import { watch, type FSWatcher } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { NewNoteInput } from '../protocol.ts'
-import { parseJsonlNotes } from '../core/parser.ts'
+import { parseJsonlRecords, type ParsedRecords } from '../core/parser.ts'
 
 const MAX_READ_BYTES = 512 * 1024
 
@@ -18,14 +18,19 @@ export function expandHomePath(filePath: string): string {
 }
 
 export async function readLocalJsonlFile(filePath: string): Promise<NewNoteInput[]> {
+  return (await readLocalInboxRecords(filePath)).notes
+}
+
+export async function readLocalInboxRecords(filePath: string): Promise<ParsedRecords> {
+  const empty: ParsedRecords = { notes: [], replies: [] }
   const resolved = expandHomePath(filePath)
-  if (!resolved) return []
+  if (!resolved) return empty
 
   let handle: fs.FileHandle | undefined
   try {
     handle = await fs.open(resolved, 'r')
     const stat = await handle.stat()
-    if (!stat.isFile() || stat.size === 0) return []
+    if (!stat.isFile() || stat.size === 0) return empty
 
     const length = Math.min(stat.size, MAX_READ_BYTES)
     const offset = Math.max(0, stat.size - length)
@@ -39,9 +44,9 @@ export async function readLocalJsonlFile(filePath: string): Promise<NewNoteInput
       text = firstNewline >= 0 ? text.slice(firstNewline + 1) : ''
     }
 
-    return parseJsonlNotes(text, 'file', { hostId: 'local', hostLabel: 'local' }, 'file:local')
+    return parseJsonlRecords(text, 'file', { hostId: 'local', hostLabel: 'local' }, 'file:local')
   } catch (err) {
-    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return []
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return empty
     throw err
   } finally {
     await handle?.close()

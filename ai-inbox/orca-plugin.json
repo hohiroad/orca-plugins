@@ -103,7 +103,7 @@
       {
         "key": "httpPort",
         "title": "HTTP Bind Port",
-        "description": "Port for the HTTP push receiver (POST /notes, GET /health).",
+        "description": "Port for the HTTP push receiver (POST /notes, POST /replies, GET /health).",
         "type": "integer",
         "default": 39421,
         "minimum": 1024,
@@ -112,7 +112,7 @@
       {
         "key": "httpToken",
         "title": "HTTP Bearer Token (Optional)",
-        "description": "When set, POST /notes requires Authorization: Bearer <token>. Recommended if binding beyond 127.0.0.1.",
+        "description": "When set, POST /notes and POST /replies require Authorization: Bearer <token>. Recommended if binding beyond 127.0.0.1.",
         "type": "string",
         "default": "",
         "placeholder": "Leave empty for loopback-only access"

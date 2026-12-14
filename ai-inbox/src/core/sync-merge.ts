@@ -1,4 +1,4 @@
-import type { InboxNote, PeerSyncPayload } from '../protocol.ts'
+import type { InboxNote, NoteReply, PeerSyncPayload } from '../protocol.ts'
 import { deserializeNotes, pruneNotes } from './store.ts'
 import { mergeReplies } from './reply.ts'
 
@@ -73,6 +73,8 @@ export interface MergeSyncResult {
   deleted: Record<string, number>
   changed: boolean
   addedNotes: InboxNote[]
+  /** Agent answers this side had not seen, on notes that are still unread here after the merge. */
+  addedReplies: { note: InboxNote; reply: NoteReply }[]
 }
 
 export function mergePeerState(
@@ -136,6 +138,17 @@ export function mergePeerState(
 
   const mergedNotes = pruneNotes([...byId.values()], maxItems)
 
+  // A new note already notifies on its own; only answers added to a note this side had count here.
+  const addedReplies: { note: InboxNote; reply: NoteReply }[] = []
+  for (const mn of mergedNotes) {
+    const prev = localMap.get(mn.id)
+    if (!prev || mn.read || mn.archived) continue
+    const known = new Set((prev.replies ?? []).map((r) => r.id))
+    for (const reply of mn.replies ?? []) {
+      if (reply.from === 'ai' && !known.has(reply.id)) addedReplies.push({ note: mn, reply })
+    }
+  }
+
   let notesChanged = mergedNotes.length !== local.notes.length
   if (!notesChanged) {
     for (const mn of mergedNotes) {
@@ -151,6 +164,7 @@ export function mergePeerState(
     notes: mergedNotes,
     deleted: cleanDeleted,
     changed: notesChanged || deletedChanged,
-    addedNotes
+    addedNotes,
+    addedReplies
   }
 }
