@@ -99,7 +99,9 @@ function readRequestBody(req: http.IncomingMessage, maxBytes = MAX_BODY_BYTES): 
 
 /**
  * A web page can post to a loopback port without a CORS preflight only as text/plain or a form, so
- * requiring JSON shuts pages out of /sync even when no token is set. Peers and the CLIs send JSON.
+ * requiring JSON shuts pages out of /sync even when no token is set. This relies on the preflight
+ * failing: OPTIONS falls through to the 404 below, which carries no CORS headers. Peers and the CLIs
+ * send JSON.
  */
 function isJsonRequest(req: http.IncomingMessage): boolean {
   const type = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase()

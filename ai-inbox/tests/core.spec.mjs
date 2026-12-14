@@ -2026,3 +2026,66 @@ test('http-server: POST /sync takes JSON bodies up to the limit, refuses larger 
     await receiver.close()
   }
 })
+
+test('thread: an answer the cap dropped stays out, whether its line is re-read or a peer still holds it', () => {
+  const DAY = 86_400_000
+  const futureLine = JSON.stringify({ type: 'reply', id: 'r_future', noteId: 'note_1', text: 'ahead', at: 100_000 + DAY })
+  const readFile = (now, notes) =>
+    parseJsonlRecords(futureLine, 'file', {}, 'file:local').replies.reduce((acc, r) => applyAiReply(acc, r, now).notes, notes)
+
+  // Taken at "now" (its clock is a day ahead), then pushed out by 100 newer entries.
+  let notes = readFile(100_000, threadNote())
+  assert.equal(notes[0].replies[0].at, 100_000)
+  for (let i = 0; i < 100; i += 1) {
+    notes = applyAiReply(notes, { id: `n${i}`, noteId: 'note_1', text: `n${i}`, at: 100_001 + i }, 100_001 + i).notes
+  }
+  assert.equal(notes[0].replies.length, 100)
+  assert.ok(!notes[0].replies.some((r) => r.id === 'r_future'))
+  assert.deepEqual(notes[0].droppedReplyIds, ['r_future'])
+  notes = setNoteField(notes, 'note_1', { read: true }, 200_000)
+
+  // Re-read at a "now" newer than every kept entry: still not new, no unread, nothing to notify.
+  const again = applyAiReply(notes, parseJsonlRecords(futureLine, 'file', {}, 'file:local').replies[0], 300_000)
+  assert.equal(again.result.outcome, 'duplicate')
+  assert.equal(again.added, undefined)
+  assert.equal(again.notes[0].read, true)
+  assert.equal(again.notes[0].replies.length, 100)
+
+  // The dropped list survives storage.
+  assert.deepEqual(deserializeNotes(JSON.parse(JSON.stringify(notes)))[0].droppedReplyIds, ['r_future'])
+
+  // Peer B still holds the entry A dropped (at its own clamped time). Neither side takes it back.
+  const peerB = readFile(150_000, threadNote())
+  const atA = mergePeerState({ notes, deleted: {} }, { notes: peerB, deleted: {} }, 20, 400_000)
+  assert.ok(!atA.notes[0].replies.some((r) => r.id === 'r_future'))
+  assert.deepEqual(atA.addedReplies, [])
+  assert.equal(atA.notes[0].read, true)
+  const atB = mergePeerState({ notes: peerB, deleted: {} }, { notes, deleted: {} }, 20, 400_000)
+  assert.ok(!atB.notes[0].replies.some((r) => r.id === 'r_future'))
+  assert.deepEqual(atB.notes[0].droppedReplyIds, ['r_future'])
+  assert.equal(atB.notes[0].replies.length, 100)
+
+  // The list is bounded.
+  let long = threadNote()
+  for (let i = 0; i < 400; i += 1) {
+    long = applyAiReply(long, { id: `x${String(i).padStart(3, '0')}`, noteId: 'note_1', text: 't', at: 1000 + i }, 1000 + i).notes
+  }
+  assert.equal(long[0].droppedReplyIds.length, 200)
+  assert.equal(long[0].droppedReplyIds.at(-1), 'x299')
+})
+
+test('thread: an id-less line dated more than 5 minutes ahead keeps one id across polls', () => {
+  const line = JSON.stringify({ type: 'reply', key: 'deploy', text: 'no id, clock ahead', at: 50_000 + 3_600_000 })
+  let notes = threadNote()
+  const outcomes = []
+  for (const now of [50_000, 60_000, 70_000]) {
+    const reply = parseJsonlRecords(line, 'file', {}, 'file:local').replies[0]
+    const applied = applyAiReply(notes, reply, now)
+    outcomes.push(applied.result.outcome)
+    notes = applied.notes
+    if (now === 50_000) notes = setNoteField(notes, 'note_1', { read: true }, 55_000)
+  }
+  assert.deepEqual(outcomes, ['added', 'duplicate', 'duplicate'])
+  assert.equal(notes[0].replies.length, 1)
+  assert.equal(notes[0].read, true)
+})

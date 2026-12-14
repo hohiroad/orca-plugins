@@ -12,6 +12,7 @@ const REPLAYED_SOURCES = new Set<NoteSource>(['file', 'ssh', 'marker'])
 import { matchWorkspace, type WorkspaceEntry } from './workspace-match.ts'
 
 export const MAX_REPLIES_PER_NOTE = 100
+export const MAX_DROPPED_REPLY_IDS = 200
 /** A sender clock further ahead than this is not trusted for ordering. */
 export const MAX_REPLY_CLOCK_SKEW_MS = 5 * 60 * 1000
 const MAX_MARKER_VALUE_LENGTH = 200
@@ -237,6 +238,47 @@ export function mergeReplies(
     .slice(-MAX_REPLIES_PER_NOTE)
 }
 
+export interface ThreadState {
+  replies: NoteReply[]
+  droppedReplyIds: string[]
+}
+
+/**
+ * Unions two threads by reply id and applies the cap. Ids either side already dropped stay out, and
+ * ids the cap drops now are remembered, so neither a re-read line nor a peer that still holds an
+ * entry can bring it back (it would come back unread, with a notification, after each drop).
+ */
+export function mergeThread(
+  a: Pick<InboxNote, 'replies' | 'droppedReplyIds'>,
+  b: Pick<InboxNote, 'replies' | 'droppedReplyIds'>
+): ThreadState {
+  const dropped = [...new Set([...(a.droppedReplyIds ?? []), ...(b.droppedReplyIds ?? [])])]
+  const droppedSet = new Set(dropped)
+  const byId = new Map<string, NoteReply>()
+  for (const r of [...(a.replies ?? []), ...(b.replies ?? [])]) {
+    if (!droppedSet.has(r.id) && !byId.has(r.id)) byId.set(r.id, r)
+  }
+  const sorted = [...byId.values()].sort((x, y) => x.at - y.at || x.id.localeCompare(y.id))
+  const cut = Math.max(0, sorted.length - MAX_REPLIES_PER_NOTE)
+  for (const r of sorted.slice(0, cut)) dropped.push(r.id)
+  return { replies: sorted.slice(cut), droppedReplyIds: dropped.slice(-MAX_DROPPED_REPLY_IDS) }
+}
+
+/** Puts a merged thread on a note, leaving out empty fields as stored notes do. */
+export function withThread(note: InboxNote, thread: ThreadState): InboxNote {
+  const { replies: _r, droppedReplyIds: _d, ...rest } = note
+  const next: InboxNote = { ...rest }
+  if (thread.replies.length > 0) next.replies = thread.replies
+  if (thread.droppedReplyIds.length > 0) next.droppedReplyIds = thread.droppedReplyIds
+  return next
+}
+
+export function normalizeDroppedReplyIds(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  const ids = raw.map((v) => cleanReplyString(v, 80)).filter((v): v is string => v !== undefined)
+  return [...new Set(ids)].slice(-MAX_DROPPED_REPLY_IDS)
+}
+
 export function createReplyId(now: number): string {
   return `reply_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`
 }
@@ -272,7 +314,7 @@ export function appendReply(
   now = Date.now()
 ): InboxNote[] {
   return notes.map((n) =>
-    n.id === noteId ? { ...n, replies: mergeReplies(n.replies, [reply]), updatedAt: now } : n
+    n.id === noteId ? { ...withThread(n, mergeThread(n, { replies: [reply] })), updatedAt: now } : n
   )
 }
 
@@ -312,10 +354,14 @@ export function applyAiReply(
   const rawAt = validTimestamp(input.at)
   // A clock far ahead would push every later entry behind this one; such a time counts as now.
   const sentAt = rawAt !== null && rawAt > now + MAX_REPLY_CLOCK_SKEW_MS ? now : rawAt
+  // The id comes from the sender's own time, not the adjusted one: an id-less line read again at a
+  // later "now" must get the same id.
   const id =
     cleanReplyString(input.id, 80) ?? derivedReplyId({ noteId, noteKey, at: rawAt ?? undefined, text })
   const thread = prev.replies ?? []
-  if (thread.some((r) => r.id === id)) return unchanged({ outcome: 'duplicate', noteId: prev.id, replyId: id })
+  if (thread.some((r) => r.id === id) || prev.droppedReplyIds?.includes(id)) {
+    return unchanged({ outcome: 'duplicate', noteId: prev.id, replyId: id })
+  }
   // A re-read line older than everything a full thread keeps was trimmed from it before; taking it
   // again would mark the note unread on every poll. HTTP posts are never re-read, so they always land.
   const polled = input.source !== undefined && REPLAYED_SOURCES.has(input.source)
@@ -326,9 +372,12 @@ export function applyAiReply(
   const reply: NoteReply = { id, from: 'ai', at: nextThreadAt(thread, sentAt ?? now), text }
   const by = cleanReplyString(input.by, MAX_REPLY_BY_LENGTH)
   if (by !== undefined) reply.by = by
-  const replies = mergeReplies(thread, [reply])
-
-  const note: InboxNote = { ...prev, replies, read: false, archived: false, updatedAt: now }
+  const note: InboxNote = {
+    ...withThread(prev, mergeThread(prev, { replies: [reply] })),
+    read: false,
+    archived: false,
+    updatedAt: now
+  }
   const next = [...notes]
   next[idx] = note
   return { notes: next, result: { outcome: 'added', noteId: prev.id, replyId: id }, added: { note, reply } }

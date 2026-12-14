@@ -8,7 +8,7 @@ import type {
   NotifyThreshold
 } from '../protocol.ts'
 import { normalizePathVariants } from './workspace-match.ts'
-import { normalizeReplies } from './reply.ts'
+import { normalizeDroppedReplyIds, normalizeReplies } from './reply.ts'
 
 const VALID_LEVELS = new Set<NoteLevel>(['info', 'warn', 'blocker', 'done'])
 const REPLAYED_SOURCES = new Set<NoteSource>(['file', 'ssh', 'marker'])
@@ -192,6 +192,8 @@ export function deserializeNotes(raw: unknown): InboxNote[] {
     }
     const replies = normalizeReplies(obj.replies)
     if (replies.length > 0) created.replies = replies
+    const dropped = normalizeDroppedReplyIds(obj.droppedReplyIds)
+    if (dropped.length > 0) created.droppedReplyIds = dropped
     if (typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt)) {
       created.updatedAt = obj.updatedAt
     }
