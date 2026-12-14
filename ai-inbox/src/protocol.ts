@@ -37,8 +37,8 @@ export interface InboxNote {
   archived: boolean
   createdAt: number
   updatedAt: number
-  /** Send time (sender's clock) of the last sender read flag applied; stops polled lines re-applying it. */
-  senderReadAt?: number
+  /** Newest send time (sender's clock) seen for this note; older polled lines are replays. */
+  lastSentAt?: number
   replies?: NoteReply[]
 }
 

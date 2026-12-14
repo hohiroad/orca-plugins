@@ -186,8 +186,8 @@ export function deserializeNotes(raw: unknown): InboxNote[] {
     if (!created) continue
     created.read = Boolean(obj.read)
     created.archived = Boolean(obj.archived)
-    if (typeof obj.senderReadAt === 'number' && Number.isFinite(obj.senderReadAt) && obj.senderReadAt > 0) {
-      created.senderReadAt = Math.floor(obj.senderReadAt)
+    if (typeof obj.lastSentAt === 'number' && Number.isFinite(obj.lastSentAt) && obj.lastSentAt > 0) {
+      created.lastSentAt = Math.floor(obj.lastSentAt)
     }
     const replies = normalizeReplies(obj.replies)
     if (replies.length > 0) created.replies = replies
@@ -222,6 +222,12 @@ export function pruneNotes(notes: readonly InboxNote[], maxItems: number): Inbox
 
   const remaining = Math.max(0, limit - pinned.length)
   return sortNotes([...pinned, ...unpinned.slice(0, remaining)])
+}
+
+function replaceAt(notes: readonly InboxNote[], idx: number, note: InboxNote): InboxNote[] {
+  const next = [...notes]
+  next[idx] = note
+  return next
 }
 
 export interface UpsertResult {
@@ -267,32 +273,39 @@ export function upsertNote(
     return { notes: [...existing], added: null, updated: false, outcome: 'invalid' }
   }
 
-  const reopen = Boolean(input.reopen)
-  const senderRead = input.read === true && !reopen
+  const reopenRequested = Boolean(input.reopen)
   // The sender's own clock; only compared with other send times, never with this machine's clock.
   const sentAt =
     typeof input.createdAt === 'number' && Number.isFinite(input.createdAt) && input.createdAt > 0
       ? Math.floor(input.createdAt)
       : undefined
-  if (senderRead) {
-    candidate.read = true
-    if (sentAt !== undefined) candidate.senderReadAt = sentAt
-  }
+  const senderRead = input.read === true && !reopenRequested
+  if (senderRead) candidate.read = true
+  if (sentAt !== undefined) candidate.lastSentAt = sentAt
   const matchIdx = findMatchingNoteIndex(existing, candidate, now)
 
   if (matchIdx >= 0) {
     const prev = existing[matchIdx]
 
+    // File, SSH and marker sources read the same lines again on every poll. A line whose send time is
+    // not newer than the newest send already applied to this note is a replay: its read and reopen
+    // flags are ignored, so an old line never overrides a newer one or the user's own read state.
+    // HTTP posts are never replayed.
+    const polled = candidate.source !== 'http'
+    const replayed = polled && sentAt !== undefined && sentAt <= (prev.lastSentAt ?? 0)
+    const reopen = reopenRequested && !replayed
+    const lastSentAt = sentAt !== undefined ? Math.max(prev.lastSentAt ?? 0, sentAt) : prev.lastSentAt
+    const recorded = lastSentAt === prev.lastSentAt ? existing : replaceAt(existing, matchIdx, { ...prev, lastSentAt })
+    const unchanged = (outcome: IngestOutcome): UpsertResult => ({
+      notes: [...recorded],
+      added: null,
+      updated: recorded !== existing,
+      outcome,
+      existingId: prev.id
+    })
+
     // Respect human dismissal: do not resurface archived notes unless explicitly reopened
-    if (prev.archived && !reopen) {
-      return {
-        notes: [...existing],
-        added: null,
-        updated: false,
-        outcome: 'suppressed_archived',
-        existingId: prev.id
-      }
-    }
+    if (prev.archived && !reopen) return unchanged('suppressed_archived')
 
     const sameText =
       normalizeTextForDedupe(prev.title) === normalizeTextForDedupe(candidate.title) &&
@@ -304,49 +317,18 @@ export function upsertNote(
       (candidate.terminalId !== undefined && prev.terminalId !== candidate.terminalId) ||
       (candidate.filePath !== undefined && prev.filePath !== candidate.filePath)
 
-    // File, SSH and marker sources read the same lines again on every poll. A read flag from them
-    // applies only to a send newer than the last one applied (or, without a send time, to changed
-    // content), so an old line does not undo the user's "Mark unread". HTTP posts are never replayed.
-    const freshSend =
-      candidate.source === 'http' ||
-      (sentAt !== undefined ? sentAt > (prev.senderReadAt ?? 0) : contentChanged)
-    const applySenderRead = senderRead && freshSend
-    const senderReadAt =
-      applySenderRead && sentAt !== undefined ? Math.max(prev.senderReadAt ?? 0, sentAt) : prev.senderReadAt
+    // Without a send time, a polled read flag applies only when its content is new to the note.
+    const applySenderRead = senderRead && (!polled || (sentAt !== undefined ? !replayed : contentChanged))
 
-    if (applySenderRead && !contentChanged) {
-      const next = [...existing]
-      if (!prev.read) {
-        next[matchIdx] = { ...prev, read: true, senderReadAt, updatedAt: now }
-        return { notes: pruneNotes(next, maxItems), added: null, updated: true, outcome: 'updated', existingId: prev.id }
-      }
-      // Already read: only remember the send, so this line cannot re-close the note after "Mark unread".
-      if (senderReadAt !== prev.senderReadAt) {
-        next[matchIdx] = { ...prev, senderReadAt }
-        return { notes: next, added: null, updated: true, outcome: 'suppressed_read', existingId: prev.id }
-      }
+    if (applySenderRead && !contentChanged && !prev.read) {
+      const next = replaceAt(existing, matchIdx, { ...prev, read: true, lastSentAt, updatedAt: now })
+      return { notes: pruneNotes(next, maxItems), added: null, updated: true, outcome: 'updated', existingId: prev.id }
     }
 
-    if (!contentChanged && !reopen) {
-      return {
-        notes: [...existing],
-        added: null,
-        updated: false,
-        outcome: prev.read ? 'suppressed_read' : 'deduplicated',
-        existingId: prev.id
-      }
-    }
+    if (!contentChanged && !reopen) return unchanged(prev.read ? 'suppressed_read' : 'deduplicated')
 
     // If the user already read this note and only metadata/minor text arrived without reopen, keep it read
-    if (prev.read && sameText && !reopen) {
-      return {
-        notes: [...existing],
-        added: null,
-        updated: false,
-        outcome: 'suppressed_read',
-        existingId: prev.id
-      }
-    }
+    if (prev.read && sameText && !reopen) return unchanged('suppressed_read')
 
     const merged: InboxNote = {
       ...prev,
@@ -358,7 +340,7 @@ export function upsertNote(
       archived: reopen ? false : prev.archived,
       updatedAt: now
     }
-    if (senderReadAt !== undefined) merged.senderReadAt = senderReadAt
+    if (lastSentAt !== undefined) merged.lastSentAt = lastSentAt
     if (candidate.dedupeKey !== undefined) merged.dedupeKey = candidate.dedupeKey
     if (candidate.hostId !== undefined) merged.hostId = candidate.hostId
     if (candidate.hostLabel !== undefined) merged.hostLabel = candidate.hostLabel

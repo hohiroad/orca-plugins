@@ -208,6 +208,7 @@ async function readStateFile(filePath, opts, scopePath, scopeBranch) {
   }
 }
 
+// Mirrors normalizeLevel() in src/core/store.ts (this script runs standalone on remote hosts).
 function isDoneLevel(level) {
   const lower = typeof level === 'string' ? level.trim().toLowerCase() : ''
   return lower === 'done' || lower === 'success' || lower === 'completed' || lower === 'ok'
@@ -229,7 +230,7 @@ async function readJsonlFallback(filePath, opts, scopePath, scopeBranch) {
           title: obj.title || String(obj.body || '').slice(0, 80),
           body: obj.body || '',
           level: obj.level || 'info',
-          read: obj.reopen !== true && (obj.read === true || isDoneLevel(obj.level)),
+          read: obj.reopen !== true && (obj.read === true || isDoneLevel(obj.level ?? obj.severity)),
           pinned: Boolean(obj.pinned),
           archived: false,
           workspaceName: obj.workspaceName,

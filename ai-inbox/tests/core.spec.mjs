@@ -1346,7 +1346,7 @@ test('sender read: creates a note already read, and an upsert marks it read but 
   const oldLine = { dedupeKey: 'k-1', title: 'Build', body: 'running', read: true, source: 'file', createdAt: 1500 }
   const appliedOld = upsertNote(unread, oldLine, 20, 2000)
   assert.equal(appliedOld.notes[0].read, true)
-  assert.equal(appliedOld.notes[0].senderReadAt, 1500)
+  assert.equal(appliedOld.notes[0].lastSentAt, 1500)
   const userUnread = setNoteField(appliedOld.notes, unread[0].id, { read: false }, 3000)
   assert.equal(upsertNote(userUnread, oldLine, 20, 4000).notes[0].read, false)
   assert.equal(upsertNote(userUnread, { ...oldLine, createdAt: 1600 }, 20, 4000).notes[0].read, true)
@@ -1368,10 +1368,10 @@ test('sender read: creates a note already read, and an upsert marks it read but 
   const remembered = upsertNote(userRead, { ...noStamp, createdAt: 1700 }, 20, 2000)
   assert.equal(remembered.outcome, 'suppressed_read')
   assert.equal(remembered.updated, true)
-  assert.equal(remembered.notes[0].senderReadAt, 1700)
+  assert.equal(remembered.notes[0].lastSentAt, 1700)
   const reopenedByUser = setNoteField(remembered.notes, noStampOpen[0].id, { read: false }, 2500)
   assert.equal(upsertNote(reopenedByUser, { ...noStamp, createdAt: 1700 }, 20, 3000).notes[0].read, false)
-  assert.equal(deserializeNotes(JSON.parse(JSON.stringify(remembered.notes)))[0].senderReadAt, 1700)
+  assert.equal(deserializeNotes(JSON.parse(JSON.stringify(remembered.notes)))[0].lastSentAt, 1700)
 
   // HTTP posts are not replayed, so every post with read applies.
   const httpOpen = setNoteField(sameText.notes, sameText.notes[0].id, { read: false }, 5000)
@@ -1441,11 +1441,21 @@ test('sender read: peer sync does not bring a sender-read note back as unread', 
   assert.equal(pushed.changed, true)
   assert.equal(pushed.notes[0].read, true)
 
+  // A peer that only learned a newer send time (same updatedAt) still counts as a change to persist.
+  const newerStamp = mergePeerState(
+    { notes: [{ ...localRead[0], lastSentAt: 100 }], deleted: {} },
+    { notes: [{ ...localRead[0], lastSentAt: 200 }], deleted: {} },
+    20,
+    9500
+  )
+  assert.equal(newerStamp.changed, true)
+  assert.equal(newerStamp.notes[0].lastSentAt, 200)
+
   // The remembered send time survives a merge whichever side wins.
-  const withStamp = { ...localRead[0], senderReadAt: 1234 }
+  const withStamp = { ...localRead[0], lastSentAt: 1234 }
   const kept = mergePeerState({ notes: [withStamp], deleted: {} }, { notes: [{ ...localRead[0], read: false, updatedAt: 9000 }], deleted: {} }, 20, 9500)
   assert.equal(kept.notes[0].read, false)
-  assert.equal(kept.notes[0].senderReadAt, 1234)
+  assert.equal(kept.notes[0].lastSentAt, 1234)
 
   // Same timestamp on both sides: read wins.
   const sameStamp = mergePeerState(
@@ -1478,6 +1488,7 @@ test('sender read: CLI --read and --level done put read on the wire, and the JSO
     await send(['--title', 'Finished', '--level', 'done'])
     await send(['--title', 'Finished but look', '--level', 'done', '--reopen'])
     await send(['--title', 'Please review', '--level', 'warn'])
+    await fs.appendFile(file, `${JSON.stringify({ title: 'Raw success', severity: 'success', workspacePath: tmpDir })}\n`)
 
     const { stdout: listOut } = await execFileAsync(
       process.execPath,
@@ -1486,9 +1497,76 @@ test('sender read: CLI --read and --level done put read on the wire, and the JSO
     )
     const list = JSON.parse(listOut)
     const byTitle = Object.fromEntries(list.notes.map((n) => [n.title, n.read]))
-    assert.deepEqual(byTitle, { 'Ack only': true, Finished: true, 'Finished but look': false, 'Please review': false })
+    assert.deepEqual(byTitle, { 'Ack only': true, Finished: true, 'Finished but look': false, 'Please review': false, 'Raw success': true })
     assert.equal(list.unreadCount, 2)
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true })
   }
+})
+
+test('sender read: replayed polled lines never override a newer send or the user, for read and reopen alike', () => {
+  const poll = (notes, lines, now) =>
+    lines.reduce((acc, l) => upsertNote(acc, parseRawNoteObject(l, { source: 'file' }), 20, now).notes, notes)
+  const userSets = (notes, read, at) => setNoteField(notes, notes[0].id, { read }, at)
+
+  // A done line reaching a note the user already read is remembered, so it cannot re-close it after Mark unread.
+  let notes = poll([], [{ dedupeKey: 'job', title: 'Job', level: 'warn', createdAt: 100 }], 1000)
+  notes = userSets(notes, true, 1100)
+  const doneLine = { dedupeKey: 'job', title: 'Job', level: 'done', createdAt: 200 }
+  notes = poll(notes, [{ dedupeKey: 'job', title: 'Job', level: 'warn', createdAt: 100 }, doneLine], 1200)
+  assert.equal(notes[0].read, true)
+  assert.equal(notes[0].lastSentAt, 200)
+  notes = userSets(notes, false, 1300)
+  notes = poll(notes, [{ dedupeKey: 'job', title: 'Job', level: 'warn', createdAt: 100 }, doneLine], 1400)
+  assert.equal(notes[0].read, false)
+
+  // The line that created the note is remembered too: one re-poll after Mark unread keeps it unread.
+  notes = poll([], [doneLine], 1000)
+  assert.equal(notes[0].lastSentAt, 200)
+  notes = poll(userSets(notes, false, 1100), [doneLine], 1200)
+  assert.equal(notes[0].read, false)
+
+  // done -> done --reopen -> done: the newest send (done) wins on every poll, not the older reopen.
+  const nightly = [
+    { dedupeKey: 'nightly', title: 'Nightly', level: 'done', createdAt: 100 },
+    { dedupeKey: 'nightly', title: 'Nightly', level: 'done', reopen: true, createdAt: 200 },
+    { dedupeKey: 'nightly', title: 'Nightly', level: 'done', createdAt: 300 }
+  ]
+  notes = poll([], nightly, 1000)
+  assert.equal(notes[0].read, true)
+  notes = poll(notes, nightly, 2000)
+  assert.equal(notes[0].read, true)
+  assert.equal(notes[0].lastSentAt, 300)
+  notes = userSets(notes, false, 2500)
+  notes = poll(notes, nightly, 3000)
+  assert.equal(notes[0].read, false)
+
+  // blocker --reopen -> done: stays closed across polls.
+  const deploy = [
+    { dedupeKey: 'deploy', title: 'Deploy', level: 'blocker', reopen: true, createdAt: 100 },
+    { dedupeKey: 'deploy', title: 'Deploy', level: 'done', createdAt: 200 }
+  ]
+  notes = poll([], deploy, 1000)
+  assert.equal(notes[0].read, true)
+  notes = poll(poll(notes, deploy, 2000), deploy, 3000)
+  assert.equal(notes[0].read, true)
+  assert.equal(notes[0].level, 'done')
+
+  // A newer reopen line still reopens after the user read the note.
+  notes = poll(notes, [{ dedupeKey: 'deploy', title: 'Deploy', level: 'done', reopen: true, createdAt: 400 }], 4000)
+  assert.equal(notes[0].read, false)
+
+  // A read line that changes the text records its send time, so Mark unread sticks across re-polls.
+  const build = [
+    { dedupeKey: 'build', title: 'Build started', level: 'warn', createdAt: 100 },
+    { dedupeKey: 'build', title: 'Build finished', level: 'done', createdAt: 200 }
+  ]
+  notes = poll([], [build[0]], 1000)
+  notes = poll(notes, [build[1]], 2000)
+  assert.equal(notes[0].read, true)
+  assert.equal(notes[0].lastSentAt, 200)
+  notes = userSets(notes, false, 2500)
+  notes = poll(notes, build, 3000)
+  assert.equal(notes[0].read, false)
+  assert.equal(notes[0].title, 'Build finished')
 })
