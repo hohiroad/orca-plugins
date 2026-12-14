@@ -1312,6 +1312,9 @@ test('reply: records survive storage round-trip and peer merge with a newer read
   // Records saved before threads existed have no `from`; they were all typed by the user.
   const { from: _from, ...legacy } = reply
   assert.equal(deserializeNotes([{ ...note, replies: [legacy] }])[0].replies[0].from, 'user')
+  // A record without a usable time, id or text cannot be placed in the thread and is dropped.
+  const { at: _at, ...noTime } = reply
+  assert.equal(deserializeNotes([{ ...note, replies: [noTime, { ...reply, at: -1 }, { ...reply, id: '' }, { ...reply, text: ' ' }] }])[0].replies, undefined)
 })
 
 test('reply: accepts paired environment names that are safe as one CLI argument', () => {
@@ -1697,9 +1700,29 @@ test('thread: a reply id the thread already holds is a strict no-op, so it never
   assert.equal(full[0].replies.length, 100)
   assert.equal(full[0].replies[0].id, 'r001')
   full = setNoteField(full, 'note_1', { read: true }, 30_000)
-  const trimmed = applyAiReply(full, { id: 'r000', noteId: 'note_1', text: 'n0', at: 10_000 }, 40_000)
-  assert.equal(trimmed.result.outcome, 'duplicate')
-  assert.equal(trimmed.notes[0].read, true)
+  for (const source of ['file', 'ssh', 'marker']) {
+    const trimmed = applyAiReply(full, { id: 'r000', noteId: 'note_1', text: 'n0', at: 10_000, source }, 40_000)
+    assert.equal(trimmed.result.outcome, 'duplicate', source)
+    assert.equal(trimmed.notes[0].read, true, source)
+  }
+  // An HTTP post is never re-read, so an old sender clock does not lose it: it lands last.
+  const posted = applyAiReply(full, { id: 'r_late', noteId: 'note_1', text: 'late', at: 5_000, source: 'http' }, 40_000)
+  assert.equal(posted.result.outcome, 'added')
+  assert.equal(posted.notes[0].replies.at(-1).id, 'r_late')
+  assert.equal(posted.notes[0].replies.at(-1).at, 10_101)
+  assert.equal(posted.notes[0].read, false)
+})
+
+test('thread: an answer whose sender clock is behind still sorts after the question it answers', () => {
+  let notes = appendReply(threadNote(), 'note_1', { id: 'reply_user', from: 'user', at: 5000, text: 'Which DB?' }, 5000)
+  notes = applyAiReply(notes, { id: 'reply_ai', noteId: 'note_1', text: 'Postgres', at: 4000, source: 'file' }, 6000).notes
+  assert.deepEqual(notes[0].replies.map((r) => [r.id, r.at]), [['reply_user', 5000], ['reply_ai', 5001]])
+  // A sender clock that is ahead is kept as it is.
+  notes = applyAiReply(notes, { id: 'reply_ai2', noteId: 'note_1', text: 'Done', at: 9000 }, 6000).notes
+  assert.equal(notes[0].replies.at(-1).at, 9000)
+  // Re-reading the first line changes nothing, even though its stored time was moved.
+  const again = applyAiReply(notes, { id: 'reply_ai', noteId: 'note_1', text: 'Postgres', at: 4000, source: 'file' }, 7000)
+  assert.equal(again.result.outcome, 'duplicate')
 })
 
 test('thread: reply lines are parsed from JSONL and markers, never as notes, and hand-written lines get a stable id', () => {
@@ -1711,7 +1734,7 @@ test('thread: reply lines are parsed from JSONL and markers, never as notes, and
   ].join('\n')
   const records = parseJsonlRecords(lines, 'file', {}, 'file:local')
   assert.deepEqual(records.notes.map((n) => n.title), ['Deploy?'])
-  assert.deepEqual(records.replies[0], { id: 'reply_a', noteId: 'note_1', noteKey: undefined, text: 'line1\nline2', at: 200, by: 'claude' })
+  assert.deepEqual(records.replies[0], { id: 'reply_a', noteId: 'note_1', noteKey: undefined, text: 'line1\nline2', at: 200, by: 'claude', source: 'file' })
   assert.equal(records.replies[1].noteKey, 'deploy')
   assert.equal(records.replies[1].text, 'hand written')
   assert.equal(records.replies.length, 2)
@@ -1723,6 +1746,7 @@ test('thread: reply lines are parsed from JSONL and markers, never as notes, and
   ])
   assert.equal(markers.notes.length, 0)
   assert.equal(markers.replies[0].text, 'a ]] b')
+  assert.equal(markers.replies[0].source, 'marker')
   assert.equal(extractTerminalMarkers([`[[ORCA_NOTE:${JSON.stringify({ type: 'reply', noteId: 'n', text: 't' })}]]`]).length, 0)
 
   const handWritten = records.replies[1]
@@ -1847,8 +1871,25 @@ test('http-server: POST /replies needs auth, answers 404 for an unknown note, 20
     assert.equal((await post({ text: 'no target' })).status, 400)
     assert.equal((await post('{nope')).status, 400)
     assert.equal((await post([{ noteId: 'note_1', text: 'x' }])).status, 400)
+    const tooBig = await post({ noteId: 'note_1', text: 'x'.repeat(70 * 1024) })
+    assert.equal(tooBig.status, 413)
+    assert.equal((await tooBig.json()).error, 'payload_too_large')
+    assert.ok(seen.every((r) => r.source === 'http'))
   } finally {
     await receiver.close()
+  }
+
+  // A receiver started without a reply handler says so instead of pretending to take it.
+  const bare = await startHttpReceiver({ host: '127.0.0.1', port: 0, onNotes: async () => ({}) })
+  try {
+    const res = await fetch(bare.url.replace(/\/notes$/, '/replies'), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ noteId: 'n', text: 't' })
+    })
+    assert.equal(res.status, 501)
+  } finally {
+    await bare.close()
   }
 })
 
@@ -1883,6 +1924,8 @@ test('orca-inbox-reply: writes a reply line, emits a marker that survives "]]", 
     await assert.rejects(run(['--body', 'x']), /--id or --key/)
     await assert.rejects(run(['--id', 'note_1']), /--body or --body-stdin/)
     await assert.rejects(run(['--id', 'note_1', '--body', '   ']), /empty/)
+    await assert.rejects(run(['--id', 'note_1', '--body', '😀'.repeat(4001)]), /4001 \/ 4000/)
+    await run(['--id', 'note_1', '--body', '😀'.repeat(4000), '--marker'])
 
     // A receiver that knows no such note: exit 1 and queue nothing.
     const before = await fs.readFile(file, 'utf8')

@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises'
+import http from 'node:http'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
@@ -798,4 +799,111 @@ test('an AI answer that arrives through peer sync (POST /sync) marks the note un
   assert.equal(snap.notes[0].read, false)
   assert.equal(snap.notes[0].replies?.[0].id, 'reply_peer')
   assert.deepEqual(host.callsOf('notifications.show'), [{ title: 'Reply: Question', body: 'Answered on the other desktop' }])
+})
+
+const replyMarker = (obj: Record<string, unknown>) => `[[ORCA_NOTE:${JSON.stringify({ type: 'reply', ...obj })}]]`
+
+test('an AI answer printed as a marker is taken when its agent changes state: once, unread, one notification', async () => {
+  const host = mockHost({
+    settings: { ...REPLY_SETTINGS, autoCaptureAgentAlerts: false, scanTerminalMarkers: true },
+    results: {
+      ...REPLY_RESULTS,
+      'notifications.show': { delivered: true },
+      'terminal.read': {
+        lines: ['working...', replyMarker({ id: 'reply_evt', key: 'evt', text: 'Answered from the terminal', at: 300 })],
+        truncated: false
+      }
+    }
+  })
+  worker = await mountWorker(main, { host })
+  const added = (await worker.request('inbox.add', { dedupeKey: 'evt', title: 'Ask', terminalId: 'term_7' })) as InboxSnapshot
+  await worker.request('inbox.setRead', { id: added.notes[0].id, read: true })
+
+  const event = { workspaceId: 'repo-1::/home/dev/work/api', paneKey: 'tab-1:pane-1', terminalId: 'term_7', title: 'Claude', receivedAt: 1764400000000 }
+  await worker.emit('agent.status.changed', { ...event, state: 'waiting' })
+  let snap = (await worker.request('inbox.snapshot')) as InboxSnapshot
+  assert.equal(snap.notes.length, 1)
+  assert.equal(snap.notes[0].read, false)
+  assert.deepEqual(snap.notes[0].replies?.map((r) => [r.id, r.from]), [['reply_evt', 'ai']])
+  assert.deepEqual(host.callsOf('notifications.show'), [{ title: 'Reply: Ask', body: 'Answered from the terminal' }])
+
+  // The same terminal output read again on the next state change adds nothing and keeps Mark read.
+  await worker.request('inbox.setRead', { id: snap.notes[0].id, read: true })
+  await worker.emit('agent.status.changed', { ...event, state: 'blocked' })
+  snap = (await worker.request('inbox.snapshot')) as InboxSnapshot
+  assert.equal(snap.notes[0].replies?.length, 1)
+  assert.equal(snap.notes[0].read, true)
+  assert.equal(host.callsOf('notifications.show').length, 1)
+  assert.deepEqual(worker.refusals, [])
+})
+
+test('an AI answer printed as a marker is taken by the periodic terminal scan: once, unread, one notification', async () => {
+  const long = `Answer ${'x'.repeat(300)}`
+  const host = mockHost({
+    settings: { ...REPLY_SETTINGS, scanTerminalMarkers: true },
+    results: {
+      ...REPLY_RESULTS,
+      'notifications.show': { delivered: true },
+      'workspace.readContext': { workspaceId: 'repo-1::/home/dev/work/api', branch: 'main', displayName: 'api', terminals: [{ id: 'term_7', title: 'claude' }] },
+      'terminal.read': { lines: [replyMarker({ id: 'reply_scan', key: 'scan', text: long, at: 300 })], truncated: false }
+    }
+  })
+  worker = await mountWorker(main, { host })
+  // Let the start-up sync finish first; it scans the same terminal before the note exists.
+  await worker.request('inbox.sync')
+  const added = (await worker.request('inbox.add', { dedupeKey: 'scan', title: 'Ask', terminalId: 'term_7' })) as InboxSnapshot
+  await worker.request('inbox.setRead', { id: added.notes[0].id, read: true })
+
+  let snap = (await worker.request('inbox.sync')) as InboxSnapshot
+  assert.equal(snap.notes[0].read, false)
+  assert.equal(snap.notes[0].replies?.[0].id, 'reply_scan')
+  const shown = host.callsOf('notifications.show') as { title: string; body: string }[]
+  assert.equal(shown.length, 1)
+  // The notification carries the start of the answer, cut to 200 characters.
+  assert.equal(shown[0].body.length, 200)
+  assert.ok(shown[0].body.startsWith('Answer xxx') && shown[0].body.endsWith('…'))
+
+  await worker.request('inbox.setRead', { id: snap.notes[0].id, read: true })
+  snap = (await worker.request('inbox.sync')) as InboxSnapshot
+  assert.equal(snap.notes[0].replies?.length, 1)
+  assert.equal(snap.notes[0].read, true)
+  assert.equal(host.callsOf('notifications.show').length, 1)
+})
+
+test('an AI answer pulled from a sync peer marks the note unread and notifies once', async () => {
+  // A stand-in peer that answers each sync with what it was sent, plus an agent answer on the first note.
+  const peer = http.createServer((req, res) => {
+    let raw = ''
+    req.on('data', (c) => (raw += c))
+    req.on('end', () => {
+      const body = JSON.parse(raw) as { notes: Record<string, unknown>[] }
+      const notes = body.notes.map((n, i) =>
+        i === 0
+          ? { ...n, read: false, updatedAt: Number(n.updatedAt) + 1000, replies: [{ id: 'reply_peer', from: 'ai', at: Number(n.updatedAt) + 500, text: 'Answered over there' }] }
+          : n
+      )
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ ok: true, notes, deleted: {} }))
+    })
+  })
+  await new Promise<void>((resolve) => peer.listen(0, '127.0.0.1', () => resolve()))
+  const addr = peer.address()
+  const port = typeof addr === 'object' && addr ? addr.port : 0
+  try {
+    const host = mockHost({
+      settings: { ...REPLY_SETTINGS, syncPeers: `http://127.0.0.1:${port}` },
+      results: { ...REPLY_RESULTS, 'notifications.show': { delivered: true } }
+    })
+    worker = await mountWorker(main, { host })
+    const added = (await worker.request('inbox.add', { dedupeKey: 'peer', title: 'Ask', level: 'info' })) as InboxSnapshot
+    await worker.request('inbox.setRead', { id: added.notes[0].id, read: true })
+    const before = host.callsOf('notifications.show').length
+
+    const snap = (await worker.request('inbox.sync')) as InboxSnapshot
+    assert.equal(snap.notes[0].read, false)
+    assert.deepEqual(snap.notes[0].replies?.map((r) => r.id), ['reply_peer'])
+    assert.deepEqual(host.callsOf('notifications.show').slice(before), [{ title: 'Reply: Ask', body: 'Answered over there' }])
+  } finally {
+    await new Promise<void>((resolve) => peer.close(() => resolve()))
+  }
 })

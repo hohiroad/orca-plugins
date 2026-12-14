@@ -4,8 +4,11 @@ import {
   type InboxNote,
   type NewReplyInput,
   type NoteReply,
+  type NoteSource,
   type ReplyIngestResult
 } from '../protocol.ts'
+
+const REPLAYED_SOURCES = new Set<NoteSource>(['file', 'ssh', 'marker'])
 import { matchWorkspace, type WorkspaceEntry } from './workspace-match.ts'
 
 export const MAX_REPLIES_PER_NOTE = 100
@@ -274,6 +277,10 @@ export interface AiReplyApplied {
  * archive) so the user sees it. Level, title and body stay as they are. A reply id the thread
  * already holds changes nothing, so a JSONL line read again on every poll cannot undo the user's
  * Mark read.
+ *
+ * The stored time is the sender's, moved to just after the thread's newest entry when it is not
+ * later: user replies carry this machine's clock and answers the sender's, and an answer must not
+ * sort above the question it answers.
  */
 export function applyAiReply(
   notes: readonly InboxNote[],
@@ -291,19 +298,23 @@ export function applyAiReply(
   if (idx < 0) return unchanged({ outcome: 'not_found' })
 
   const prev = notes[idx]
-  const at = validTimestamp(input.at) ?? now
+  const sentAt = validTimestamp(input.at)
   const id =
-    cleanReplyString(input.id, 80) ??
-    derivedReplyId({ noteId, noteKey, at: validTimestamp(input.at) ?? undefined, text })
-  const reply: NoteReply = { id, from: 'ai', at, text }
-  const by = cleanReplyString(input.by, MAX_REPLY_BY_LENGTH)
-  if (by !== undefined) reply.by = by
-
-  const replies = mergeReplies(prev.replies, [reply])
-  // Already in the thread, or older than everything a full thread keeps (it was trimmed before).
-  if (prev.replies?.some((r) => r.id === id) || !replies.some((r) => r.id === id)) {
+    cleanReplyString(input.id, 80) ?? derivedReplyId({ noteId, noteKey, at: sentAt ?? undefined, text })
+  const thread = prev.replies ?? []
+  if (thread.some((r) => r.id === id)) return unchanged({ outcome: 'duplicate', noteId: prev.id, replyId: id })
+  // A re-read line older than everything a full thread keeps was trimmed from it before; taking it
+  // again would mark the note unread on every poll. HTTP posts are never re-read, so they always land.
+  const polled = input.source !== undefined && REPLAYED_SOURCES.has(input.source)
+  if (polled && sentAt !== null && thread.length >= MAX_REPLIES_PER_NOTE && sentAt < thread[0].at) {
     return unchanged({ outcome: 'duplicate', noteId: prev.id, replyId: id })
   }
+
+  const newest = thread.length > 0 ? thread[thread.length - 1].at : 0
+  const reply: NoteReply = { id, from: 'ai', at: Math.max(sentAt ?? now, newest + 1), text }
+  const by = cleanReplyString(input.by, MAX_REPLY_BY_LENGTH)
+  if (by !== undefined) reply.by = by
+  const replies = mergeReplies(thread, [reply])
 
   const note: InboxNote = { ...prev, replies, read: false, archived: false, updatedAt: now }
   const next = [...notes]

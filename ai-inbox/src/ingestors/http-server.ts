@@ -13,7 +13,9 @@ import type {
 import { parseRawNoteObject, parseRawReplyObject } from '../core/parser.ts'
 
 const MAX_BODY_BYTES = 64 * 1024
-const MAX_SYNC_BODY_BYTES = 512 * 1024
+// A full thread is up to 100 replies of 4000 characters, so a few busy notes outgrow a smaller limit
+// and one 413 would stop all sync with that peer. Sync needs the peer token off loopback.
+const MAX_SYNC_BODY_BYTES = 8 * 1024 * 1024
 const VALID_STATUSES = new Set<NoteQueryStatus>([
   'active',
   'unread',
@@ -213,7 +215,7 @@ export function startHttpReceiver(options: HttpReceiverOptions): Promise<HttpRec
         // The endpoint already says what this is; the body need not repeat `"type": "reply"`.
         const reply =
           parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-            ? parseRawReplyObject({ ...(parsed as Record<string, unknown>), type: 'reply' })
+            ? parseRawReplyObject({ ...(parsed as Record<string, unknown>), type: 'reply' }, 'http')
             : null
         if (!reply) {
           sendJson(res, 400, { ok: false, error: 'invalid_reply_payload' })

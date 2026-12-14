@@ -84,7 +84,7 @@ export function isReplyRecord(raw: unknown): boolean {
  * Reads an agent's thread answer. Line breaks in the text are kept: replies render as Markdown.
  * The send time is the sender's (`at`, `createdAt` or `ts`).
  */
-export function parseRawReplyObject(raw: unknown): NewReplyInput | null {
+export function parseRawReplyObject(raw: unknown, source?: NoteSource): NewReplyInput | null {
   if (!isReplyRecord(raw)) return null
   const obj = raw as Record<string, unknown>
   const text = [obj.text, obj.body].find((v): v is string => typeof v === 'string' && v.trim() !== '')
@@ -97,7 +97,8 @@ export function parseRawReplyObject(raw: unknown): NewReplyInput | null {
     noteKey,
     text,
     at: toNumberOrUndefined(obj.at) ?? toNumberOrUndefined(obj.createdAt) ?? toNumberOrUndefined(obj.ts),
-    by: toStringOrUndefined(obj.by) ?? toStringOrUndefined(obj.agent)
+    by: toStringOrUndefined(obj.by) ?? toStringOrUndefined(obj.agent),
+    source
   }
 }
 
@@ -130,7 +131,7 @@ export function parseJsonlRecords(
     try {
       const parsed = JSON.parse(line)
       if (isReplyRecord(parsed)) {
-        const reply = parseRawReplyObject(parsed)
+        const reply = parseRawReplyObject(parsed, source)
         if (reply) replies.push(reply)
         continue
       }
@@ -179,7 +180,7 @@ export function extractTerminalRecords(
       try {
         const parsed = JSON.parse(payload)
         if (isReplyRecord(parsed)) {
-          const reply = parseRawReplyObject(parsed)
+          const reply = parseRawReplyObject(parsed, 'marker')
           if (reply) replies.push(reply)
           continue
         }

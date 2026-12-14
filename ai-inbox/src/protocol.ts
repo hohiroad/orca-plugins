@@ -33,6 +33,8 @@ export interface NewReplyInput {
   text: string
   at?: number
   by?: string
+  /** Where it came from; file, ssh and marker lines are read again on every poll. */
+  source?: NoteSource
 }
 
 export type ReplyOutcome = 'added' | 'duplicate' | 'not_found' | 'invalid'
