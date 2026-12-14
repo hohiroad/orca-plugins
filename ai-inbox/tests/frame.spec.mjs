@@ -6,7 +6,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { MARKDOWN_TAGS, decodeEntities, renderMarkdown, renderMarkdownCached } from '../src/frame/markdown.ts'
-import { escapeHtml, h, isAllowedAttr, isSafeHref, patch, toHtml } from '../src/frame/vdom.ts'
+import { escapeHtml, h, isAllowedAttr, isSafeHref, patch, stablePositions, toHtml } from '../src/frame/vdom.ts'
 import { replyKeyAction, titleKeyAction } from '../src/frame/keys.ts'
 import { createActions } from '../src/frame/actions.ts'
 import { createStore, emptyText, hostOptions, initialState, relativeTime, visibleNotes, EMPTY_SNAPSHOT } from '../src/frame/state.ts'
@@ -39,6 +39,15 @@ function textOf(node) {
 
 function find(node, pred) {
   return findAll(node, pred)[0] ?? null
+}
+
+/** The fake DOM's elements under `node` that match. */
+function domAll(node, pred, out = []) {
+  for (const c of node.childNodes) {
+    if (c.nodeType === 1 && pred(c)) out.push(c)
+    domAll(c, pred, out)
+  }
+  return out
 }
 
 const byLabel = (label) => (n) => n.attrs['aria-label'] === label
@@ -272,6 +281,7 @@ class FakeNode {
     this._text = v
   }
   insertBefore(node, ref) {
+    if (node.parentNode === this) this.moves?.push(['insertBefore', node])
     if (node.parentNode) node.parentNode.removeChild(node)
     const at = ref === null ? this.childNodes.length : this.childNodes.indexOf(ref)
     assert.ok(at >= 0, 'insertBefore: reference is not a child')
@@ -289,8 +299,9 @@ class FakeNode {
 }
 
 class FakeElement extends FakeNode {
-  constructor(tag, log) {
+  constructor(tag, log, moves) {
     super(1)
+    this.moves = moves
     this.tagName = tag.toUpperCase()
     this.attributes = {}
     this.listeners = {}
@@ -318,13 +329,26 @@ class FakeElement extends FakeNode {
   }
 }
 
-function fakeDocument() {
+function fakeDocument(options = {}) {
   const log = []
+  const moves = []
   return {
     log,
+    moves,
     created: [],
     createElement(tag) {
-      const el = new FakeElement(tag, log)
+      const el = new FakeElement(tag, log, moves)
+      if (options.moveBefore) {
+        // Like Chromium's: only for a node already in this parent, and it keeps the node's state.
+        el.moveBefore = function (node, ref) {
+          assert.equal(node.parentNode, this, 'moveBefore: not a child')
+          moves.push(['moveBefore', node])
+          this.childNodes.splice(this.childNodes.indexOf(node), 1)
+          const at = ref === null ? this.childNodes.length : this.childNodes.indexOf(ref)
+          assert.ok(at >= 0, 'moveBefore: reference is not a child')
+          this.childNodes.splice(at, 0, node)
+        }
+      }
       this.created.push(el)
       return el
     },
@@ -411,11 +435,91 @@ test('dom: handlers are swapped in place, a select gets its value after its opti
   assert.deepEqual(seen, ['second'])
   assert.equal(el.listeners.change.length, 1, 'one listener, current handler')
 
-  const shared = h('p', null, 'same')
+  // A reused tree is not walked again: a field inside keeps what the person typed.
+  const shared = h('p', null, h('input', { props: { value: 'cached' } }))
   patch(doc, root, h('div', null, shared))
+  const input = root.childNodes[0].childNodes[0].childNodes[0]
+  input._value = 'typed'
   const created = doc.created.length
+  doc.log.length = 0
   patch(doc, root, h('div', null, shared))
   assert.equal(doc.created.length, created)
+  assert.deepEqual(doc.log, [], 'nothing written into the reused tree')
+  // The same shape as a new tree is walked, and its value is written back.
+  patch(doc, root, h('div', null, h('p', null, h('input', { props: { value: 'cached' } }))))
+  assert.deepEqual(doc.log, [['value', 'INPUT', 'cached']])
+})
+
+test('dom: attributes that leave the tree are removed, and only value, checked and disabled are set as properties', { timeout: 10_000 }, () => {
+  const doc = fakeDocument()
+  const root = doc.createElement('div')
+  patch(doc, root, h('button', { attrs: { title: 'Pin', class: 'btn', 'aria-label': 'Pin' } }))
+  const el = root.childNodes[0]
+  assert.deepEqual(el.attributes, { title: 'Pin', class: 'btn', 'aria-label': 'Pin' })
+  patch(doc, root, h('button', { attrs: { class: 'btn' } }))
+  assert.deepEqual(el.attributes, { class: 'btn' })
+
+  patch(doc, root, h('input', { props: { value: 'v', checked: true, disabled: true, innerHTML: '<b>', title: 'x' } }))
+  const input = root.childNodes[0]
+  assert.equal(input.value, 'v')
+  assert.equal(input.checked, true)
+  assert.equal(input.disabled, true)
+  assert.equal(input.innerHTML, undefined)
+  assert.equal(input.title, undefined)
+})
+
+test('dom: only children that changed order move, so a field being typed in keeps its focus', { timeout: 10_000 }, () => {
+  assert.deepEqual([...stablePositions([0, 1, 2, 3])].sort(), [0, 1, 2, 3])
+  assert.deepEqual([...stablePositions([3, 0, 1, 2])].sort(), [1, 2, 3])
+  assert.deepEqual([...stablePositions([-1, 0, -1, 1])].sort(), [1, 3])
+  assert.deepEqual([...stablePositions([])], [])
+
+  // Without moveBefore: moving the last of four up moves that one node only.
+  const plain = fakeDocument()
+  const list = (ids) => h('div', null, ids.map((id) => h('article', { key: id }, id)))
+  const rootA = plain.createElement('div')
+  patch(plain, rootA, list(['a', 'b', 'c', 'd']))
+  const box = rootA.childNodes[0]
+  const [a, b, c, d] = box.childNodes
+  plain.moves.length = 0
+  patch(plain, rootA, list(['d', 'a', 'b', 'c']))
+  assert.deepEqual(box.childNodes, [d, a, b, c])
+  assert.deepEqual(plain.moves, [['insertBefore', d]])
+
+  // Every order comes out right, with and without moveBefore, with nodes added and removed.
+  for (const moveBefore of [false, true]) {
+    const doc = fakeDocument({ moveBefore })
+    const root = doc.createElement('div')
+    let seed = 7
+    const rand = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648
+    for (let round = 0; round < 200; round++) {
+      const ids = ['a', 'b', 'c', 'd', 'e', 'f', 'g'].filter(() => rand() < 0.7).sort(() => rand() - 0.5)
+      patch(doc, root, list(ids))
+      assert.deepEqual(root.childNodes[0].childNodes.map((n) => n.textContent), ids, `${moveBefore} ${ids}`)
+    }
+  }
+
+  // The note being replied to moves up (an answer marked it unread): it moves with moveBefore,
+  // which keeps the focus and composition in its reply box, never with insertBefore.
+  const doc = fakeDocument({ moveBefore: true })
+  const root = doc.createElement('div')
+  const older = note({ id: 'note_a', title: 'A', read: true, createdAt: NOW - 3_600_000 })
+  const newer = note({ id: 'note_b', title: 'B', read: true, createdAt: NOW - 60_000 })
+  const target = { ok: true, terminalId: 'term_7', message: 'api · term_7 · local', verified: true }
+  const v = viewWith({ tab: 'all', snapshot: snapshot([newer, older]), replyNoteId: 'note_a', replyTarget: target, replyDraft: 'にほ' })
+  patch(doc, root, v.tree())
+  const articles = () => domAll(root, (x) => x.tagName === 'ARTICLE')
+  const articleA = articles().find((x) => x.attributes['data-note'] === 'note_a')
+  assert.equal(articles()[1], articleA, 'A starts second')
+  const box2 = domAll(articleA, (x) => x.tagName === 'TEXTAREA')[0]
+  assert.ok(box2, 'reply box inside note A')
+  doc.moves.length = 0
+  v.store.set({ snapshot: snapshot([{ ...older, read: false }, newer]) })
+  patch(doc, root, v.tree())
+  assert.equal(articles()[0], articleA, 'A is first now')
+  assert.equal(domAll(articleA, (x) => x.tagName === 'TEXTAREA')[0], box2, 'same reply box')
+  assert.ok(doc.moves.length > 0)
+  assert.deepEqual(doc.moves.filter(([how]) => how === 'insertBefore'), [], 'no connected node moved with insertBefore')
 })
 
 // ---------------------------------------------------------------------------------------------
@@ -444,6 +548,7 @@ test('keys: Enter sends, Shift+Enter is a new line, nothing during an IME compos
   assert.equal(titleKeyAction({ key: 'Enter', keyCode: 229 }), 'ignore')
   assert.equal(titleKeyAction({ key: 'Enter' }, true), 'ignore')
   assert.equal(titleKeyAction({ key: 'Enter', shiftKey: true }), 'ignore')
+  assert.equal(titleKeyAction({ key: 'Enter', altKey: true }), 'ignore')
   assert.equal(titleKeyAction({ key: 'x' }), 'ignore')
 })
 
@@ -696,10 +801,21 @@ test('view: the reply form shows its destination, its warnings and its failures'
 test('view: Enter in the new note title saves it, except while composing', { timeout: 10_000 }, async () => {
   const v = viewWith({ composeOpen: true }, { 'inbox.add': snapshot([]) })
   const title = () => find(v.tree(), byLabel('Title'))
-  const composingEv = keyEvent('Enter', { isComposing: true, value: 'たいとる' })
-  title().on.keydown(composingEv)
-  assert.equal(composingEv.defaultPrevented, false)
-  const ev = keyEvent('Enter', { value: 'たいとる' })
+  for (const over of [{ isComposing: true }, { keyCode: 229 }, { altKey: true }, { shiftKey: true }]) {
+    const ev = keyEvent('Enter', { ...over, value: 'たいとる' })
+    title().on.keydown(ev)
+    assert.equal(ev.defaultPrevented, false, JSON.stringify(over))
+  }
+  // Between compositionstart and compositionend, Enter confirms the conversion and saves nothing.
+  const field = { value: 'たいとる' }
+  title().on.compositionstart({ target: field })
+  const during = keyEvent('Enter', { target: field, value: 'たいとる' })
+  title().on.keydown(during)
+  assert.equal(during.defaultPrevented, false)
+  await new Promise((r) => setImmediate(r))
+  assert.deepEqual(v.bridge.calls, [])
+  title().on.compositionend({ target: field })
+  const ev = keyEvent('Enter', { target: field, value: 'たいとる' })
   title().on.keydown(ev)
   assert.equal(ev.defaultPrevented, true)
   await new Promise((r) => setImmediate(r))
@@ -825,11 +941,93 @@ test('view: the thread shows answers as Markdown and the user\'s replies as plai
   assert.equal(prevented, true)
   await new Promise((r) => setImmediate(r))
   assert.deepEqual(v.bridge.opened, ['https://docs.example'])
+  // A middle click on a link opens it through Orca too, never as a new window from the frame.
+  let middlePrevented = false
+  host.on.auxclick({ button: 1, target: { closest: () => ({ getAttribute: () => 'https://other.example' }) }, preventDefault: () => (middlePrevented = true) })
+  assert.equal(middlePrevented, true)
+  await new Promise((r) => setImmediate(r))
+  assert.deepEqual(v.bridge.opened, ['https://docs.example', 'https://other.example'])
   // A click that is not on a link is left alone.
   let otherPrevented = false
   host.on.click({ target: { closest: () => null }, preventDefault: () => (otherPrevented = true) })
   assert.equal(otherPrevented, false)
 })
+
+// ---------------------------------------------------------------------------------------------
+// The page: main.ts with a stand-in orca and document
+
+/** Imports a fresh main.ts against a stand-in page. The page globals stay until `restore()`,
+ *  because main.ts renders again on later microtasks. */
+async function loadMain(tag, { shell }) {
+  const doc = fakeDocument()
+  const root = doc.createElement('div')
+  let fallbackRemoved = false
+  doc.getElementById = (id) => (id === 'root' ? root : id === 'fallback' ? { remove: () => (fallbackRemoved = true) } : null)
+  const bridge = fakeBridge({ 'inbox.snapshot': snapshot([]) }, { shell: false })
+  const pushes = {}
+  const intervals = []
+  const saved = { orca: globalThis.orca, document: globalThis.document, setInterval: globalThis.setInterval }
+  globalThis.document = doc
+  globalThis.setInterval = (fn, ms) => intervals.push([fn, ms])
+  globalThis.orca = {
+    plugin: { request: (name, input) => bridge.request(name, input), on: (event, fn) => (pushes[event] = fn) },
+    shell: shell ? { openExternal: async (url) => bridge.opened.push(url) } : undefined
+  }
+  const restore = () => Object.assign(globalThis, saved)
+  try {
+    await import(`../src/frame/main.ts?${tag}`)
+  } catch (error) {
+    restore()
+    throw error
+  }
+  const settle = () => new Promise((r) => setImmediate(r))
+  await settle()
+  return { root, bridge, pushes, intervals, settle, restore, fallbackRemoved: () => fallbackRemoved }
+}
+
+test('page: loads the inbox, shows worker pushes, and opens links through Orca only when it can', { timeout: 10_000 }, async () => {
+  const page = await loadMain('desktop', { shell: true })
+  try {
+    await checkDesktopPage(page)
+  } finally {
+    page.restore()
+  }
+  const bare = await loadMain('no-shell', { shell: false })
+  try {
+    await checkBrowserlessLinks(bare)
+  } finally {
+    bare.restore()
+  }
+})
+
+const linkTarget = { closest: () => ({ getAttribute: () => 'https://docs.example' }) }
+
+async function checkDesktopPage(page) {
+  assert.equal(page.fallbackRemoved(), true)
+  assert.deepEqual(page.bridge.calls, [['inbox.snapshot']])
+  assert.deepEqual(page.intervals.map(([, ms]) => ms), [30_000])
+  assert.deepEqual(Object.keys(page.pushes), ['inbox.updated'])
+
+  page.pushes['inbox.updated'](snapshot([note({ id: 'note_pushed', body: 'See [docs](https://docs.example)' })]))
+  await page.settle()
+  const cards = domAll(page.root, (x) => x.tagName === 'ARTICLE')
+  assert.deepEqual(cards.map((x) => x.attributes['data-note']), ['note_pushed'])
+
+  const host = domAll(page.root, (x) => x.attributes.class === 'md-host')[0]
+  host.dispatch('click', { target: linkTarget, preventDefault() {} })
+  await page.settle()
+  assert.deepEqual(page.bridge.opened, ['https://docs.example'])
+}
+
+/** Without Orca's shell the link stays shut and the panel says why. */
+async function checkBrowserlessLinks(bare) {
+  bare.pushes['inbox.updated'](snapshot([note({ id: 'note_pushed', body: 'See [docs](https://docs.example)' })]))
+  await bare.settle()
+  domAll(bare.root, (x) => x.attributes.class === 'md-host')[0].dispatch('click', { target: linkTarget, preventDefault() {} })
+  await bare.settle()
+  assert.deepEqual(bare.bridge.opened, [])
+  assert.match(bare.root.textContent, /Links open only in the Orca desktop app\./)
+}
 
 // ---------------------------------------------------------------------------------------------
 // State

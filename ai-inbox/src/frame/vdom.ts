@@ -140,6 +140,8 @@ export interface MiniNode {
   readonly childNodes: ArrayLike<MiniNode>
   parentNode: MiniNode | null
   insertBefore(node: MiniNode, ref: MiniNode | null): unknown
+  /** Chromium's state-keeping move: focus, IME composition and selection stay with the node. */
+  moveBefore?(node: MiniNode, ref: MiniNode | null): unknown
   removeChild(node: MiniNode): unknown
 }
 export interface MiniElement extends MiniNode {
@@ -235,28 +237,72 @@ function sameKind(m: Mounted, v: VNode): boolean {
   return m.vnode.tag === v.tag && m.vnode.key === v.key
 }
 
+/**
+ * Positions in `seq` (ignoring -1) that form a longest increasing run. Those children are already
+ * in order relative to each other, so they stay where they are and only the rest move.
+ */
+export function stablePositions(seq: readonly number[]): Set<number> {
+  const tails: number[] = []
+  const prev = new Array<number>(seq.length).fill(-1)
+  seq.forEach((value, i) => {
+    if (value < 0) return
+    let lo = 0
+    let hi = tails.length
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (seq[tails[mid]] < value) lo = mid + 1
+      else hi = mid
+    }
+    if (lo > 0) prev[i] = tails[lo - 1]
+    tails[lo] = i
+  })
+  const keep = new Set<number>()
+  for (let i = tails.length ? tails[tails.length - 1] : -1; i >= 0; i = prev[i]) keep.add(i)
+  return keep
+}
+
+function place(parent: MiniNode, node: MiniNode, ref: MiniNode | null): void {
+  // Moving a connected element with insertBefore takes it out and back in, which blurs a focused
+  // field inside it and ends an IME composition. moveBefore keeps that state.
+  if (node.parentNode === parent && typeof parent.moveBefore === 'function') {
+    try {
+      parent.moveBefore(node, ref)
+      return
+    } catch {
+      // Fall through: insertBefore still puts it in the right place.
+    }
+  }
+  parent.insertBefore(node, ref)
+}
+
 function patchChildren(doc: MiniDocument, parent: MiniNode, old: Mounted[], next: readonly VNode[]): Mounted[] {
-  const byKey = new Map<string, Mounted>()
-  old.forEach((m, i) => byKey.set(keyOf(m.vnode, i), m))
+  const byKey = new Map<string, { m: Mounted; at: number }>()
+  old.forEach((m, i) => byKey.set(keyOf(m.vnode, i), { m, at: i }))
   const result: Mounted[] = []
+  const oldAt: number[] = []
   next.forEach((v, i) => {
     const k = keyOf(v, i)
     const found = byKey.get(k)
-    if (found && sameKind(found, v)) {
+    if (found && sameKind(found.m, v)) {
       byKey.delete(k)
-      result.push(update(doc, found, v))
+      result.push(update(doc, found.m, v))
+      oldAt.push(found.at)
     } else {
       result.push(create(doc, v))
+      oldAt.push(-1)
     }
   })
-  for (const m of byKey.values()) {
+  for (const { m } of byKey.values()) {
     if (m.node.parentNode === parent) parent.removeChild(m.node)
   }
-  // Put each node in place, moving only the ones that are not already where they belong.
-  result.forEach((m, i) => {
-    const at = parent.childNodes[i] ?? null
-    if (at !== m.node) parent.insertBefore(m.node, at)
-  })
+  // From the end, place new nodes and the reused ones that changed order; the rest stay put.
+  const keep = stablePositions(oldAt)
+  let ref: MiniNode | null = null
+  for (let i = result.length - 1; i >= 0; i--) {
+    const node = result[i].node
+    if (!keep.has(i) || node.parentNode !== parent) place(parent, node, ref)
+    ref = node
+  }
   return result
 }
 

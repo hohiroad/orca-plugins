@@ -13,7 +13,7 @@
   "homepage": "https://github.com/hohiroad/orca-plugins",
   "license": "MIT",
   "engines": {
-    "orca": ">=1.4.259"
+    "orca": ">=1.4.291"
   },
   "pluginApi": 1,
   "main": "src/worker.ts",
@@ -33,7 +33,8 @@
         "id": "inbox",
         "title": "AI Inbox",
         "icon": "bell",
-        "entry": "src/frame/index.html"
+        "entry": "src/frame/index.html",
+        "whenHidden": "keep"
       }
     ],
     "statusBarItems": [

@@ -155,6 +155,8 @@ The panel (`src/frame/`) is plain TypeScript modules that Orca's desktop app tra
 - **Its own Content-Security-Policy**, on top of Orca's: scripts and styles only from the plugin folder, no connections (`connect-src 'none'`), no frames, objects, forms or base URL. Inline styles stay allowed because Orca rewrites its theme variables in an inline style element.
 - **Markdown** (note bodies and agent answers) is tokenised by [marked](https://github.com/markedjs/marked) 18.4.1, vendored unchanged in `src/frame/vendor/` with its license; a test pins its SHA-256. The panel turns the tokens into a tree of allowed elements and builds the page with `createElement` and text nodes only (never `innerHTML`): raw HTML in the source is shown as text, links keep only `http`, `https` and `mailto` (relative and `//host` links stay text), and images show their alt text.
 - **Light and dark** follow Orca: colours, radius and fonts come from Orca's `--orca-*` theme variables.
+- **A draft survives switching sidebar tabs.** The panel asks Orca to keep its page while hidden (`whenHidden: "keep"`, Orca 1.4.291 or later), so a half-written reply or note is still there when you come back. Orca may still close a hidden page to make room, so a very old hidden draft can be lost.
+- **Typing is not interrupted by updates.** A worker push re-renders by key, and a note that moves in the list is moved with the browser's state-keeping move, so the reply box keeps its focus, caret and IME conversion.
 
 ### Teaching AI Agents to Use It
 Copy `skills/ai-inbox/SKILL.md` into your agent skills folder (e.g. `~/.agents/skills/ai-inbox/SKILL.md`).

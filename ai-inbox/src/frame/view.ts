@@ -39,21 +39,25 @@ function fieldValue(e: Event): string {
   return typeof t?.value === 'string' ? t.value : ''
 }
 
-/** A click on a Markdown link opens it through Orca, never in the frame. */
+/** A click on a Markdown link (any button, any modifier) opens it through Orca, never in the frame. */
+function onMarkdownClick(e: Event, actions: Actions): void {
+  const target = e.target as { closest?: (s: string) => { getAttribute(n: string): string | null } | null } | null
+  const link = target?.closest?.('a[href]')
+  if (!link) return
+  e.preventDefault()
+  const href = link.getAttribute('href')
+  if (href) void actions.openLink(href)
+}
+
 function markdownBlock(source: string, actions: Actions): VElement {
   return h(
     'div',
     {
       class: 'md-host',
       on: {
-        click: (e: Event) => {
-          const target = e.target as { closest?: (s: string) => { getAttribute(n: string): string | null } | null } | null
-          const link = target?.closest?.('a[href]')
-          if (!link) return
-          e.preventDefault()
-          const href = link.getAttribute('href')
-          if (href) void actions.openLink(href)
-        }
+        click: (e: Event) => onMarkdownClick(e, actions),
+        // A middle click would otherwise ask the frame to open a new window.
+        auxclick: (e: Event) => onMarkdownClick(e, actions)
       }
     },
     renderMarkdownCached(source)
