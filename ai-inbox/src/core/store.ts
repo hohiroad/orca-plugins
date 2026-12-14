@@ -8,6 +8,7 @@ import type {
   NotifyThreshold
 } from '../protocol.ts'
 import { normalizePathVariants } from './workspace-match.ts'
+import { normalizeReplies } from './reply.ts'
 
 const VALID_LEVELS = new Set<NoteLevel>(['info', 'warn', 'blocker', 'done'])
 const VALID_SOURCES = new Set<NoteSource>(['http', 'file', 'ssh', 'marker', 'agent-event', 'manual'])
@@ -185,6 +186,8 @@ export function deserializeNotes(raw: unknown): InboxNote[] {
     if (!created) continue
     created.read = Boolean(obj.read)
     created.archived = Boolean(obj.archived)
+    const replies = normalizeReplies(obj.replies)
+    if (replies.length > 0) created.replies = replies
     if (typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt)) {
       created.updatedAt = obj.updatedAt
     }

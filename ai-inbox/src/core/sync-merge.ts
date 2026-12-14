@@ -1,5 +1,6 @@
 import type { InboxNote, PeerSyncPayload } from '../protocol.ts'
 import { deserializeNotes, pruneNotes } from './store.ts'
+import { mergeReplies } from './reply.ts'
 
 const TOMBSTONE_TTL_MS = 14 * 24 * 60 * 60 * 1000
 const MAX_TOMBSTONES = 1000
@@ -34,8 +35,13 @@ export function recordDeletedIds(
   return deserializeDeleted(next, now)
 }
 
+function replyIds(note: InboxNote): string {
+  return (note.replies ?? []).map((r) => r.id).join(',')
+}
+
 function notesEqual(a: InboxNote, b: InboxNote): boolean {
   return (
+    replyIds(a) === replyIds(b) &&
     a.id === b.id &&
     a.updatedAt === b.updatedAt &&
     a.read === b.read &&
@@ -117,8 +123,11 @@ export function mergePeerState(
       if (rn.dedupeKey) idByDedupeKey.set(rn.dedupeKey, rn.id)
       addedNotes.push(rn)
     } else {
-      const winner = pickNewerNote(existing, rn)
-      byId.set(targetId, { ...winner, id: targetId })
+      const winner: InboxNote = { ...pickNewerNote(existing, rn), id: targetId }
+      // Replies are append-only, so a newer read/pin change from the peer must not drop them.
+      const replies = mergeReplies(existing.replies, rn.replies)
+      if (replies.length > 0) winner.replies = replies
+      byId.set(targetId, winner)
     }
   }
 
