@@ -1596,3 +1596,23 @@ test('sender read: replayed polled lines never override a newer send or the user
   assert.equal(notes[0].read, false)
   assert.equal(notes[0].title, 'Build finished')
 })
+
+test('sender read: SSH-pulled and terminal-marker lines are replays too, through their real parsers', () => {
+  const sources = {
+    ssh: (lines) => parseJsonlNotes(lines.map((l) => JSON.stringify(l)).join('\n'), 'ssh', { hostId: 'ssh:dev-box' }),
+    marker: (lines) => extractTerminalMarkers(lines.map((l) => `[[ORCA_NOTE:${JSON.stringify(l)}]]`))
+  }
+  for (const [name, parse] of Object.entries(sources)) {
+    const lines = [{ key: `job-${name}`, title: 'Job', level: 'done', createdAt: 200 }]
+    const poll = (notes, now) => parse(lines).reduce((acc, input) => upsertNote(acc, input, 20, now).notes, notes)
+    let notes = poll([], 1000)
+    assert.equal(notes[0].source, name)
+    assert.equal(notes[0].read, true, name)
+    assert.equal(notes[0].lastSentAt, 200, name)
+
+    notes = setNoteField(notes, notes[0].id, { read: false }, 1100)
+    notes = poll(notes, 1200)
+    assert.equal(notes[0].read, false, `${name}: Mark unread must survive a re-poll`)
+    assert.equal(notes[0].lastSentAt, 200, name)
+  }
+})
