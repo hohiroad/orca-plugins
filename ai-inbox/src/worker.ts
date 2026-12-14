@@ -232,7 +232,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     orca.panels.post('inbox.updated', snapshot)
 
     for (const item of notifyNewNotes) {
-      if (!shouldNotify(item.level, settings.notifyOnPriority)) continue
+      if (item.read || !shouldNotify(item.level, settings.notifyOnPriority)) continue
       try {
         const prefix = item.hostLabel && item.hostLabel !== 'local' ? `[${item.hostLabel}] ` : ''
         await orca.host.call('notifications.show', {
@@ -359,6 +359,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     let updatedCount = 0
     let deduplicatedCount = 0
     let suppressedCount = 0
+    let bookkept = false
     const newlyAdded: InboxNote[] = []
     const results: IngestItemResult[] = []
 
@@ -366,6 +367,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       const enriched = enrichNoteWithWorkspace(raw, workspaces)
       const res = upsertNote(notes, enriched, settings.maxItems)
       notes = res.notes
+      if (res.updated) bookkept = true
       results.push({
         outcome: res.outcome,
         id: res.added?.id,
@@ -384,8 +386,10 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
     }
 
-    if (addedCount > 0 || updatedCount > 0) {
-      await persistAndBroadcast(newlyAdded)
+    if (addedCount > 0 || updatedCount > 0 || bookkept) {
+      // A later line in the same batch may have marked a new note read; notify on its final state.
+      const finalAdded = newlyAdded.map((n) => notes.find((x) => x.id === n.id) ?? n)
+      await persistAndBroadcast(finalAdded)
     }
     return {
       added: addedCount,

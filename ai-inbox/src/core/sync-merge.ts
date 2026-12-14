@@ -42,6 +42,7 @@ function replyIds(note: InboxNote): string {
 function notesEqual(a: InboxNote, b: InboxNote): boolean {
   return (
     replyIds(a) === replyIds(b) &&
+    a.senderReadAt === b.senderReadAt &&
     a.id === b.id &&
     a.updatedAt === b.updatedAt &&
     a.read === b.read &&
@@ -127,6 +128,8 @@ export function mergePeerState(
       // Replies are append-only, so a newer read/pin change from the peer must not drop them.
       const replies = mergeReplies(existing.replies, rn.replies)
       if (replies.length > 0) winner.replies = replies
+      const senderReadAt = Math.max(existing.senderReadAt ?? 0, rn.senderReadAt ?? 0)
+      if (senderReadAt > 0) winner.senderReadAt = senderReadAt
       byId.set(targetId, winner)
     }
   }

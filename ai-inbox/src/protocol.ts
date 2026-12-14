@@ -37,6 +37,8 @@ export interface InboxNote {
   archived: boolean
   createdAt: number
   updatedAt: number
+  /** Send time (sender's clock) of the last sender read flag applied; stops polled lines re-applying it. */
+  senderReadAt?: number
   replies?: NoteReply[]
 }
 
@@ -58,6 +60,8 @@ export interface NewNoteInput {
   agent?: string
   tags?: string[]
   pinned?: boolean
+  /** Sender says no action is needed: create or mark the note read. Never un-reads; `reopen` wins. */
+  read?: boolean
   reopen?: boolean
   createdAt?: number
 }

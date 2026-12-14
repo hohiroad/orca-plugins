@@ -26,6 +26,7 @@ See [docs/architecture-diagram.html](./docs/architecture-diagram.html) for an in
    - Exports a read-only state snapshot (`~/.orca/ai-inbox-state.json`, including `read`, `pinned`, and `archived` flags) alongside `GET /notes`.
    - `bin/orca-inbox-list` lets any AI agent check what is already in the inbox before speaking up.
    - The store suppresses duplicate titles within the same workspace and never resurfaces already-read or archived notes unless `--reopen` is explicitly requested.
+   - A sender can say a note needs no action: `--read` (HTTP/JSONL field `read: true`) creates it already read, or marks a matching note read. It never makes a note unread; `--reopen` wins. See [Notes That Need No Action](#notes-that-need-no-action).
 5. **Multi-Desktop Bidirectional Sync (`POST /sync`)**
    - Sync notes and read/pinned/archived/deleted states bidirectionally between multiple Orca Desktop instances (e.g., Windows ↔ macOS over Tailscale) using LWW merge + deletion tombstones.
    - Configure **Settings → Plugins → AI Inbox → Orca Desktop Sync Peers** (e.g., `http://100.64.0.10:39421`) and set a shared `HTTP Bearer Token` on both machines.
@@ -83,6 +84,22 @@ orca-inbox-list --json
 ```bash
 orca-inbox-send --marker --level info --title "Tests green" --body "All 42 specs passed."
 ```
+
+### Notes That Need No Action
+
+```bash
+orca-inbox-send --read --title "Cache warmed" --body "Nothing to do."      # arrives already read
+orca-inbox-send --key nightly --level done --title "Nightly build passed"  # done implies read
+orca-inbox-send --key nightly --level done --reopen --title "Nightly build passed, see warnings"  # stays unread
+```
+
+- `--read` (or `"read": true` in the HTTP/JSONL body) creates the note already read. If a matching note already exists (same id or `--key`, or the same title in the same workspace), it is marked read. It is never made unread this way.
+- `--level done` implies read: a note sent or moved to `done` is a closed item. Add `--reopen` to make the user look at it.
+- `--reopen` always wins over `--read` and `done`: the note ends up unread.
+- These rules apply to notes a sender delivers: `orca-inbox-send`, `POST /notes`, the JSONL files (local and SSH pull), and terminal markers. The panel's own "Task finished" alerts (**Auto-Capture Completed Agents**) and notes you add by hand stay unread as before.
+- A note that arrives already read raises no desktop notification and does not count in the unread badge, the Unread tab, or `orca-inbox-list --status unread`.
+- JSONL files, SSH pull and terminal output are read again on every sync. A read flag from those lines applies once per send time (`createdAt`, set by `orca-inbox-send`; a line without it applies only when its content is new to the note). An old line therefore does not close a note again after you choose **Mark unread**. `POST /notes` is never replayed, so every post with `read` applies.
+- Matching follows the usual dedupe rules. A `--read` or `done` send without `--key` can therefore close an existing note with the same title in the same workspace, including one the plugin captured from an agent. Pass `--key` to target one note.
 
 ### Teaching AI Agents to Use It
 Copy `skills/ai-inbox/SKILL.md` into your agent skills folder (e.g. `~/.agents/skills/ai-inbox/SKILL.md`).

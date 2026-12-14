@@ -130,6 +130,60 @@ test('adds manual note, marks read, and archives cleanly', async () => {
   assert.deepEqual(worker.refusals, [])
 })
 
+test('sender-read and done notes from the inbox file arrive read, without a notification, and stay unread once the user reopens them', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-inbox-sender-read-'))
+  const file = path.join(dir, 'ai-inbox.jsonl')
+  const line = (obj: Record<string, unknown>) => `${JSON.stringify({ createdAt: Date.now(), ...obj })}\n`
+  try {
+    await fs.writeFile(
+      file,
+      line({ key: 'ack', title: 'Nothing to do', level: 'blocker', read: true }) +
+        line({ key: 'job', title: 'Job finished', level: 'done' }) +
+        line({ key: 'look', title: 'Finished, please look', level: 'done', reopen: true }) +
+        line({ key: 'review', title: 'Please review', level: 'warn' }) +
+        line({ key: 'later', title: 'Build', level: 'warn', createdAt: Date.now() - 60_000 }) +
+        line({ key: 'later', title: 'Build', level: 'done', createdAt: Date.now() - 30_000 }) +
+        `${JSON.stringify({ key: 'nostamp', title: 'Hand written', level: 'done' })}\n`
+    )
+    const host = mockHost({
+      settings: { ...REPLY_SETTINGS, localInboxFile: file, notifyOnPriority: 'all', scanTerminalMarkers: false },
+      results: {
+        'workspace.list': { workspaces: [], truncated: false },
+        'notifications.show': { delivered: true },
+        'statusBar.update': { ok: true }
+      }
+    })
+    worker = await mountWorker(main, { host })
+
+    const snap = (await worker.request('inbox.sync')) as InboxSnapshot
+    const readByKey = Object.fromEntries(snap.notes.map((n) => [n.dedupeKey, n.read]))
+    assert.deepEqual(readByKey, { ack: true, job: true, look: false, review: false, later: true, nostamp: true })
+    assert.equal(snap.unreadCount, 2)
+    assert.equal(snap.blockerCount, 0)
+    const notified = host.callsOf('notifications.show').map((c) => (c as { title: string }).title)
+    assert.deepEqual(notified.sort(), ['Finished, please look', 'Please review'])
+
+    // The user reopens done notes; the same old lines read again on the next sync must not close them.
+    for (const key of ['job', 'later', 'nostamp']) {
+      const id = snap.notes.find((n) => n.dedupeKey === key)?.id
+      assert.ok(id)
+      await worker.request('inbox.setRead', { id, read: false })
+    }
+    const resynced = (await worker.request('inbox.sync')) as InboxSnapshot
+    const reopened = resynced.notes.filter((n) => ['job', 'later', 'nostamp'].includes(n.dedupeKey ?? ''))
+    assert.deepEqual(reopened.map((n) => n.read), [false, false, false])
+
+    // A new send for an existing unread note marks it read.
+    await fs.appendFile(file, line({ key: 'review', title: 'Please review', level: 'warn', read: true }))
+    const acked = (await worker.request('inbox.sync')) as InboxSnapshot
+    assert.equal(acked.notes.find((n) => n.dedupeKey === 'review')?.read, true)
+    assert.equal(acked.unreadCount, 4)
+    assert.deepEqual(worker.refusals, [])
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
 const REPLY_SETTINGS = {
   httpEnabled: false,
   localInboxFile: '',

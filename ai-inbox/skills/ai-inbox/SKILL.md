@@ -39,8 +39,10 @@ Environment variables supported by `orca-inbox-list`:
 
 - **Blocker (`--level blocker`)**: Blocked on a human decision, missing credential, or destructive approval.
 - **Review / Question (`--level warn`)**: Ready for review, or a non-trivial trade-off needs inspection.
-- **Done (`--level done`)**: Long-running task finished with a concise summary or file to inspect.
+- **Done (`--level done`)**: Long-running task finished. A done note arrives **already read** (a closed item: it is listed, but it is not counted as unread and raises no notification). Add `--reopen` if the user should still look at the summary or file.
 - **Info (`--level info`)**: Useful context or follow-up reminder.
+
+- **No action needed (`--read`)**: Any level; the note arrives already read, or marks the matching `--key` note read. It never makes a note unread, and `--reopen` wins over it.
 
 Keep titles short (under 80 chars) and put details or checklists in `--body`. Always pass a stable `--key` for recurring topics so updates merge cleanly in place.
 
@@ -57,7 +59,7 @@ orca-inbox-send \
 Long Markdown body from stdin:
 
 ```bash
-orca-inbox-send --key refactor-summary --level done --title "Refactor complete" --body-stdin < summary.md
+orca-inbox-send --key refactor-summary --level done --reopen --title "Refactor complete" --body-stdin < summary.md  # done, but ask the user to read it
 ```
 
 Zero-network terminal marker mode (CLI agents inside an Orca terminal):
