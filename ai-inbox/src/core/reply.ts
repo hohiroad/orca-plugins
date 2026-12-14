@@ -345,6 +345,15 @@ function fnv1a(value: string, seed: number): string {
 }
 
 /** A hand-written line without an id gets one from its content, so re-reading it is still a replay. */
+/**
+ * A short fingerprint of one thread entry (id, time and content), for telling whether two copies of
+ * a thread differ without comparing every text in full.
+ */
+export function replyFingerprint(reply: NoteReply): string {
+  const basis = JSON.stringify([reply.id, reply.at, reply.from, reply.text, reply.by ?? '', reply.terminalId ?? '', reply.target ?? ''])
+  return `${fnv1a(basis, 0x811c9dc5)}${fnv1a(basis, 0x01000193)}`
+}
+
 export function derivedReplyId(input: Pick<NewReplyInput, 'noteId' | 'noteKey' | 'at' | 'text'>): string {
   const basis = `${input.noteId ?? ''}\u0000${input.noteKey ?? ''}\u0000${input.at ?? ''}\u0000${input.text}`
   return `reply_h${fnv1a(basis, 0x811c9dc5)}${fnv1a(basis, 0x01000193)}`

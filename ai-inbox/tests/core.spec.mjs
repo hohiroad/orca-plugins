@@ -2219,18 +2219,49 @@ test('thread: two copies of one reply with different times merge to the same thr
   assert.deepEqual(merged.addedReplies, [])
 })
 
-test('thread: a dropped entry whose time is negative, not a number or NaN is read with time 0', () => {
+test('thread: a dropped entry whose time is negative, infinite, not a number or NaN is read with time 0', () => {
   const notes = deserializeNotes([
     {
       ...threadNote()[0],
-      droppedReplies: [{ id: 'neg', at: -5 }, { id: 'str', at: '12' }, { id: 'nan', at: Number.NaN }, { id: 'none' }, { id: 'ok', at: 7 }, 'bare', null]
+      droppedReplies: [
+        { id: 'neg', at: -5 },
+        { id: 'str', at: '12' },
+        { id: 'nan', at: Number.NaN },
+        { id: 'none' },
+        { id: 'ok', at: 7 },
+        'bare',
+        null,
+        // 1e999 in a stored file or a /sync body parses as Infinity.
+        JSON.parse('{"id":"inf","at":1e999}')
+      ]
     }
   ])
   assert.deepEqual(notes[0].droppedReplies, [
+    { id: 'inf', at: 0 },
     { id: 'nan', at: 0 },
     { id: 'neg', at: 0 },
     { id: 'none', at: 0 },
     { id: 'str', at: 0 },
     { id: 'ok', at: 7 }
   ])
+})
+
+test('sync: copies of one reply with the same id and time but different content converge', () => {
+  const note = threadNote()[0]
+  const one = [{ ...note, replies: [{ id: 'r', from: 'ai', at: 5, text: 'one' }] }]
+  const two = [{ ...note, replies: [{ id: 'r', from: 'ai', at: 5, text: 'two' }] }]
+  const atOne = mergePeerState({ notes: one, deleted: {} }, { notes: two, deleted: {} }, 20, 1000)
+  const atTwo = mergePeerState({ notes: two, deleted: {} }, { notes: one, deleted: {} }, 20, 1000)
+  // The side whose copy loses the content tie-break takes the other copy and saves it.
+  assert.deepEqual([atOne.changed, atTwo.changed].sort(), [false, true])
+  assert.deepEqual(atOne.notes[0].replies, atTwo.notes[0].replies)
+  assert.deepEqual(atOne.addedReplies, [])
+  assert.deepEqual(atTwo.addedReplies, [])
+  // Same for the author name alone.
+  const byA = [{ ...note, replies: [{ id: 'r', from: 'ai', at: 5, text: 'same', by: 'a' }] }]
+  const byB = [{ ...note, replies: [{ id: 'r', from: 'ai', at: 5, text: 'same', by: 'b' }] }]
+  const x = mergePeerState({ notes: byA, deleted: {} }, { notes: byB, deleted: {} }, 20, 1000)
+  const y = mergePeerState({ notes: byB, deleted: {} }, { notes: byA, deleted: {} }, 20, 1000)
+  assert.ok(x.changed !== y.changed)
+  assert.deepEqual(x.notes[0].replies, y.notes[0].replies)
 })
