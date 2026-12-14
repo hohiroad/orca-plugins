@@ -1,6 +1,6 @@
-import type { InboxNote, PeerSyncPayload } from '../protocol.ts'
+import type { InboxNote, NoteReply, PeerSyncPayload } from '../protocol.ts'
 import { deserializeNotes, pruneNotes } from './store.ts'
-import { mergeReplies } from './reply.ts'
+import { mergeThread, sameThread, withThread } from './reply.ts'
 
 const TOMBSTONE_TTL_MS = 14 * 24 * 60 * 60 * 1000
 const MAX_TOMBSTONES = 1000
@@ -35,13 +35,11 @@ export function recordDeletedIds(
   return deserializeDeleted(next, now)
 }
 
-function replyIds(note: InboxNote): string {
-  return (note.replies ?? []).map((r) => r.id).join(',')
-}
 
 function notesEqual(a: InboxNote, b: InboxNote): boolean {
   return (
-    replyIds(a) === replyIds(b) &&
+    // Content too: copies with the same id and time but different fields must still converge.
+    sameThread(a, b) &&
     a.lastSentAt === b.lastSentAt &&
     a.id === b.id &&
     a.updatedAt === b.updatedAt &&
@@ -73,6 +71,8 @@ export interface MergeSyncResult {
   deleted: Record<string, number>
   changed: boolean
   addedNotes: InboxNote[]
+  /** Agent answers this side had not seen, on notes that are still unread here after the merge. */
+  addedReplies: { note: InboxNote; reply: NoteReply }[]
 }
 
 export function mergePeerState(
@@ -124,10 +124,8 @@ export function mergePeerState(
       if (rn.dedupeKey) idByDedupeKey.set(rn.dedupeKey, rn.id)
       addedNotes.push(rn)
     } else {
-      const winner: InboxNote = { ...pickNewerNote(existing, rn), id: targetId }
       // Replies are append-only, so a newer read/pin change from the peer must not drop them.
-      const replies = mergeReplies(existing.replies, rn.replies)
-      if (replies.length > 0) winner.replies = replies
+      const winner: InboxNote = withThread({ ...pickNewerNote(existing, rn), id: targetId }, mergeThread(existing, rn))
       const lastSentAt = Math.max(existing.lastSentAt ?? 0, rn.lastSentAt ?? 0)
       if (lastSentAt > 0) winner.lastSentAt = lastSentAt
       byId.set(targetId, winner)
@@ -135,6 +133,17 @@ export function mergePeerState(
   }
 
   const mergedNotes = pruneNotes([...byId.values()], maxItems)
+
+  // A new note already notifies on its own; only answers added to a note this side had count here.
+  const addedReplies: { note: InboxNote; reply: NoteReply }[] = []
+  for (const mn of mergedNotes) {
+    const prev = localMap.get(mn.id)
+    if (!prev || mn.read || mn.archived) continue
+    const known = new Set((prev.replies ?? []).map((r) => r.id))
+    for (const reply of mn.replies ?? []) {
+      if (reply.from === 'ai' && !known.has(reply.id)) addedReplies.push({ note: mn, reply })
+    }
+  }
 
   let notesChanged = mergedNotes.length !== local.notes.length
   if (!notesChanged) {
@@ -151,6 +160,7 @@ export function mergePeerState(
     notes: mergedNotes,
     deleted: cleanDeleted,
     changed: notesChanged || deletedChanged,
-    addedNotes
+    addedNotes,
+    addedReplies
   }
 }

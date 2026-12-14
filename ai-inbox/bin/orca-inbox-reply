@@ -1,0 +1,226 @@
+#!/usr/bin/env node
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+
+const USAGE = `Usage: orca-inbox-reply (--id <note id> | --key <dedupe key>) (--body <text> | --body-stdin) [options]
+
+Answer in an AI Inbox note's thread. The reply shows under the note (Markdown), and the note
+becomes unread again so the user sees it. Level, title and body of the note do not change.
+
+Options:
+  --id <note id>        Note to answer (the id shown in the panel, or in an "[AI Inbox reply ... id=...]" line)
+  --key <dedupeKey>     Note to answer, by the key it was sent with (used when --id is not given or not found)
+  --body <text>         Reply text (Markdown)
+  --body-stdin          Read the reply text from stdin
+  --agent <name>        Agent name shown on the reply (default: env ORCA_AGENT_NAME)
+  --url <http-url>      Orca's HTTP receiver, as for orca-inbox-send (or env ORCA_INBOX_URL); the reply
+                        goes to POST /replies next to /notes
+  --token <secret>      Optional Bearer token (or env ORCA_INBOX_TOKEN)
+  --file <jsonl-path>   Append to JSONL file (default: ~/.orca/ai-inbox.jsonl or ORCA_INBOX_FILE)
+  --marker              Emit an [[ORCA_NOTE:{"type":"reply",...}]] marker to stdout for terminal.read capture
+  --no-fallback         Do not fall back to the JSONL file if Orca cannot be reached over HTTP
+  --json                Print machine-readable JSON receipt
+  --help                Show this help
+
+Without --url (and without --marker), the reply is appended to the JSONL file, which Orca reads
+locally or over SSH pull. When --url is set and the reply is not accepted over HTTP, it is appended
+to the file instead, as orca-inbox-send does. Only Orca's own verdicts are final and queue nothing:
+404 note_not_found (no such note), 401 (wrong token) and 400 exit with an error.
+`
+
+const MAX_TEXT_CHARS = 4000
+
+function expandHome(p) {
+  if (!p) return ''
+  if (p === '~') return os.homedir()
+  if (p.startsWith('~/') || p.startsWith('~\\')) return path.join(os.homedir(), p.slice(2))
+  return p
+}
+
+function parseArgs(argv) {
+  const opts = {
+    noteId: '',
+    noteKey: '',
+    body: '',
+    bodyGiven: false,
+    bodyStdin: false,
+    agent: process.env.ORCA_AGENT_NAME || '',
+    url: process.env.ORCA_INBOX_URL || '',
+    token: process.env.ORCA_INBOX_TOKEN || '',
+    file: process.env.ORCA_INBOX_FILE || '~/.orca/ai-inbox.jsonl',
+    marker: false,
+    fallback: true,
+    json: false,
+    help: false
+  }
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]
+    const next = () => {
+      if (i + 1 >= argv.length) throw new Error(`Missing value for ${arg}`)
+      i += 1
+      return argv[i]
+    }
+    if (arg === '--help' || arg === '-h') opts.help = true
+    else if (arg === '--id') opts.noteId = next()
+    else if (arg === '--key') opts.noteKey = next()
+    else if (arg === '--body' || arg === '-b') {
+      opts.body = next()
+      opts.bodyGiven = true
+    } else if (arg === '--body-stdin') opts.bodyStdin = true
+    else if (arg === '--agent') opts.agent = next()
+    else if (arg === '--url') opts.url = next()
+    else if (arg === '--token') opts.token = next()
+    else if (arg === '--file') opts.file = next()
+    else if (arg === '--marker') opts.marker = true
+    else if (arg === '--no-fallback') opts.fallback = false
+    else if (arg === '--json') opts.json = true
+    else throw new Error(`Unknown option: ${arg}`)
+  }
+
+  return opts
+}
+
+async function readStdin() {
+  const chunks = []
+  for await (const chunk of process.stdin) {
+    chunks.push(Buffer.from(chunk))
+  }
+  return Buffer.concat(chunks).toString('utf8')
+}
+
+/** ORCA_INBOX_URL points at /notes (or the root); replies go to /replies on the same receiver. */
+function repliesUrl(notesUrl) {
+  const url = new URL(notesUrl)
+  url.pathname = `${url.pathname.replace(/\/notes\/?$/, '').replace(/\/+$/, '')}/replies`
+  url.search = ''
+  return url.toString()
+}
+
+function createReplyId(now) {
+  return `reply_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`
+}
+
+class FinalHttpError extends Error {}
+
+async function postReply(url, token, payload) {
+  const headers = { 'content-type': 'application/json' }
+  if (token) headers.authorization = `Bearer ${token}`
+  const res = await fetch(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(4000)
+  })
+  const text = await res.text().catch(() => '')
+  let error = ''
+  try {
+    error = JSON.parse(text)?.error ?? ''
+  } catch {
+    // Not JSON: not an answer from the AI Inbox receiver.
+  }
+  // Only the receiver's own verdicts are final. A plain 404 (an older plugin without /replies, or a
+  // proxy) falls back to the file like any other failure, as orca-inbox-send does.
+  if (res.status === 404 && error === 'note_not_found') {
+    throw new FinalHttpError('HTTP 404: no such note in this Orca')
+  }
+  if (res.status === 401 || res.status === 400) {
+    throw new FinalHttpError(`HTTP ${res.status}: ${text || res.statusText}`)
+  }
+  if (!res.ok) throw new Error(`HTTP ${res.status}: ${text || res.statusText}`)
+  try {
+    return JSON.parse(text)
+  } catch {
+    return { ok: true }
+  }
+}
+
+async function appendJsonl(filePath, record) {
+  const resolved = expandHome(filePath)
+  await fs.mkdir(path.dirname(resolved), { recursive: true })
+  await fs.appendFile(resolved, `${JSON.stringify(record)}\n`, 'utf8')
+  return resolved
+}
+
+// The marker ends at the first "]]", which Markdown text may contain; "]" inside a JSON string can be
+// written as ] without changing the value, and the record has no arrays.
+function markerJson(record) {
+  return JSON.stringify(record).replace(/\]/g, '\\u005d')
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2))
+  if (opts.help) {
+    process.stdout.write(USAGE)
+    return
+  }
+
+  const noteId = opts.noteId.trim()
+  const noteKey = opts.noteKey.trim()
+  if (!noteId && !noteKey) throw new Error('Either --id or --key is required.')
+  if (opts.bodyStdin) opts.body = await readStdin()
+  else if (!opts.bodyGiven) throw new Error('Either --body or --body-stdin is required.')
+  const text = opts.body.replace(/\s+$/, '')
+  if (!text.trim()) throw new Error('Reply text is empty.')
+  if ([...text].length > MAX_TEXT_CHARS) {
+    throw new Error(`Reply is too long (${[...text].length} / ${MAX_TEXT_CHARS} characters).`)
+  }
+
+  const now = Date.now()
+  // The id and time are fixed here, so the same line read again on every poll is one reply.
+  const record = {
+    type: 'reply',
+    id: createReplyId(now),
+    noteId: noteId || undefined,
+    key: noteKey || undefined,
+    text,
+    at: now,
+    agent: opts.agent || undefined
+  }
+
+  const receipt = { ok: true, transports: [], reply: record }
+
+  if (opts.marker) {
+    process.stdout.write(`[[ORCA_NOTE:${markerJson(record)}]]\n`)
+    receipt.transports.push({ kind: 'marker', ok: true })
+  }
+
+  let delivered = opts.marker
+  if (opts.url) {
+    const url = repliesUrl(opts.url)
+    try {
+      const response = await postReply(url, opts.token, record)
+      receipt.transports.push({ kind: 'http', url, ok: true, response })
+      delivered = true
+    } catch (err) {
+      if (err instanceof FinalHttpError) throw err
+      const msg = err instanceof Error ? err.message : String(err)
+      receipt.transports.push({ kind: 'http', url, ok: false, error: msg })
+      if (!opts.fallback && !opts.marker) throw new Error(`HTTP delivery failed: ${msg}`)
+    }
+  }
+
+  if (!delivered || (!opts.url && !opts.marker)) {
+    const writtenPath = await appendJsonl(opts.file, record)
+    receipt.transports.push({ kind: 'file', path: writtenPath, ok: true })
+  }
+
+  if (opts.json) {
+    process.stdout.write(`${JSON.stringify(receipt)}\n`)
+  } else if (!opts.marker) {
+    const summary = receipt.transports
+      .filter((t) => t.ok)
+      .map((t) => (t.kind === 'http' ? `HTTP (${t.url})` : `${t.kind} (${t.path})`))
+      .join(', ')
+    const outcome = receipt.transports.find((t) => t.kind === 'http' && t.ok)?.response?.outcome
+    process.stdout.write(
+      outcome === 'duplicate' ? 'AI Inbox: reply already in the thread\n' : `Replied in AI Inbox via ${summary}\n`
+    )
+  }
+}
+
+main().catch((err) => {
+  process.stderr.write(`orca-inbox-reply: ${err instanceof Error ? err.message : String(err)}\n`)
+  process.exit(1)
+})

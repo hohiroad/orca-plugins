@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import type { NewNoteInput } from '../protocol.ts'
-import { parseJsonlNotes } from '../core/parser.ts'
+import type { NewNoteInput, NewReplyInput } from '../protocol.ts'
+import { parseJsonlRecords } from '../core/parser.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -90,6 +90,7 @@ export const defaultSshRunner: SshCommandRunner = async (host, remoteCommand, ti
 
 export interface SshPullResult {
   notes: NewNoteInput[]
+  replies: NewReplyInput[]
   errors: string[]
 }
 
@@ -99,6 +100,7 @@ export async function pullSshTargets(
   timeoutMs = 8000
 ): Promise<SshPullResult> {
   const notes: NewNoteInput[] = []
+  const replies: NewReplyInput[] = []
   const errors: string[] = []
 
   await Promise.all(
@@ -107,7 +109,7 @@ export async function pullSshTargets(
         const cmd = buildRemoteReadCommand(target.remotePath, 200)
         const stdout = await runner(target.host, cmd, timeoutMs)
         if (!stdout.trim()) return
-        const parsed = parseJsonlNotes(
+        const parsed = parseJsonlRecords(
           stdout,
           'ssh',
           {
@@ -116,7 +118,8 @@ export async function pullSshTargets(
           },
           `ssh:${target.host}`
         )
-        notes.push(...parsed)
+        notes.push(...parsed.notes)
+        replies.push(...parsed.replies)
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
         errors.push(`${target.host}: ${msg.split('\n')[0]}`)
@@ -124,5 +127,5 @@ export async function pullSshTargets(
     })
   )
 
-  return { notes, errors }
+  return { notes, replies, errors }
 }

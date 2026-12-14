@@ -170,6 +170,7 @@ test('reply form shows the destination before sending and sends the typed text',
               replies: [
                 {
                   id: 'reply_1',
+                  from: 'user',
                   at: 1764400002000,
                   text: 'Go ahead',
                   terminalId: 'term_7',
@@ -265,4 +266,101 @@ test('sends the previewed terminal even if the note is re-pointed while the form
   assert.deepEqual(sent, [{ id: 'note_mi3k2x_ab12cd', text: 'Go ahead', terminalId: 'term_7' }])
   assert.ok(panel.find({ text: /destination of this note changed/ }))
   assert.deepEqual(panel.errors, [])
+})
+
+function drawnOrder(node: ReturnType<TestPanel['tree']>, out: string[] = []): string[] {
+  if (node === null) return out
+  if (typeof node === 'string') {
+    out.push(node)
+    return out
+  }
+  const props = node.props ?? {}
+  if (node.type === 'Markdown') out.push(`md:${String(props.content)}`)
+  if (node.type === 'Textarea' || node.type === 'Input') out.push(`field:${String(props.label)}`)
+  for (const child of node.children ?? []) drawnOrder(child, out)
+  return out
+}
+
+test('shows the thread under the note body, oldest first, with user text plain and AI answers as Markdown, and the reply box below it', async () => {
+  const host = mockHost({
+    requests: {
+      'inbox.snapshot': () => ({
+        ...BASE_SNAPSHOT,
+        notes: [
+          {
+            ...REPLY_NOTE,
+            body: 'Which database?',
+            agent: 'claude',
+            replies: [
+              { id: 'r1', from: 'user', at: 1764400001000, text: 'Use **Postgres**', terminalId: 'term_7', target: 'api · term_7 · local', by: 'desk' },
+              { id: 'r2', from: 'ai', at: 1764400002000, text: 'Switched:\n```sql\nselect 1;\n```', by: 'claude' },
+              { id: 'r3', from: 'ai', at: 1764400003000, text: 'Migrated.' }
+            ]
+          }
+        ]
+      }),
+      'inbox.replyTarget': () => ({ ok: true, terminalId: 'term_7', verified: true, message: 'api · term_7 · local' })
+    }
+  })
+
+  panel = await mount(panelModule, { host })
+  await panel.press({ role: 'button', text: 'Reply' })
+
+  const markdown = panel.findAll({ type: 'Markdown' }).map((m) => m.props.content)
+  assert.deepEqual(markdown, ['Which database?', 'Switched:\n```sql\nselect 1;\n```', 'Migrated.'])
+  // The user's text is shown as typed, not rendered.
+  assert.ok(panel.find({ type: 'Text', text: 'Use **Postgres**' }))
+  assert.ok(panel.find({ text: /You desk → api · term_7 · local/ }))
+  assert.ok(panel.find({ text: /AI claude ·/ }))
+
+  const order = drawnOrder(panel.tree())
+  const at = (needle: string) => order.findIndex((t) => t.includes(needle))
+  assert.ok(at('md:Which database?') < at('Use **Postgres**'))
+  assert.ok(at('Use **Postgres**') < at('md:Switched'))
+  assert.ok(at('md:Switched') < at('md:Migrated.'))
+  assert.ok(at('md:Migrated.') < at('field:Reply'))
+  assert.deepEqual(panel.errors, [])
+  assert.deepEqual(panel.warnings, [])
+})
+
+test('a note from before threads existed shows its replies as the user\'s', async () => {
+  const host = mockHost({
+    requests: {
+      'inbox.snapshot': () => ({
+        ...BASE_SNAPSHOT,
+        notes: [{ ...REPLY_NOTE, replies: [{ id: 'r1', from: 'user', at: 1764400001000, text: 'ok' }] }]
+      })
+    }
+  })
+  panel = await mount(panelModule, { host })
+  assert.ok(panel.find({ text: /^You You ·/ }))
+  assert.equal(panel.findAll({ type: 'Markdown' }).length, 1)
+  assert.deepEqual(panel.errors, [])
+})
+
+test('Cmd+Enter in the reply box sends the reply; an empty or whitespace-only reply sends nothing', async () => {
+  const sent: unknown[] = []
+  const host = mockHost({
+    requests: {
+      'inbox.snapshot': () => ({ ...BASE_SNAPSHOT, notes: [REPLY_NOTE] }),
+      'inbox.replyTarget': () => ({ ok: true, terminalId: 'term_7', verified: true, message: 'api · term_7 · local' }),
+      'inbox.reply': (input) => {
+        sent.push(input)
+        return { ok: true, message: 'Sent' }
+      }
+    }
+  })
+  panel = await mount(panelModule, { host })
+  await panel.press({ role: 'button', text: 'Reply' })
+
+  // The reply box is the multi-line Textarea, whose submit is Cmd+Enter (Ctrl+Enter off macOS).
+  await panel.submit({ label: 'Reply' })
+  await panel.type({ label: 'Reply' }, '   \n ', { submit: true })
+  assert.deepEqual(sent, [])
+
+  await panel.type({ label: 'Reply' }, 'Line one\nline two', { replace: true, submit: true })
+  assert.deepEqual(sent, [{ id: 'note_mi3k2x_ab12cd', text: 'Line one\nline two', terminalId: 'term_7' }])
+  assert.equal(panel.find({ role: 'button', text: 'Send Reply' }), null)
+  assert.deepEqual(panel.errors, [])
+  assert.deepEqual(panel.refusals, [])
 })

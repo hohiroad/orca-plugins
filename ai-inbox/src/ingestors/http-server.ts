@@ -4,14 +4,19 @@ import type {
   InboxNote,
   IngestSummary,
   NewNoteInput,
+  NewReplyInput,
   NoteQueryOptions,
   NoteQueryStatus,
-  PeerSyncPayload
+  PeerSyncPayload,
+  ReplyIngestResult
 } from '../protocol.ts'
-import { parseRawNoteObject } from '../core/parser.ts'
+import { parseRawNoteObject, parseRawReplyObject } from '../core/parser.ts'
 
 const MAX_BODY_BYTES = 64 * 1024
-const MAX_SYNC_BODY_BYTES = 512 * 1024
+// A full thread is up to 100 replies of 4000 characters, so a few busy notes outgrow a smaller limit
+// and one 413 would stop all sync with that peer. Sync needs the peer token off loopback; without
+// one, the JSON content type below keeps web pages from posting such bodies.
+export const MAX_SYNC_BODY_BYTES = 8 * 1024 * 1024
 const VALID_STATUSES = new Set<NoteQueryStatus>([
   'active',
   'unread',
@@ -33,6 +38,8 @@ export interface HttpReceiverOptions {
     notes: InboxNote[]
   }
   onSync?: (remote: { notes?: unknown; deleted?: unknown }) => Promise<PeerSyncPayload>
+  /** POST /replies: an agent's answer in an existing note's thread. */
+  onReply?: (reply: NewReplyInput) => Promise<ReplyIngestResult>
   onLog?: (message: string) => void
 }
 
@@ -88,6 +95,17 @@ function readRequestBody(req: http.IncomingMessage, maxBytes = MAX_BODY_BYTES): 
     })
     req.on('error', reject)
   })
+}
+
+/**
+ * A web page can post to a loopback port without a CORS preflight only as text/plain or a form, so
+ * requiring JSON shuts pages out of /sync even when no token is set. This relies on the preflight
+ * failing: OPTIONS falls through to the 404 below, which carries no CORS headers. Peers and the CLIs
+ * send JSON.
+ */
+function isJsonRequest(req: http.IncomingMessage): boolean {
+  const type = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase()
+  return type === 'application/json'
 }
 
 function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
@@ -172,6 +190,11 @@ export function startHttpReceiver(options: HttpReceiverOptions): Promise<HttpRec
         sendJson(res, 501, { ok: false, error: 'sync_not_supported' })
         return
       }
+      if (!isJsonRequest(req)) {
+        req.resume()
+        sendJson(res, 415, { ok: false, error: 'unsupported_media_type' })
+        return
+      }
       try {
         const rawBody = await readRequestBody(req, MAX_SYNC_BODY_BYTES)
         const parsed = JSON.parse(rawBody) as { notes?: unknown; deleted?: unknown }
@@ -191,6 +214,45 @@ export function startHttpReceiver(options: HttpReceiverOptions): Promise<HttpRec
           ok: false,
           error: status === 413 ? 'payload_too_large' : 'invalid_json'
         })
+      }
+      return
+    }
+
+    if (method === 'POST' && urlPath === '/replies') {
+      if (!checkAuth(req, token)) {
+        sendJson(res, 401, { ok: false, error: 'unauthorized' })
+        return
+      }
+      if (!options.onReply) {
+        sendJson(res, 501, { ok: false, error: 'reply_not_supported' })
+        return
+      }
+      try {
+        const parsed: unknown = JSON.parse(await readRequestBody(req))
+        // The endpoint already says what this is; the body need not repeat `"type": "reply"`.
+        const reply =
+          parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+            ? parseRawReplyObject({ ...(parsed as Record<string, unknown>), type: 'reply' }, 'http')
+            : null
+        if (!reply) {
+          sendJson(res, 400, { ok: false, error: 'invalid_reply_payload' })
+          return
+        }
+        const result = await options.onReply(reply)
+        if (result.outcome === 'not_found') {
+          sendJson(res, 404, { ok: false, error: 'note_not_found', ...result })
+        } else if (result.outcome === 'invalid') {
+          sendJson(res, 400, { ok: false, error: 'invalid_reply_payload', ...result })
+        } else {
+          sendJson(res, result.outcome === 'added' ? 201 : 200, { ok: true, ...result })
+        }
+      } catch (err) {
+        const status =
+          typeof (err as { statusCode?: unknown })?.statusCode === 'number'
+            ? (err as { statusCode: number }).statusCode
+            : 400
+        options.onLog?.(`HTTP reply error: ${err instanceof Error ? err.message : String(err)}`)
+        sendJson(res, status, { ok: false, error: status === 413 ? 'payload_too_large' : 'invalid_json' })
       }
       return
     }

@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
+import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -21,12 +22,14 @@ import {
 } from '../src/core/store.ts'
 import {
   extractTerminalMarkers,
+  extractTerminalRecords,
   parseJsonlNotes,
+  parseJsonlRecords,
   parseRawNoteObject,
   summarizeTerminalTail
 } from '../src/core/parser.ts'
 import { enrichNoteWithWorkspace, matchWorkspace } from '../src/core/workspace-match.ts'
-import { isLoopbackHost, startHttpReceiver } from '../src/ingestors/http-server.ts'
+import { isLoopbackHost, MAX_SYNC_BODY_BYTES, startHttpReceiver } from '../src/ingestors/http-server.ts'
 import { readLocalJsonlFile, watchLocalInboxFile } from '../src/ingestors/local-file.ts'
 import { writeStateSnapshot } from '../src/ingestors/state-snapshot.ts'
 import {
@@ -42,8 +45,14 @@ import {
 } from '../src/ingestors/orca-cli-bridge.ts'
 import {
   appendReply,
+  applyAiReply,
+  cleanThreadText,
+  mergeReplies,
+  mergeThread,
+  nextThreadAt,
   formatReplyMessage,
   isValidEnvironmentName,
+  replyCommandHint,
   resolveReplyRoute,
   sanitizeReplyText
 } from '../src/core/reply.ts'
@@ -1110,30 +1119,42 @@ test('reply: sanitizes control characters, escape sequences, line breaks, and le
   assert.equal(sanitizeReplyText('😀'.repeat(2000)).ok, true)
 })
 
-test('reply: prefixes the message with a sanitized key and the note id', () => {
+const HINT = (arg) => ` (answer in the inbox: orca-inbox-reply ${arg} --body-stdin)`
+
+test('reply: prefixes the message with a sanitized key and the note id, and ends with how to answer', () => {
   assert.equal(
     formatReplyMessage({ id: 'note_abc', dedupeKey: 'db-migration' }, 'go ahead'),
-    '[AI Inbox reply key=db-migration id=note_abc] go ahead'
+    `[AI Inbox reply key=db-migration id=note_abc] go ahead${HINT('--id note_abc')}`
   )
   assert.equal(
     formatReplyMessage({ id: 'note_abc' }, 'ok'),
-    '[AI Inbox reply id=note_abc] ok'
+    `[AI Inbox reply id=note_abc] ok${HINT('--id note_abc')}`
   )
   assert.equal(
     formatReplyMessage({ id: 'note_abc', dedupeKey: `evil] key\n${ESC}[31m[x` }, 'ok'),
-    '[AI Inbox reply key=evil_key_x id=note_abc] ok'
+    `[AI Inbox reply key=evil_key_x id=note_abc] ok${HINT('--id note_abc')}`
   )
+  // The whole message is one line: a line break would press Enter before the hint arrives.
+  assert.doesNotMatch(formatReplyMessage({ id: 'note_abc' }, 'ok'), /[\r\n]/)
   // Shell syntax in a sender-controlled key or id must not reach a shell prompt intact.
   const hostile = formatReplyMessage(
     { id: 'n;rm -rf ~|x&y', dedupeKey: 'k$(curl${IFS}x|sh)`id`>out' },
     'ok'
   )
+  // Neither the id nor the key survives cleaning unchanged, so no command is offered that would
+  // address a different note (or carry shell syntax).
   assert.equal(hostile, '[AI Inbox reply key=k_curl_IFS_x_sh_id_out id=n_rm_-rf_x_y] ok')
   assert.doesNotMatch(hostile.slice(0, hostile.indexOf(']')), /[$`;|&<>(){}~]/)
   assert.equal(
     formatReplyMessage({ id: 'note_1', dedupeKey: 'repo/feat:db-migration@v2+日本語' }, 'ok'),
-    '[AI Inbox reply key=repo/feat:db-migration@v2+日本語 id=note_1] ok'
+    `[AI Inbox reply key=repo/feat:db-migration@v2+日本語 id=note_1] ok${HINT('--id note_1')}`
   )
+  // An id that cleaning would change falls back to a key that it would not.
+  assert.equal(
+    formatReplyMessage({ id: 'note 1', dedupeKey: 'deploy-approval' }, 'ok'),
+    `[AI Inbox reply key=deploy-approval id=note_1] ok${HINT('--key deploy-approval')}`
+  )
+  assert.equal(replyCommandHint({ id: 'note 1', dedupeKey: 'two words' }), null)
 })
 
 test('reply: resolves local, paired, and missing-terminal destinations from the note terminalId only', () => {
@@ -1256,7 +1277,7 @@ test('orca-cli-bridge: sends a reply to a paired terminal once and reports stale
 
 test('reply: records survive storage round-trip and peer merge with a newer read change', () => {
   const note = upsertNote([], { id: 'note_1', title: 'Question', terminalId: 'term_1' }, 20, 1000).notes[0]
-  const reply = { id: 'reply_1', at: 2000, text: 'yes', terminalId: 'term_1', target: 'api · term_1 · local', by: 'desk-a' }
+  const reply = { id: 'reply_1', from: 'user', at: 2000, text: 'yes', terminalId: 'term_1', target: 'api · term_1 · local', by: 'desk-a' }
   const withReply = appendReply([note], 'note_1', reply, 2000)
 
   const restored = deserializeNotes(JSON.parse(JSON.stringify(withReply)))
@@ -1288,8 +1309,15 @@ test('reply: records survive storage round-trip and peer merge with a newer read
   const dirty = deserializeNotes([
     { ...note, replies: [{ ...reply, text: `ok${ESC}[31m\nnow`, by: `desk${String.fromCharCode(0x07)}` }] }
   ])
-  assert.equal(dirty[0].replies[0].text, 'ok now')
+  assert.equal(dirty[0].replies[0].text, 'ok\nnow')
   assert.equal(dirty[0].replies[0].by, 'desk')
+
+  // Records saved before threads existed have no `from`; they were all typed by the user.
+  const { from: _from, ...legacy } = reply
+  assert.equal(deserializeNotes([{ ...note, replies: [legacy] }])[0].replies[0].from, 'user')
+  // A record without a usable time, id or text cannot be placed in the thread and is dropped.
+  const { at: _at, ...noTime } = reply
+  assert.equal(deserializeNotes([{ ...note, replies: [noTime, { ...reply, at: -1 }, { ...reply, id: '' }, { ...reply, text: ' ' }] }])[0].replies, undefined)
 })
 
 test('reply: accepts paired environment names that are safe as one CLI argument', () => {
@@ -1615,4 +1643,640 @@ test('sender read: SSH-pulled and terminal-marker lines are replays too, through
     assert.equal(notes[0].read, false, `${name}: Mark unread must survive a re-poll`)
     assert.equal(notes[0].lastSentAt, 200, name)
   }
+})
+
+test('thread: AI reply text keeps Markdown line breaks and tabs but loses escapes and control characters', () => {
+  const fenced = 'Done:\r\n```sh\n\tpnpm test\n```\n'
+  assert.equal(cleanThreadText(fenced), 'Done:\n```sh\n\tpnpm test\n```')
+  assert.equal(
+    cleanThreadText(`ok${ESC}[31m red${ESC}[0m${String.fromCharCode(0x07)}${String.fromCharCode(0x202e)} next`),
+    'ok red\nnext'
+  )
+  assert.equal(cleanThreadText(`  \n ${ESC}[2J `), undefined)
+  assert.equal(cleanThreadText(42), undefined)
+  const long = cleanThreadText('😀'.repeat(4001))
+  assert.equal([...long].length, 4000)
+  assert.ok(long.endsWith('…'))
+})
+
+const threadNote = (extra = {}) =>
+  upsertNote([], { id: 'note_1', dedupeKey: 'deploy', title: 'Deploy?', body: 'Body', level: 'warn', terminalId: 'term_1', ...extra }, 20, 1000).notes
+
+test('thread: an AI reply is appended, marks the note unread and unarchived, and leaves level, title and body alone', () => {
+  const read = setNoteField(threadNote(), 'note_1', { read: true, archived: true }, 1100)
+  const applied = applyAiReply(read, { id: 'reply_a', noteId: 'note_1', text: 'Deployed.\n```\nok\n```', at: 1500, by: 'claude' }, 2000)
+  assert.deepEqual(applied.result, { outcome: 'added', noteId: 'note_1', replyId: 'reply_a' })
+  const note = applied.notes[0]
+  assert.equal(note.read, false)
+  assert.equal(note.archived, false)
+  assert.equal(note.updatedAt, 2000)
+  assert.deepEqual([note.level, note.title, note.body], ['warn', 'Deploy?', 'Body'])
+  assert.deepEqual(note.replies, [{ id: 'reply_a', from: 'ai', at: 1500, text: 'Deployed.\n```\nok\n```', by: 'claude' }])
+  assert.equal(applied.added.reply.id, 'reply_a')
+  assert.equal(computeCounts(applied.notes).unreadCount, 1)
+
+  // By dedupe key, and by key when the given id is unknown.
+  assert.equal(applyAiReply(read, { noteKey: 'deploy', text: 'via key' }, 2000).result.outcome, 'added')
+  assert.equal(applyAiReply(read, { noteId: 'note_x', noteKey: 'deploy', text: 'fallback' }, 2000).result.noteId, 'note_1')
+
+  assert.deepEqual(applyAiReply(read, { noteId: 'note_x', text: 'hi' }, 2000).result, { outcome: 'not_found' })
+  assert.equal(applyAiReply(read, { noteKey: 'other', text: 'hi' }, 2000).result.outcome, 'not_found')
+  assert.equal(applyAiReply(read, { noteId: 'note_1', text: `  ${ESC}[2J ` }, 2000).result.outcome, 'invalid')
+  assert.equal(applyAiReply(read, { text: 'no target' }, 2000).result.outcome, 'invalid')
+})
+
+test('thread: a reply id the thread already holds is a strict no-op, so it never undoes Mark read', () => {
+  let notes = applyAiReply(threadNote(), { id: 'reply_a', noteId: 'note_1', text: 'Done', at: 1500 }, 2000).notes
+  notes = setNoteField(notes, 'note_1', { read: true }, 2100)
+  const again = applyAiReply(notes, { id: 'reply_a', noteId: 'note_1', text: 'Done', at: 1500 }, 3000)
+  assert.equal(again.result.outcome, 'duplicate')
+  assert.equal(again.added, undefined)
+  assert.deepEqual(again.notes, notes)
+  assert.equal(again.notes[0].read, true)
+  assert.equal(again.notes[0].updatedAt, 2100)
+
+  // A full thread drops its oldest entries; one of those read again is not new either.
+  let full = threadNote()
+  for (let i = 0; i < 101; i += 1) {
+    full = applyAiReply(full, { id: `r${String(i).padStart(3, '0')}`, noteId: 'note_1', text: `n${i}`, at: 10_000 + i }, 20_000).notes
+  }
+  assert.equal(full[0].replies.length, 100)
+  assert.equal(full[0].replies[0].id, 'r001')
+  full = setNoteField(full, 'note_1', { read: true }, 30_000)
+  for (const source of ['file', 'ssh', 'marker']) {
+    const trimmed = applyAiReply(full, { id: 'r000', noteId: 'note_1', text: 'n0', at: 10_000, source }, 40_000)
+    // Same time as the oldest kept entry: as likely to be a dropped sibling, so also left out.
+    assert.equal(applyAiReply(full, { id: 'r_tie', noteId: 'note_1', text: 'tie', at: 10_001, source }, 40_000).result.outcome, 'duplicate')
+    assert.equal(trimmed.result.outcome, 'duplicate', source)
+    assert.equal(trimmed.notes[0].read, true, source)
+  }
+  // An HTTP post is never re-read, so an old sender clock does not lose it: it lands last.
+  const posted = applyAiReply(full, { id: 'r_late', noteId: 'note_1', text: 'late', at: 5_000, source: 'http' }, 40_000)
+  assert.equal(posted.result.outcome, 'added')
+  assert.equal(posted.notes[0].replies.at(-1).id, 'r_late')
+  assert.equal(posted.notes[0].replies.at(-1).at, 10_101)
+  assert.equal(posted.notes[0].read, false)
+})
+
+test('thread: an answer whose sender clock is behind still sorts after the question it answers', () => {
+  let notes = appendReply(threadNote(), 'note_1', { id: 'reply_user', from: 'user', at: 5000, text: 'Which DB?' }, 5000)
+  notes = applyAiReply(notes, { id: 'reply_ai', noteId: 'note_1', text: 'Postgres', at: 4000, source: 'file' }, 6000).notes
+  assert.deepEqual(notes[0].replies.map((r) => [r.id, r.at]), [['reply_user', 5000], ['reply_ai', 5001]])
+  // A sender clock that is ahead is kept as it is.
+  notes = applyAiReply(notes, { id: 'reply_ai2', noteId: 'note_1', text: 'Done', at: 9000 }, 6000).notes
+  assert.equal(notes[0].replies.at(-1).at, 9000)
+  // A clock far ahead is not trusted: the answer counts as sent now, so later entries still follow it.
+  const future = applyAiReply(notes, { id: 'reply_future', noteId: 'note_1', text: 'From the future', at: 6000 + 24 * 3600_000 }, 10_000)
+  assert.equal(future.notes[0].replies.at(-1).at, 10_000)
+  const withinSkew = applyAiReply(notes, { id: 'reply_skew', noteId: 'note_1', text: 'Slightly ahead', at: 10_000 + 5 * 60_000 }, 10_000)
+  assert.equal(withinSkew.notes[0].replies.at(-1).at, 10_000 + 5 * 60_000)
+  const afterFuture = appendReply(future.notes, 'note_1', { id: 'u2', from: 'user', at: nextThreadAt(future.notes[0].replies, 10_001), text: 'ok' }, 10_001)
+  assert.equal(afterFuture[0].replies.at(-1).id, 'u2')
+
+  // Re-reading the first line changes nothing, even though its stored time was moved.
+  const again = applyAiReply(notes, { id: 'reply_ai', noteId: 'note_1', text: 'Postgres', at: 4000, source: 'file' }, 7000)
+  assert.equal(again.result.outcome, 'duplicate')
+})
+
+test('thread: reply lines are parsed from JSONL and markers, never as notes, and hand-written lines get a stable id', () => {
+  const lines = [
+    JSON.stringify({ key: 'deploy', title: 'Deploy?', createdAt: 100 }),
+    JSON.stringify({ type: 'reply', id: 'reply_a', noteId: 'note_1', text: 'line1\nline2', at: 200, agent: 'claude' }),
+    JSON.stringify({ type: 'reply', key: 'deploy', body: 'hand written', createdAt: 300 }),
+    JSON.stringify({ type: 'reply', text: 'no target' })
+  ].join('\n')
+  const records = parseJsonlRecords(lines, 'file', {}, 'file:local')
+  assert.deepEqual(records.notes.map((n) => n.title), ['Deploy?'])
+  assert.deepEqual(records.replies[0], { id: 'reply_a', noteId: 'note_1', noteKey: undefined, text: 'line1\nline2', at: 200, by: 'claude', source: 'file' })
+  assert.equal(records.replies[1].noteKey, 'deploy')
+  assert.equal(records.replies[1].text, 'hand written')
+  assert.equal(records.replies.length, 2)
+  assert.deepEqual(parseJsonlNotes(lines, 'file').map((n) => n.title), ['Deploy?'])
+  assert.equal(parseRawNoteObject({ type: 'reply', key: 'deploy', text: 'x' }, { source: 'http' }), null)
+
+  const markers = extractTerminalRecords([
+    `[[ORCA_NOTE:${JSON.stringify({ type: 'reply', noteId: 'note_1', text: 'a ]] b' }).replace(/\]/g, '\\u005d')}]] trailing`
+  ])
+  assert.equal(markers.notes.length, 0)
+  assert.equal(markers.replies[0].text, 'a ]] b')
+  assert.equal(markers.replies[0].source, 'marker')
+  assert.equal(extractTerminalMarkers([`[[ORCA_NOTE:${JSON.stringify({ type: 'reply', noteId: 'n', text: 't' })}]]`]).length, 0)
+
+  const handWritten = records.replies[1]
+  const first = applyAiReply(threadNote(), handWritten, 1000)
+  const second = applyAiReply(first.notes, { ...handWritten }, 2000)
+  assert.equal(first.result.outcome, 'added')
+  assert.equal(second.result.outcome, 'duplicate')
+  assert.equal(second.notes[0].replies.length, 1)
+})
+
+test('thread: replayed note lines, re-polled reply lines and peer sync keep every reply exactly once', async () => {
+  const pollLines = [
+    { key: 'deploy', title: 'Deploy?', level: 'warn', createdAt: 100 },
+    { type: 'reply', id: 'reply_ai', key: 'deploy', text: 'Deployed', at: 300 }
+  ]
+  const sources = {
+    file: (ls) => parseJsonlRecords(ls.map((l) => JSON.stringify(l)).join('\n'), 'file', {}, 'file:local'),
+    ssh: async (ls) => {
+      const pulled = await pullSshTargets([{ host: 'dev-box', remotePath: '~/.orca/ai-inbox.jsonl' }], async () =>
+        ls.map((l) => JSON.stringify(l)).join('\n')
+      )
+      return pulled
+    },
+    marker: (ls) => extractTerminalRecords(ls.map((l) => `[[ORCA_NOTE:${JSON.stringify(l)}]]`))
+  }
+  for (const [name, parse] of Object.entries(sources)) {
+    const poll = async (notes, now) => {
+      const records = await parse(pollLines)
+      let next = records.notes.reduce((acc, input) => upsertNote(acc, input, 20, now).notes, notes)
+      for (const r of records.replies) next = applyAiReply(next, r, now).notes
+      return next
+    }
+    let notes = await poll([], 1000)
+    const id = notes[0].id
+    notes = appendReply(notes, id, { id: 'reply_user', from: 'user', at: 200, text: 'go?', terminalId: 'term_1' }, 1100)
+    notes = setNoteField(notes, id, { read: true }, 1200)
+    notes = await poll(notes, 1300)
+    notes = await poll(notes, 1400)
+    assert.deepEqual(notes[0].replies.map((r) => r.id), ['reply_user', 'reply_ai'], name)
+    assert.equal(notes[0].read, true, `${name}: a re-polled reply must not undo Mark read`)
+
+    // A newer send of the note itself (text changed) does not drop the thread.
+    const resent = upsertNote(notes, parseRawNoteObject({ key: 'deploy', title: 'Deploy now?', createdAt: 500 }, { source: name === 'marker' ? 'marker' : name }), 20, 1500).notes
+    assert.equal(resent[0].title, 'Deploy now?')
+    assert.deepEqual(resent[0].replies.map((r) => r.id), ['reply_user', 'reply_ai'], name)
+  }
+
+  // Notes re-sent over HTTP or re-captured from an agent event (never replayed, always applied) keep it too.
+  for (const source of ['http', 'agent-event']) {
+    let notes = upsertNote([], { dedupeKey: 'deploy', title: 'Deploy?', level: 'warn', source }, 20, 1000).notes
+    notes = appendReply(notes, notes[0].id, { id: 'reply_user', from: 'user', at: 200, text: 'go?' }, 1100)
+    notes = applyAiReply(notes, { id: 'reply_ai', noteKey: 'deploy', text: 'Deployed', at: 300 }, 1200).notes
+    const input = source === 'http'
+      ? parseRawNoteObject({ key: 'deploy', title: 'Deploy again?', level: 'blocker' }, { source: 'http' })
+      : { dedupeKey: 'deploy', title: 'Deploy again?', level: 'blocker', source }
+    const resent = upsertNote(notes, input, 20, 1300).notes
+    assert.equal(resent[0].title, 'Deploy again?', source)
+    assert.deepEqual(resent[0].replies.map((r) => r.id), ['reply_user', 'reply_ai'], source)
+  }
+
+  // Each peer has a reply the other has not seen; both end with both, once.
+  const base = threadNote()
+  const a = applyAiReply(base, { id: 'reply_a', noteId: 'note_1', text: 'from A', at: 1500 }, 2000).notes
+  const b = applyAiReply(base, { id: 'reply_b', noteId: 'note_1', text: 'from B', at: 1600 }, 2100).notes
+  const atA = mergePeerState({ notes: a, deleted: {} }, { notes: b, deleted: {} }, 20, 3000)
+  const atB = mergePeerState({ notes: b, deleted: {} }, { notes: atA.notes, deleted: {} }, 20, 3000)
+  assert.deepEqual(atA.notes[0].replies.map((r) => r.id), ['reply_a', 'reply_b'])
+  assert.deepEqual(atB.notes[0].replies.map((r) => r.id), ['reply_a', 'reply_b'])
+  assert.equal(atB.notes[0].replies[0].from, 'ai')
+  const settled = mergePeerState({ notes: atB.notes, deleted: {} }, { notes: atA.notes, deleted: {} }, 20, 3100)
+  assert.equal(settled.notes[0].replies.length, 2)
+
+  // The side that learns of an agent answer through sync is told about it, once, and only while unread.
+  assert.deepEqual(atA.addedReplies.map((x) => x.reply.id), ['reply_b'])
+  assert.deepEqual(atB.addedReplies.map((x) => x.reply.id), ['reply_a'])
+  assert.deepEqual(settled.addedReplies, [])
+  const readThere = setNoteField(b, 'note_1', { read: true }, 2500)
+  assert.deepEqual(mergePeerState({ notes: a, deleted: {} }, { notes: readThere, deleted: {} }, 20, 3000).addedReplies, [])
+  const userOnly = appendReply(base, 'note_1', { id: 'reply_u', from: 'user', at: 1700, text: 'hi' }, 2200)
+  assert.deepEqual(mergePeerState({ notes: base, deleted: {} }, { notes: userOnly, deleted: {} }, 20, 3000).addedReplies, [])
+  // A note new to this side notifies as a note, not once more per reply.
+  assert.deepEqual(mergePeerState({ notes: [], deleted: {} }, { notes: a, deleted: {} }, 20, 3000).addedReplies, [])
+})
+
+test('http-server: POST /replies needs auth, answers 404 for an unknown note, 201 when added and 200 when already there', async () => {
+  const seen = []
+  const receiver = await startHttpReceiver({
+    host: '127.0.0.1',
+    port: 0,
+    token: 'super-secret',
+    onNotes: async () => ({ added: 0, updated: 0, deduplicated: 0, suppressed: 0, results: [] }),
+    onReply: async (reply) => {
+      seen.push(reply)
+      if (reply.noteId === 'missing') return { outcome: 'not_found' }
+      return { outcome: seen.length === 1 ? 'added' : 'duplicate', noteId: reply.noteId, replyId: reply.id }
+    }
+  })
+  try {
+    const url = receiver.url.replace(/\/notes$/, '/replies')
+    const post = (body, token = 'super-secret') =>
+      fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+        body: typeof body === 'string' ? body : JSON.stringify(body)
+      })
+
+    assert.equal((await post({ noteId: 'note_1', text: 'hi' }, '')).status, 401)
+    assert.equal((await post({ noteId: 'note_1', text: 'hi' }, 'wrong')).status, 401)
+    assert.equal(seen.length, 0)
+
+    const added = await post({ id: 'reply_1', noteId: 'note_1', text: 'line1\nline2', at: 5 })
+    assert.equal(added.status, 201)
+    assert.deepEqual(await added.json(), { ok: true, outcome: 'added', noteId: 'note_1', replyId: 'reply_1' })
+    assert.equal(seen[0].text, 'line1\nline2')
+
+    assert.equal((await post({ id: 'reply_1', noteId: 'note_1', text: 'line1\nline2', at: 5 })).status, 200)
+
+    const missing = await post({ noteId: 'missing', text: 'hi' })
+    assert.equal(missing.status, 404)
+    assert.equal((await missing.json()).error, 'note_not_found')
+
+    assert.equal((await post({ text: 'no target' })).status, 400)
+    assert.equal((await post('{nope')).status, 400)
+    assert.equal((await post([{ noteId: 'note_1', text: 'x' }])).status, 400)
+    const tooBig = await post({ noteId: 'note_1', text: 'x'.repeat(70 * 1024) })
+    assert.equal(tooBig.status, 413)
+    assert.equal((await tooBig.json()).error, 'payload_too_large')
+    assert.ok(seen.every((r) => r.source === 'http'))
+  } finally {
+    await receiver.close()
+  }
+
+  // A receiver started without a reply handler says so instead of pretending to take it.
+  const bare = await startHttpReceiver({ host: '127.0.0.1', port: 0, onNotes: async () => ({}) })
+  try {
+    const res = await fetch(bare.url.replace(/\/notes$/, '/replies'), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ noteId: 'n', text: 't' })
+    })
+    assert.equal(res.status, 501)
+  } finally {
+    await bare.close()
+  }
+})
+
+test('orca-inbox-reply: writes a reply line, emits a marker that survives "]]", and treats 404 as final', async () => {
+  const cliPath = fileURLToPath(new URL('../bin/orca-inbox-reply', import.meta.url))
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-inbox-reply-cli-'))
+  const file = path.join(tmpDir, 'inbox.jsonl')
+  const env = { ...process.env, ORCA_INBOX_URL: '', ORCA_INBOX_TOKEN: '', ORCA_AGENT_NAME: 'claude' }
+  const run = (args, extra = {}) => execFileAsync(process.execPath, [cliPath, '--file', file, ...args], { timeout: 8000, env, ...extra })
+  try {
+    await run(['--id', 'note_1', '--body', 'Done.\n```\nok\n```'])
+    const child = execFile(process.execPath, [cliPath, '--file', file, '--key', 'deploy', '--body-stdin'], { env })
+    child.stdin.end('from stdin\n')
+    await new Promise((resolve, reject) => child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`exit ${code}`)))))
+
+    const records = parseJsonlRecords(await fs.readFile(file, 'utf8'), 'file', {}, 'file:local')
+    assert.equal(records.notes.length, 0)
+    assert.equal(records.replies.length, 2)
+    assert.equal(records.replies[0].noteId, 'note_1')
+    assert.equal(records.replies[0].text, 'Done.\n```\nok\n```')
+    assert.equal(records.replies[0].by, 'claude')
+    assert.match(records.replies[0].id, /^reply_/)
+    assert.equal(typeof records.replies[0].at, 'number')
+    assert.equal(records.replies[1].noteKey, 'deploy')
+    assert.equal(records.replies[1].text, 'from stdin')
+    assert.notEqual(records.replies[0].id, records.replies[1].id)
+
+    const { stdout } = await run(['--marker', '--id', 'note_1', '--body', 'see [[link]] here'])
+    const marker = extractTerminalRecords(stdout.split('\n'))
+    assert.equal(marker.replies[0].text, 'see [[link]] here')
+
+    await assert.rejects(run(['--body', 'x']), /--id or --key/)
+    await assert.rejects(run(['--id', 'note_1']), /--body or --body-stdin/)
+    await assert.rejects(run(['--id', 'note_1', '--body', '   ']), /empty/)
+    await assert.rejects(run(['--id', 'note_1', '--body', '😀'.repeat(4001)]), /4001 \/ 4000/)
+    await run(['--id', 'note_1', '--body', '😀'.repeat(4000), '--marker'])
+
+    // A receiver that knows no such note: exit 1 and queue nothing.
+    const before = await fs.readFile(file, 'utf8')
+    const receiver = await startHttpReceiver({
+      host: '127.0.0.1',
+      port: 0,
+      token: 't0ken',
+      onNotes: async () => ({ added: 0, updated: 0, deduplicated: 0, suppressed: 0, results: [] }),
+      onReply: async (reply) => (reply.noteId === 'note_1' ? { outcome: 'added', noteId: 'note_1', replyId: reply.id } : { outcome: 'not_found' })
+    })
+    try {
+      await assert.rejects(run(['--url', receiver.url, '--token', 't0ken', '--id', 'gone', '--body', 'x']), /404/)
+      await assert.rejects(run(['--url', receiver.url, '--token', 'bad', '--id', 'note_1', '--body', 'x']), /401/)
+      const ok = await run(['--url', receiver.url, '--token', 't0ken', '--id', 'note_1', '--body', 'x', '--json'])
+      const receipt = JSON.parse(ok.stdout)
+      assert.equal(receipt.transports[0].url, receiver.url.replace(/\/notes$/, '/replies'))
+      assert.equal(receipt.transports[0].response.outcome, 'added')
+      assert.equal(await fs.readFile(file, 'utf8'), before)
+    } finally {
+      await receiver.close()
+    }
+
+    // Orca unreachable: the reply is queued in the file, as orca-inbox-send does.
+    const probe = await startHttpReceiver({ host: '127.0.0.1', port: 0, onNotes: async () => ({}) })
+    const deadUrl = probe.url
+    await probe.close()
+    await run(['--url', deadUrl, '--id', 'note_1', '--body', 'queued'])
+    const after = parseJsonlRecords(await fs.readFile(file, 'utf8'), 'file', {}, 'file:local')
+    assert.equal(after.replies.at(-1).text, 'queued')
+    await assert.rejects(run(['--url', deadUrl, '--no-fallback', '--id', 'note_1', '--body', 'x']), /HTTP delivery failed/)
+
+    // A receiver without /replies (an older plugin) answers a plain 404: that is not "no such note".
+    const old = http.createServer((req, res) => {
+      res.writeHead(404, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ ok: false, error: 'not_found' }))
+    })
+    await new Promise((resolve) => old.listen(0, '127.0.0.1', resolve))
+    try {
+      await run(['--url', `http://127.0.0.1:${old.address().port}/notes`, '--id', 'note_1', '--body', 'to an old plugin'])
+      const queued = parseJsonlRecords(await fs.readFile(file, 'utf8'), 'file', {}, 'file:local')
+      assert.equal(queued.replies.at(-1).text, 'to an old plugin')
+    } finally {
+      await new Promise((resolve) => old.close(resolve))
+    }
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('http-server: POST /sync takes JSON bodies up to the limit, refuses larger ones with 413, and refuses non-JSON before reading', async () => {
+  let syncCalls = 0
+  const receiver = await startHttpReceiver({
+    host: '127.0.0.1',
+    port: 0,
+    onNotes: async () => ({}),
+    onSync: async () => {
+      syncCalls += 1
+      return { notes: [], deleted: {} }
+    }
+  })
+  const url = receiver.url.replace(/\/notes$/, '/sync')
+  const body = (bytes) => {
+    const head = '{"notes":[],"deleted":{},"pad":"'
+    return `${head}${'x'.repeat(bytes - head.length - 2)}"}`
+  }
+  try {
+    const mib = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: body(1024 * 1024) })
+    assert.equal(mib.status, 200)
+    assert.equal(syncCalls, 1)
+
+    const atLimit = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json; charset=utf-8' }, body: body(MAX_SYNC_BODY_BYTES) })
+    assert.equal(atLimit.status, 200)
+    assert.equal(MAX_SYNC_BODY_BYTES, 8 * 1024 * 1024)
+
+    const over = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: body(MAX_SYNC_BODY_BYTES + 1) })
+    assert.equal(over.status, 413)
+    assert.equal((await over.json()).error, 'payload_too_large')
+
+    // What a web page can send to a loopback port without a preflight: refused, onSync never runs.
+    for (const type of ['text/plain', 'application/x-www-form-urlencoded', '']) {
+      const res = await fetch(url, { method: 'POST', headers: type ? { 'content-type': type } : {}, body: body(1024) })
+      assert.equal(res.status, 415, type)
+      assert.equal((await res.json()).error, 'unsupported_media_type')
+    }
+    assert.equal(syncCalls, 2)
+  } finally {
+    await receiver.close()
+  }
+})
+
+test('thread: an answer the cap dropped stays out, whether its line is re-read or a peer still holds it', () => {
+  const DAY = 86_400_000
+  const futureLine = JSON.stringify({ type: 'reply', id: 'r_future', noteId: 'note_1', text: 'ahead', at: 100_000 + DAY })
+  const readFile = (now, notes) =>
+    parseJsonlRecords(futureLine, 'file', {}, 'file:local').replies.reduce((acc, r) => applyAiReply(acc, r, now).notes, notes)
+
+  // Taken at "now" (its clock is a day ahead), then pushed out by 100 newer entries.
+  let notes = readFile(100_000, threadNote())
+  assert.equal(notes[0].replies[0].at, 100_000)
+  for (let i = 0; i < 100; i += 1) {
+    notes = applyAiReply(notes, { id: `n${i}`, noteId: 'note_1', text: `n${i}`, at: 100_001 + i }, 100_001 + i).notes
+  }
+  assert.equal(notes[0].replies.length, 100)
+  assert.ok(!notes[0].replies.some((r) => r.id === 'r_future'))
+  assert.deepEqual(notes[0].droppedReplies, [{ id: 'r_future', at: 100_000 }])
+  notes = setNoteField(notes, 'note_1', { read: true }, 200_000)
+
+  // Re-read at a "now" newer than every kept entry: still not new, no unread, nothing to notify.
+  const again = applyAiReply(notes, parseJsonlRecords(futureLine, 'file', {}, 'file:local').replies[0], 300_000)
+  assert.equal(again.result.outcome, 'duplicate')
+  assert.equal(again.added, undefined)
+  assert.equal(again.notes[0].read, true)
+  assert.equal(again.notes[0].replies.length, 100)
+
+  // The dropped list survives storage.
+  assert.deepEqual(deserializeNotes(JSON.parse(JSON.stringify(notes)))[0].droppedReplies, [{ id: 'r_future', at: 100_000 }])
+
+  // Peer B still holds the entry A dropped (at its own clamped time). Neither side takes it back.
+  const peerB = readFile(150_000, threadNote())
+  const atA = mergePeerState({ notes, deleted: {} }, { notes: peerB, deleted: {} }, 20, 400_000)
+  assert.ok(!atA.notes[0].replies.some((r) => r.id === 'r_future'))
+  assert.deepEqual(atA.addedReplies, [])
+  assert.equal(atA.notes[0].read, true)
+  const atB = mergePeerState({ notes: peerB, deleted: {} }, { notes, deleted: {} }, 20, 400_000)
+  assert.ok(!atB.notes[0].replies.some((r) => r.id === 'r_future'))
+  assert.deepEqual(atB.notes[0].droppedReplies, [{ id: 'r_future', at: 100_000 }])
+  assert.equal(atB.notes[0].replies.length, 100)
+
+  // The list is bounded.
+  let long = threadNote()
+  for (let i = 0; i < 400; i += 1) {
+    long = applyAiReply(long, { id: `x${String(i).padStart(3, '0')}`, noteId: 'note_1', text: 't', at: 1000 + i }, 1000 + i).notes
+  }
+  assert.equal(long[0].droppedReplies.length, 200)
+  assert.equal(long[0].droppedReplies.at(-1).id, 'x299')
+})
+
+test('thread: an id-less line dated more than 5 minutes ahead keeps one id across polls', () => {
+  const line = JSON.stringify({ type: 'reply', key: 'deploy', text: 'no id, clock ahead', at: 50_000 + 3_600_000 })
+  let notes = threadNote()
+  const outcomes = []
+  for (const now of [50_000, 60_000, 70_000]) {
+    const reply = parseJsonlRecords(line, 'file', {}, 'file:local').replies[0]
+    const applied = applyAiReply(notes, reply, now)
+    outcomes.push(applied.result.outcome)
+    notes = applied.notes
+    if (now === 50_000) notes = setNoteField(notes, 'note_1', { read: true }, 55_000)
+  }
+  assert.deepEqual(outcomes, ['added', 'duplicate', 'duplicate'])
+  assert.equal(notes[0].replies.length, 1)
+  assert.equal(notes[0].read, true)
+})
+
+test('thread: peers whose dropped lists differ beyond the bound settle after a merge each way', () => {
+  const fill = (prefix, base) => {
+    let notes = threadNote()
+    for (let i = 0; i < 400; i += 1) {
+      notes = applyAiReply(notes, { id: `${prefix}${String(i).padStart(3, '0')}`, noteId: 'note_1', text: 't', at: base + i }, base + i).notes
+    }
+    return notes
+  }
+  let a = fill('a', 1000)
+  let b = fill('b', 1200)
+  const changes = []
+  for (let round = 0; round < 3; round += 1) {
+    const atA = mergePeerState({ notes: a, deleted: {} }, { notes: b, deleted: {} }, 20, 10_000 + round)
+    a = atA.notes
+    const atB = mergePeerState({ notes: b, deleted: {} }, { notes: a, deleted: {} }, 20, 10_000 + round)
+    b = atB.notes
+    changes.push([atA.changed, atB.changed])
+  }
+  assert.deepEqual(changes.at(-1), [false, false])
+  assert.deepEqual(a[0].replies.map((r) => r.id), b[0].replies.map((r) => r.id))
+  assert.equal(a[0].droppedReplies.length, 200)
+})
+
+test('thread: dropped entries keep the newest 200 by time then id, and read the earlier list of bare ids', () => {
+  const raw = Array.from({ length: 300 }, (_, i) => ({ id: `d${String(i).padStart(3, '0')}`, at: 1000 + i }))
+  // Out of order and with a duplicate: the result depends only on the set.
+  const notes = deserializeNotes([{ ...threadNote()[0], droppedReplies: [...raw].reverse().concat([{ id: 'd299', at: 5 }]) }])
+  const kept = notes[0].droppedReplies
+  assert.equal(kept.length, 200)
+  assert.deepEqual(kept[0], { id: 'd100', at: 1100 })
+  assert.deepEqual(kept.at(-1), { id: 'd299', at: 1299 })
+
+  // A same-time tie is cut by id, so either listing order keeps the same entries.
+  const tie = Array.from({ length: 201 }, (_, i) => ({ id: `t${String(i).padStart(3, '0')}`, at: 7 }))
+  const one = deserializeNotes([{ ...threadNote()[0], droppedReplies: tie }])[0].droppedReplies
+  const two = deserializeNotes([{ ...threadNote()[0], droppedReplies: [...tie].reverse() }])[0].droppedReplies
+  assert.deepEqual(one, two)
+  assert.equal(one[0].id, 't001')
+
+  // The earlier stored form: bare ids, taken as the oldest entries.
+  const legacy = deserializeNotes([{ ...threadNote()[0], droppedReplyIds: ['old_1', 'old_2'], droppedReplies: [{ id: 'new_1', at: 50 }] }])
+  assert.deepEqual(legacy[0].droppedReplies, [{ id: 'old_1', at: 0 }, { id: 'old_2', at: 0 }, { id: 'new_1', at: 50 }])
+  const blocked = applyAiReply(legacy, { id: 'old_2', noteId: 'note_1', text: 'again', source: 'file' }, 9000)
+  assert.equal(blocked.result.outcome, 'duplicate')
+})
+
+test('sync: a peer that only adds a dropped entry still changes the note, and the entry is kept', () => {
+  const thread = threadNote()
+  const withReply = applyAiReply(thread, { id: 'r1', noteId: 'note_1', text: 'kept', at: 2000 }, 2000).notes
+  const peer = [{ ...withReply[0], droppedReplies: [{ id: 'r000', at: 1500 }] }]
+  const merged = mergePeerState({ notes: withReply, deleted: {} }, { notes: peer, deleted: {} }, 20, 3000)
+  assert.equal(merged.changed, true)
+  assert.deepEqual(merged.notes[0].droppedReplies, [{ id: 'r000', at: 1500 }])
+  assert.deepEqual(merged.addedReplies, [])
+  // A third peer that still holds r000 cannot bring it back.
+  const third = applyAiReply(thread, { id: 'r000', noteId: 'note_1', text: 'gone', at: 1500 }, 1500).notes
+  const again = mergePeerState({ notes: merged.notes, deleted: {} }, { notes: third, deleted: {} }, 20, 4000)
+  assert.ok(!again.notes[0].replies.some((r) => r.id === 'r000'))
+  assert.deepEqual(again.addedReplies, [])
+})
+
+test('sync: two peers that drop answers and sync at the same time settle within 2 rounds after one more drop', () => {
+  const fill = (notes, prefix, count, start, step) => {
+    for (let i = 0; i < count; i += 1) {
+      const at = start + i * step
+      notes = applyAiReply(notes, { id: `${prefix}${String(i).padStart(3, '0')}`, noteId: 'note_1', text: 't', at }, at).notes
+    }
+    return notes
+  }
+  for (const [countA, countB] of [[250, 250], [230, 300], [300, 120], [150, 150]]) {
+    let a = fill(threadNote(), 'a', countA, 1000, 2)
+    let b = fill(threadNote(), 'b', countB, 1001, 2)
+    // Both send before either has the other's answer.
+    const [aSent, bSent] = [a, b]
+    a = mergePeerState({ notes: aSent, deleted: {} }, { notes: bSent, deleted: {} }, 20, 50_000).notes
+    b = mergePeerState({ notes: bSent, deleted: {} }, { notes: aSent, deleted: {} }, 20, 50_000).notes
+    a = applyAiReply(a, { id: 'one_more', noteId: 'note_1', text: 't', at: 60_000 }, 60_000).notes
+
+    let rounds = 0
+    for (; rounds < 10; rounds += 1) {
+      const atA = mergePeerState({ notes: a, deleted: {} }, { notes: b, deleted: {} }, 20, 70_000 + rounds)
+      a = atA.notes
+      const atB = mergePeerState({ notes: b, deleted: {} }, { notes: a, deleted: {} }, 20, 70_000 + rounds)
+      b = atB.notes
+      if (!atA.changed && !atB.changed) break
+    }
+    assert.ok(rounds <= 2, `${countA}/${countB}: ${rounds} rounds`)
+    assert.deepEqual(a[0].droppedReplies, b[0].droppedReplies)
+    assert.deepEqual(a[0].replies.map((r) => r.id), b[0].replies.map((r) => r.id))
+  }
+})
+
+test('sync: the same dropped id with a newer time on the peer changes the note and keeps the newer time', () => {
+  const base = threadNote()[0]
+  const local = [{ ...base, droppedReplies: [{ id: 'x', at: 10 }] }]
+  const remote = [{ ...base, droppedReplies: [{ id: 'x', at: 20 }] }]
+  const atA = mergePeerState({ notes: local, deleted: {} }, { notes: remote, deleted: {} }, 20, 1000)
+  assert.equal(atA.changed, true)
+  assert.deepEqual(atA.notes[0].droppedReplies, [{ id: 'x', at: 20 }])
+  const atB = mergePeerState({ notes: remote, deleted: {} }, { notes: local, deleted: {} }, 20, 1000)
+  assert.equal(atB.changed, false)
+})
+
+test('thread: two copies of one reply with different times merge to the same thread in either order', () => {
+  const a = { replies: [{ id: 'q', from: 'user', at: 100, text: 'question' }, { id: 'r', from: 'ai', at: 300, text: 'answer' }] }
+  const b = { replies: [{ id: 'r', from: 'ai', at: 250, text: 'answer' }, { id: 's', from: 'ai', at: 260, text: 'other' }] }
+  const ab = mergeThread(a, b)
+  const ba = mergeThread(b, a)
+  assert.deepEqual(ab, ba)
+  assert.deepEqual(ab.replies.map((r) => [r.id, r.at]), [['q', 100], ['r', 250], ['s', 260]])
+  // An exact tie in time is decided by content, not by which side came first.
+  const t1 = { replies: [{ id: 't', from: 'ai', at: 5, text: 'one' }] }
+  const t2 = { replies: [{ id: 't', from: 'ai', at: 5, text: 'two' }] }
+  assert.deepEqual(mergeThread(t1, t2), mergeThread(t2, t1))
+  // Equal times sort by id in code-unit order on every machine ('B' < 'a').
+  assert.deepEqual(mergeReplies([{ id: 'a', from: 'ai', at: 1, text: 'x' }], [{ id: 'B', from: 'ai', at: 1, text: 'y' }]).map((r) => r.id), ['B', 'a'])
+
+  // A peer that holds the earlier copy changes the note here, so both machines end with the same time.
+  const note = threadNote()[0]
+  const here = [{ ...note, replies: a.replies }]
+  const there = [{ ...note, replies: [{ id: 'q', from: 'user', at: 100, text: 'question' }, { id: 'r', from: 'ai', at: 250, text: 'answer' }] }]
+  const merged = mergePeerState({ notes: here, deleted: {} }, { notes: there, deleted: {} }, 20, 1000)
+  assert.equal(merged.changed, true)
+  assert.equal(merged.notes[0].replies.find((r) => r.id === 'r').at, 250)
+  assert.deepEqual(merged.addedReplies, [])
+})
+
+test('thread: a dropped entry whose time is negative, infinite, not a number or NaN is read with time 0', () => {
+  const notes = deserializeNotes([
+    {
+      ...threadNote()[0],
+      droppedReplies: [
+        { id: 'neg', at: -5 },
+        { id: 'str', at: '12' },
+        { id: 'nan', at: Number.NaN },
+        { id: 'none' },
+        { id: 'ok', at: 7 },
+        'bare',
+        null,
+        // 1e999 in a stored file or a /sync body parses as Infinity.
+        JSON.parse('{"id":"inf","at":1e999}')
+      ]
+    }
+  ])
+  assert.deepEqual(notes[0].droppedReplies, [
+    { id: 'inf', at: 0 },
+    { id: 'nan', at: 0 },
+    { id: 'neg', at: 0 },
+    { id: 'none', at: 0 },
+    { id: 'str', at: 0 },
+    { id: 'ok', at: 7 }
+  ])
+})
+
+test('sync: two copies of one reply that differ in any one field converge, whichever way they merge', () => {
+  const note = threadNote()[0]
+  const base = { id: 'r', from: 'user', at: 5, text: 'same', by: 'desk', terminalId: 'term_7', target: 'api · term_7' }
+  const longTarget = `${'w'.repeat(330)} · term_7`
+  const cases = [
+    ['text', { text: 'one' }, { text: 'two' }],
+    ['by', { by: 'a' }, { by: 'b' }],
+    ['by missing', {}, { by: null }],
+    ['from', { from: 'user' }, { from: 'ai' }],
+    ['terminalId', { terminalId: 'term_7' }, { terminalId: 'term_8' }],
+    // A long workspace name: one machine kept the full target, the other its stored 300 characters.
+    ['target', { target: longTarget }, { target: longTarget.slice(0, 300) }],
+    ['at', { at: 5 }, { at: 9 }]
+  ]
+  for (const [field, left, right] of cases) {
+    // null stands for "this copy has no such field", as stored notes leave empty fields out.
+    const reply = (fields) => Object.fromEntries(Object.entries({ ...base, ...fields }).filter(([, v]) => v !== null))
+    const one = [{ ...note, replies: [reply(left)] }]
+    const two = [{ ...note, replies: [reply(right)] }]
+    const atOne = mergePeerState({ notes: one, deleted: {} }, { notes: two, deleted: {} }, 20, 1000)
+    const atTwo = mergePeerState({ notes: two, deleted: {} }, { notes: one, deleted: {} }, 20, 1000)
+    assert.deepEqual([atOne.changed, atTwo.changed].sort(), [false, true], field)
+    assert.deepEqual(atOne.notes[0].replies, atTwo.notes[0].replies, field)
+    assert.deepEqual([atOne.addedReplies, atTwo.addedReplies], [[], []], field)
+    // Merging again changes nothing on either side.
+    const settled = mergePeerState({ notes: atOne.notes, deleted: {} }, { notes: atTwo.notes, deleted: {} }, 20, 2000)
+    assert.equal(settled.changed, false, field)
+  }
+  // The exact-time tie is decided by the fields, not by the order keys were written in.
+  const keysAB = { id: 't', from: 'ai', at: 5, text: 'b', by: 'x' }
+  const keysBA = { by: 'y', text: 'a', at: 5, from: 'ai', id: 't' }
+  assert.equal(mergeThread({ replies: [keysAB] }, { replies: [keysBA] }).replies[0].text, 'a')
+  assert.equal(mergeThread({ replies: [keysBA] }, { replies: [keysAB] }).replies[0].text, 'a')
 })

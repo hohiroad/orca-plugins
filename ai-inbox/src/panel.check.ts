@@ -68,11 +68,19 @@ export default defineCheck({
           replies: [
             {
               id: 'reply-1',
+              from: 'user',
               at: NOW - 60000,
               text: 'Approved, run the e2e suite.',
               terminalId: 'term_42',
               target: 'dashboard-v2 · term_42 · gpu-srv',
               by: 'desk'
+            },
+            {
+              id: 'reply-2',
+              from: 'ai',
+              at: NOW - 30000,
+              text: 'e2e passed. Ran:\n```sh\npnpm test:e2e --project chromium\n```',
+              by: 'codex'
             }
           ]
         }

@@ -5,14 +5,44 @@ export type NoteSource = 'http' | 'file' | 'ssh' | 'marker' | 'agent-event' | 'm
 export type NotifyThreshold = 'none' | 'blocker' | 'warn' | 'all'
 
 export const MAX_REPLY_LENGTH = 2000
+/** AI replies carry Markdown like a note body, so they share the body's limit. */
+export const MAX_AI_REPLY_LENGTH = 4000
 
+export type ReplyAuthor = 'user' | 'ai'
+
+/**
+ * One entry of a note's thread. `user` entries were typed into the agent's terminal from the panel
+ * (`terminalId`/`target` say where); `ai` entries were posted back by the agent.
+ */
 export interface NoteReply {
   id: string
+  from: ReplyAuthor
   at: number
   text: string
-  terminalId: string
-  target: string
-  by: string
+  terminalId?: string
+  target?: string
+  by?: string
+}
+
+/** An agent's answer in a note's thread, addressed by note id or by the note's dedupe key. */
+export interface NewReplyInput {
+  /** Reply id; the sender mints it so a replayed line is recognised. */
+  id?: string
+  noteId?: string
+  noteKey?: string
+  text: string
+  at?: number
+  by?: string
+  /** Where it came from; file, ssh and marker lines are read again on every poll. */
+  source?: NoteSource
+}
+
+export type ReplyOutcome = 'added' | 'duplicate' | 'not_found' | 'invalid'
+
+export interface ReplyIngestResult {
+  outcome: ReplyOutcome
+  noteId?: string
+  replyId?: string
 }
 
 export interface InboxNote {
@@ -40,6 +70,17 @@ export interface InboxNote {
   /** Newest send time (sender's clock) seen from file, SSH or marker lines; older such lines are replays. */
   lastSentAt?: number
   replies?: NoteReply[]
+  /**
+   * Entries the thread cap dropped (the newest 200 by time, then id), so a re-read line or a peer
+   * cannot bring them back.
+   */
+  droppedReplies?: DroppedReply[]
+}
+
+/** A thread entry the cap dropped: its id and the time it had in the thread. */
+export interface DroppedReply {
+  id: string
+  at: number
 }
 
 export interface NewNoteInput {
