@@ -2246,22 +2246,37 @@ test('thread: a dropped entry whose time is negative, infinite, not a number or 
   ])
 })
 
-test('sync: copies of one reply with the same id and time but different content converge', () => {
+test('sync: two copies of one reply that differ in any one field converge, whichever way they merge', () => {
   const note = threadNote()[0]
-  const one = [{ ...note, replies: [{ id: 'r', from: 'ai', at: 5, text: 'one' }] }]
-  const two = [{ ...note, replies: [{ id: 'r', from: 'ai', at: 5, text: 'two' }] }]
-  const atOne = mergePeerState({ notes: one, deleted: {} }, { notes: two, deleted: {} }, 20, 1000)
-  const atTwo = mergePeerState({ notes: two, deleted: {} }, { notes: one, deleted: {} }, 20, 1000)
-  // The side whose copy loses the content tie-break takes the other copy and saves it.
-  assert.deepEqual([atOne.changed, atTwo.changed].sort(), [false, true])
-  assert.deepEqual(atOne.notes[0].replies, atTwo.notes[0].replies)
-  assert.deepEqual(atOne.addedReplies, [])
-  assert.deepEqual(atTwo.addedReplies, [])
-  // Same for the author name alone.
-  const byA = [{ ...note, replies: [{ id: 'r', from: 'ai', at: 5, text: 'same', by: 'a' }] }]
-  const byB = [{ ...note, replies: [{ id: 'r', from: 'ai', at: 5, text: 'same', by: 'b' }] }]
-  const x = mergePeerState({ notes: byA, deleted: {} }, { notes: byB, deleted: {} }, 20, 1000)
-  const y = mergePeerState({ notes: byB, deleted: {} }, { notes: byA, deleted: {} }, 20, 1000)
-  assert.ok(x.changed !== y.changed)
-  assert.deepEqual(x.notes[0].replies, y.notes[0].replies)
+  const base = { id: 'r', from: 'user', at: 5, text: 'same', by: 'desk', terminalId: 'term_7', target: 'api · term_7' }
+  const longTarget = `${'w'.repeat(330)} · term_7`
+  const cases = [
+    ['text', { text: 'one' }, { text: 'two' }],
+    ['by', { by: 'a' }, { by: 'b' }],
+    ['by missing', {}, { by: null }],
+    ['from', { from: 'user' }, { from: 'ai' }],
+    ['terminalId', { terminalId: 'term_7' }, { terminalId: 'term_8' }],
+    // A long workspace name: one machine kept the full target, the other its stored 300 characters.
+    ['target', { target: longTarget }, { target: longTarget.slice(0, 300) }],
+    ['at', { at: 5 }, { at: 9 }]
+  ]
+  for (const [field, left, right] of cases) {
+    // null stands for "this copy has no such field", as stored notes leave empty fields out.
+    const reply = (fields) => Object.fromEntries(Object.entries({ ...base, ...fields }).filter(([, v]) => v !== null))
+    const one = [{ ...note, replies: [reply(left)] }]
+    const two = [{ ...note, replies: [reply(right)] }]
+    const atOne = mergePeerState({ notes: one, deleted: {} }, { notes: two, deleted: {} }, 20, 1000)
+    const atTwo = mergePeerState({ notes: two, deleted: {} }, { notes: one, deleted: {} }, 20, 1000)
+    assert.deepEqual([atOne.changed, atTwo.changed].sort(), [false, true], field)
+    assert.deepEqual(atOne.notes[0].replies, atTwo.notes[0].replies, field)
+    assert.deepEqual([atOne.addedReplies, atTwo.addedReplies], [[], []], field)
+    // Merging again changes nothing on either side.
+    const settled = mergePeerState({ notes: atOne.notes, deleted: {} }, { notes: atTwo.notes, deleted: {} }, 20, 2000)
+    assert.equal(settled.changed, false, field)
+  }
+  // The exact-time tie is decided by the fields, not by the order keys were written in.
+  const keysAB = { id: 't', from: 'ai', at: 5, text: 'b', by: 'x' }
+  const keysBA = { by: 'y', text: 'a', at: 5, from: 'ai', id: 't' }
+  assert.equal(mergeThread({ replies: [keysAB] }, { replies: [keysBA] }).replies[0].text, 'a')
+  assert.equal(mergeThread({ replies: [keysBA] }, { replies: [keysAB] }).replies[0].text, 'a')
 })

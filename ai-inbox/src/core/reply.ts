@@ -243,7 +243,39 @@ function compareEntries(x: { at: number; id: string }, y: { at: number; id: stri
  */
 function pickReply(x: NoteReply, y: NoteReply): NoteReply {
   if (x.at !== y.at) return x.at < y.at ? x : y
-  return compareText(JSON.stringify(x), JSON.stringify(y)) <= 0 ? x : y
+  const fx = replyFields(x)
+  const fy = replyFields(y)
+  for (let i = 0; i < fx.length; i += 1) {
+    const order = compareText(String(fx[i]), String(fy[i]))
+    if (order !== 0) return order < 0 ? x : y
+  }
+  return x
+}
+
+/** Every field of a thread entry, in a fixed order; a missing optional field reads as ''. */
+function replyFields(r: NoteReply): readonly [string, number, string, string, string, string, string] {
+  return [r.id, r.at, r.from, r.text, r.by ?? '', r.terminalId ?? '', r.target ?? '']
+}
+
+/**
+ * Whether two notes hold the same thread: the same entries in the same order with the same fields,
+ * and the same dropped entries (both are always kept in canonical order, so position compare is exact).
+ */
+export function sameThread(a: ThreadSide, b: ThreadSide): boolean {
+  const ra = a.replies ?? []
+  const rb = b.replies ?? []
+  const da = a.droppedReplies ?? []
+  const db = b.droppedReplies ?? []
+  if (ra.length !== rb.length || da.length !== db.length) return false
+  for (let i = 0; i < ra.length; i += 1) {
+    const fa = replyFields(ra[i])
+    const fb = replyFields(rb[i])
+    for (let j = 0; j < fa.length; j += 1) if (fa[j] !== fb[j]) return false
+  }
+  for (let i = 0; i < da.length; i += 1) {
+    if (da[i].id !== db[i].id || da[i].at !== db[i].at) return false
+  }
+  return true
 }
 
 function unionReplies(list: readonly NoteReply[], skip?: ReadonlySet<string>): NoteReply[] {
@@ -345,15 +377,6 @@ function fnv1a(value: string, seed: number): string {
 }
 
 /** A hand-written line without an id gets one from its content, so re-reading it is still a replay. */
-/**
- * A short fingerprint of one thread entry (id, time and content), for telling whether two copies of
- * a thread differ without comparing every text in full.
- */
-export function replyFingerprint(reply: NoteReply): string {
-  const basis = JSON.stringify([reply.id, reply.at, reply.from, reply.text, reply.by ?? '', reply.terminalId ?? '', reply.target ?? ''])
-  return `${fnv1a(basis, 0x811c9dc5)}${fnv1a(basis, 0x01000193)}`
-}
-
 export function derivedReplyId(input: Pick<NewReplyInput, 'noteId' | 'noteKey' | 'at' | 'text'>): string {
   const basis = `${input.noteId ?? ''}\u0000${input.noteKey ?? ''}\u0000${input.at ?? ''}\u0000${input.text}`
   return `reply_h${fnv1a(basis, 0x811c9dc5)}${fnv1a(basis, 0x01000193)}`

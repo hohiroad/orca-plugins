@@ -1,6 +1,6 @@
 import type { InboxNote, NoteReply, PeerSyncPayload } from '../protocol.ts'
 import { deserializeNotes, pruneNotes } from './store.ts'
-import { mergeThread, replyFingerprint, withThread } from './reply.ts'
+import { mergeThread, sameThread, withThread } from './reply.ts'
 
 const TOMBSTONE_TTL_MS = 14 * 24 * 60 * 60 * 1000
 const MAX_TOMBSTONES = 1000
@@ -35,16 +35,11 @@ export function recordDeletedIds(
   return deserializeDeleted(next, now)
 }
 
-function replyIds(note: InboxNote): string {
-  // Dropped entries are always stored in their canonical order, so comparing in order is exact.
-  const dropped = (note.droppedReplies ?? []).map((d) => `${d.id}@${d.at}`).join(',')
-  // Content too: copies with the same id and time but different text must still converge.
-  return `${(note.replies ?? []).map(replyFingerprint).join(',')}|${dropped}`
-}
 
 function notesEqual(a: InboxNote, b: InboxNote): boolean {
   return (
-    replyIds(a) === replyIds(b) &&
+    // Content too: copies with the same id and time but different fields must still converge.
+    sameThread(a, b) &&
     a.lastSentAt === b.lastSentAt &&
     a.id === b.id &&
     a.updatedAt === b.updatedAt &&
