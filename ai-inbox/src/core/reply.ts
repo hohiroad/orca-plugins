@@ -1,6 +1,7 @@
 import {
   MAX_AI_REPLY_LENGTH,
   MAX_REPLY_LENGTH,
+  type DroppedReply,
   type InboxNote,
   type NewReplyInput,
   type NoteReply,
@@ -240,7 +241,23 @@ export function mergeReplies(
 
 export interface ThreadState {
   replies: NoteReply[]
-  droppedReplyIds: string[]
+  droppedReplies: DroppedReply[]
+}
+
+type ThreadSide = Pick<InboxNote, 'replies' | 'droppedReplies'>
+
+/**
+ * The newest MAX_DROPPED_REPLY_IDS entries by (at, id), one per id (its latest time). The order and
+ * the cut depend only on the set given, not on which side listed what first, so two peers merging
+ * each other's lists agree after one exchange instead of trading cuts every sync.
+ */
+function boundDropped(entries: Iterable<DroppedReply>): DroppedReply[] {
+  const byId = new Map<string, number>()
+  for (const d of entries) byId.set(d.id, Math.max(byId.get(d.id) ?? -Infinity, d.at))
+  return [...byId]
+    .map(([id, at]) => ({ id, at }))
+    .sort((x, y) => x.at - y.at || (x.id < y.id ? -1 : x.id > y.id ? 1 : 0))
+    .slice(-MAX_DROPPED_REPLY_IDS)
 }
 
 /**
@@ -248,35 +265,50 @@ export interface ThreadState {
  * ids the cap drops now are remembered, so neither a re-read line nor a peer that still holds an
  * entry can bring it back (it would come back unread, with a notification, after each drop).
  */
-export function mergeThread(
-  a: Pick<InboxNote, 'replies' | 'droppedReplyIds'>,
-  b: Pick<InboxNote, 'replies' | 'droppedReplyIds'>
-): ThreadState {
-  const dropped = [...new Set([...(a.droppedReplyIds ?? []), ...(b.droppedReplyIds ?? [])])]
-  const droppedSet = new Set(dropped)
+export function mergeThread(a: ThreadSide, b: ThreadSide): ThreadState {
+  const known = [...(a.droppedReplies ?? []), ...(b.droppedReplies ?? [])]
+  const droppedSet = new Set(known.map((d) => d.id))
   const byId = new Map<string, NoteReply>()
   for (const r of [...(a.replies ?? []), ...(b.replies ?? [])]) {
     if (!droppedSet.has(r.id) && !byId.has(r.id)) byId.set(r.id, r)
   }
   const sorted = [...byId.values()].sort((x, y) => x.at - y.at || x.id.localeCompare(y.id))
   const cut = Math.max(0, sorted.length - MAX_REPLIES_PER_NOTE)
-  for (const r of sorted.slice(0, cut)) dropped.push(r.id)
-  return { replies: sorted.slice(cut), droppedReplyIds: dropped.slice(-MAX_DROPPED_REPLY_IDS) }
+  const newlyDropped = sorted.slice(0, cut).map((r) => ({ id: r.id, at: r.at }))
+  return { replies: sorted.slice(cut), droppedReplies: boundDropped([...known, ...newlyDropped]) }
 }
 
 /** Puts a merged thread on a note, leaving out empty fields as stored notes do. */
 export function withThread(note: InboxNote, thread: ThreadState): InboxNote {
-  const { replies: _r, droppedReplyIds: _d, ...rest } = note
+  const { replies: _r, droppedReplies: _d, ...rest } = note
   const next: InboxNote = { ...rest }
   if (thread.replies.length > 0) next.replies = thread.replies
-  if (thread.droppedReplyIds.length > 0) next.droppedReplyIds = thread.droppedReplyIds
+  if (thread.droppedReplies.length > 0) next.droppedReplies = thread.droppedReplies
   return next
 }
 
-export function normalizeDroppedReplyIds(raw: unknown): string[] {
-  if (!Array.isArray(raw)) return []
-  const ids = raw.map((v) => cleanReplyString(v, 80)).filter((v): v is string => v !== undefined)
-  return [...new Set(ids)].slice(-MAX_DROPPED_REPLY_IDS)
+/**
+ * Reads stored or synced dropped entries. Also takes the earlier list of bare ids (`droppedReplyIds`),
+ * whose entries count as oldest.
+ */
+export function normalizeDroppedReplies(raw: unknown, legacyIds?: unknown): DroppedReply[] {
+  const entries: DroppedReply[] = []
+  if (Array.isArray(legacyIds)) {
+    for (const v of legacyIds) {
+      const id = cleanReplyString(v, 80)
+      if (id !== undefined) entries.push({ id, at: 0 })
+    }
+  }
+  if (Array.isArray(raw)) {
+    for (const v of raw) {
+      if (!v || typeof v !== 'object') continue
+      const obj = v as Record<string, unknown>
+      const id = cleanReplyString(obj.id, 80)
+      const at = typeof obj.at === 'number' && Number.isFinite(obj.at) && obj.at >= 0 ? obj.at : 0
+      if (id !== undefined) entries.push({ id, at })
+    }
+  }
+  return boundDropped(entries)
 }
 
 export function createReplyId(now: number): string {
@@ -359,7 +391,7 @@ export function applyAiReply(
   const id =
     cleanReplyString(input.id, 80) ?? derivedReplyId({ noteId, noteKey, at: rawAt ?? undefined, text })
   const thread = prev.replies ?? []
-  if (thread.some((r) => r.id === id) || prev.droppedReplyIds?.includes(id)) {
+  if (thread.some((r) => r.id === id) || prev.droppedReplies?.some((d) => d.id === id)) {
     return unchanged({ outcome: 'duplicate', noteId: prev.id, replyId: id })
   }
   // A re-read line older than everything a full thread keeps was trimmed from it before; taking it

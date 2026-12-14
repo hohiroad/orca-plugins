@@ -2041,7 +2041,7 @@ test('thread: an answer the cap dropped stays out, whether its line is re-read o
   }
   assert.equal(notes[0].replies.length, 100)
   assert.ok(!notes[0].replies.some((r) => r.id === 'r_future'))
-  assert.deepEqual(notes[0].droppedReplyIds, ['r_future'])
+  assert.deepEqual(notes[0].droppedReplies, [{ id: 'r_future', at: 100_000 }])
   notes = setNoteField(notes, 'note_1', { read: true }, 200_000)
 
   // Re-read at a "now" newer than every kept entry: still not new, no unread, nothing to notify.
@@ -2052,7 +2052,7 @@ test('thread: an answer the cap dropped stays out, whether its line is re-read o
   assert.equal(again.notes[0].replies.length, 100)
 
   // The dropped list survives storage.
-  assert.deepEqual(deserializeNotes(JSON.parse(JSON.stringify(notes)))[0].droppedReplyIds, ['r_future'])
+  assert.deepEqual(deserializeNotes(JSON.parse(JSON.stringify(notes)))[0].droppedReplies, [{ id: 'r_future', at: 100_000 }])
 
   // Peer B still holds the entry A dropped (at its own clamped time). Neither side takes it back.
   const peerB = readFile(150_000, threadNote())
@@ -2062,7 +2062,7 @@ test('thread: an answer the cap dropped stays out, whether its line is re-read o
   assert.equal(atA.notes[0].read, true)
   const atB = mergePeerState({ notes: peerB, deleted: {} }, { notes, deleted: {} }, 20, 400_000)
   assert.ok(!atB.notes[0].replies.some((r) => r.id === 'r_future'))
-  assert.deepEqual(atB.notes[0].droppedReplyIds, ['r_future'])
+  assert.deepEqual(atB.notes[0].droppedReplies, [{ id: 'r_future', at: 100_000 }])
   assert.equal(atB.notes[0].replies.length, 100)
 
   // The list is bounded.
@@ -2070,8 +2070,8 @@ test('thread: an answer the cap dropped stays out, whether its line is re-read o
   for (let i = 0; i < 400; i += 1) {
     long = applyAiReply(long, { id: `x${String(i).padStart(3, '0')}`, noteId: 'note_1', text: 't', at: 1000 + i }, 1000 + i).notes
   }
-  assert.equal(long[0].droppedReplyIds.length, 200)
-  assert.equal(long[0].droppedReplyIds.at(-1), 'x299')
+  assert.equal(long[0].droppedReplies.length, 200)
+  assert.equal(long[0].droppedReplies.at(-1).id, 'x299')
 })
 
 test('thread: an id-less line dated more than 5 minutes ahead keeps one id across polls', () => {
@@ -2110,5 +2110,74 @@ test('thread: peers whose dropped lists differ beyond the bound settle after a m
   }
   assert.deepEqual(changes.at(-1), [false, false])
   assert.deepEqual(a[0].replies.map((r) => r.id), b[0].replies.map((r) => r.id))
-  assert.equal(a[0].droppedReplyIds.length, 200)
+  assert.equal(a[0].droppedReplies.length, 200)
+})
+
+test('thread: dropped entries keep the newest 200 by time then id, and read the earlier list of bare ids', () => {
+  const raw = Array.from({ length: 300 }, (_, i) => ({ id: `d${String(i).padStart(3, '0')}`, at: 1000 + i }))
+  // Out of order and with a duplicate: the result depends only on the set.
+  const notes = deserializeNotes([{ ...threadNote()[0], droppedReplies: [...raw].reverse().concat([{ id: 'd299', at: 5 }]) }])
+  const kept = notes[0].droppedReplies
+  assert.equal(kept.length, 200)
+  assert.deepEqual(kept[0], { id: 'd100', at: 1100 })
+  assert.deepEqual(kept.at(-1), { id: 'd299', at: 1299 })
+
+  // A same-time tie is cut by id, so either listing order keeps the same entries.
+  const tie = Array.from({ length: 201 }, (_, i) => ({ id: `t${String(i).padStart(3, '0')}`, at: 7 }))
+  const one = deserializeNotes([{ ...threadNote()[0], droppedReplies: tie }])[0].droppedReplies
+  const two = deserializeNotes([{ ...threadNote()[0], droppedReplies: [...tie].reverse() }])[0].droppedReplies
+  assert.deepEqual(one, two)
+  assert.equal(one[0].id, 't001')
+
+  // The earlier stored form: bare ids, taken as the oldest entries.
+  const legacy = deserializeNotes([{ ...threadNote()[0], droppedReplyIds: ['old_1', 'old_2'], droppedReplies: [{ id: 'new_1', at: 50 }] }])
+  assert.deepEqual(legacy[0].droppedReplies, [{ id: 'old_1', at: 0 }, { id: 'old_2', at: 0 }, { id: 'new_1', at: 50 }])
+  const blocked = applyAiReply(legacy, { id: 'old_2', noteId: 'note_1', text: 'again', source: 'file' }, 9000)
+  assert.equal(blocked.result.outcome, 'duplicate')
+})
+
+test('sync: a peer that only adds a dropped entry still changes the note, and the entry is kept', () => {
+  const thread = threadNote()
+  const withReply = applyAiReply(thread, { id: 'r1', noteId: 'note_1', text: 'kept', at: 2000 }, 2000).notes
+  const peer = [{ ...withReply[0], droppedReplies: [{ id: 'r000', at: 1500 }] }]
+  const merged = mergePeerState({ notes: withReply, deleted: {} }, { notes: peer, deleted: {} }, 20, 3000)
+  assert.equal(merged.changed, true)
+  assert.deepEqual(merged.notes[0].droppedReplies, [{ id: 'r000', at: 1500 }])
+  assert.deepEqual(merged.addedReplies, [])
+  // A third peer that still holds r000 cannot bring it back.
+  const third = applyAiReply(thread, { id: 'r000', noteId: 'note_1', text: 'gone', at: 1500 }, 1500).notes
+  const again = mergePeerState({ notes: merged.notes, deleted: {} }, { notes: third, deleted: {} }, 20, 4000)
+  assert.ok(!again.notes[0].replies.some((r) => r.id === 'r000'))
+  assert.deepEqual(again.addedReplies, [])
+})
+
+test('sync: two peers that drop answers and sync at the same time settle within 2 rounds after one more drop', () => {
+  const fill = (notes, prefix, count, start, step) => {
+    for (let i = 0; i < count; i += 1) {
+      const at = start + i * step
+      notes = applyAiReply(notes, { id: `${prefix}${String(i).padStart(3, '0')}`, noteId: 'note_1', text: 't', at }, at).notes
+    }
+    return notes
+  }
+  for (const [countA, countB] of [[250, 250], [230, 300], [300, 120], [150, 150]]) {
+    let a = fill(threadNote(), 'a', countA, 1000, 2)
+    let b = fill(threadNote(), 'b', countB, 1001, 2)
+    // Both send before either has the other's answer.
+    const [aSent, bSent] = [a, b]
+    a = mergePeerState({ notes: aSent, deleted: {} }, { notes: bSent, deleted: {} }, 20, 50_000).notes
+    b = mergePeerState({ notes: bSent, deleted: {} }, { notes: aSent, deleted: {} }, 20, 50_000).notes
+    a = applyAiReply(a, { id: 'one_more', noteId: 'note_1', text: 't', at: 60_000 }, 60_000).notes
+
+    let rounds = 0
+    for (; rounds < 10; rounds += 1) {
+      const atA = mergePeerState({ notes: a, deleted: {} }, { notes: b, deleted: {} }, 20, 70_000 + rounds)
+      a = atA.notes
+      const atB = mergePeerState({ notes: b, deleted: {} }, { notes: a, deleted: {} }, 20, 70_000 + rounds)
+      b = atB.notes
+      if (!atA.changed && !atB.changed) break
+    }
+    assert.ok(rounds <= 2, `${countA}/${countB}: ${rounds} rounds`)
+    assert.deepEqual(a[0].droppedReplies, b[0].droppedReplies)
+    assert.deepEqual(a[0].replies.map((r) => r.id), b[0].replies.map((r) => r.id))
+  }
 })

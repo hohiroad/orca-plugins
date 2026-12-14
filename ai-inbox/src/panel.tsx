@@ -342,12 +342,13 @@ function renderReplyForm(note: InboxNote) {
       ) : null}
       <Textarea
         label="Reply"
-        placeholder="Typed into the agent's terminal and submitted with Enter"
+        placeholder="Cmd+Enter to send · typed into the agent's terminal and submitted with Enter"
         rows={3}
         maxLength={MAX_REPLY_LENGTH}
         value={draft}
         disabled={busy}
         onChange={(v) => set(replyDraftAtom, v)}
+        onSubmit={() => void handleSendReply(note)}
       />
       <Row justify="between" align="center" gap="xs">
         <Text size="xs" muted>{`${length} / ${MAX_REPLY_LENGTH}`}</Text>

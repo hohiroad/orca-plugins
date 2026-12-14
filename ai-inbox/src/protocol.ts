@@ -70,8 +70,17 @@ export interface InboxNote {
   /** Newest send time (sender's clock) seen from file, SSH or marker lines; older such lines are replays. */
   lastSentAt?: number
   replies?: NoteReply[]
-  /** Ids the thread cap dropped (newest kept), so a re-read line or a peer cannot bring them back. */
-  droppedReplyIds?: string[]
+  /**
+   * Entries the thread cap dropped (the newest 200 by time, then id), so a re-read line or a peer
+   * cannot bring them back.
+   */
+  droppedReplies?: DroppedReply[]
+}
+
+/** A thread entry the cap dropped: its id and the time it had in the thread. */
+export interface DroppedReply {
+  id: string
+  at: number
 }
 
 export interface NewNoteInput {

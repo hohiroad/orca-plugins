@@ -36,7 +36,9 @@ export function recordDeletedIds(
 }
 
 function replyIds(note: InboxNote): string {
-  return `${(note.replies ?? []).map((r) => r.id).join(',')}|${(note.droppedReplyIds ?? []).join(',')}`
+  // Dropped entries are always stored in their canonical order, so comparing in order is exact.
+  const dropped = (note.droppedReplies ?? []).map((d) => `${d.id}@${d.at}`).join(',')
+  return `${(note.replies ?? []).map((r) => r.id).join(',')}|${dropped}`
 }
 
 function notesEqual(a: InboxNote, b: InboxNote): boolean {

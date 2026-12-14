@@ -337,3 +337,30 @@ test('a note from before threads existed shows its replies as the user\'s', asyn
   assert.equal(panel.findAll({ type: 'Markdown' }).length, 1)
   assert.deepEqual(panel.errors, [])
 })
+
+test('Cmd+Enter in the reply box sends the reply; an empty or whitespace-only reply sends nothing', async () => {
+  const sent: unknown[] = []
+  const host = mockHost({
+    requests: {
+      'inbox.snapshot': () => ({ ...BASE_SNAPSHOT, notes: [REPLY_NOTE] }),
+      'inbox.replyTarget': () => ({ ok: true, terminalId: 'term_7', verified: true, message: 'api · term_7 · local' }),
+      'inbox.reply': (input) => {
+        sent.push(input)
+        return { ok: true, message: 'Sent' }
+      }
+    }
+  })
+  panel = await mount(panelModule, { host })
+  await panel.press({ role: 'button', text: 'Reply' })
+
+  // The reply box is the multi-line Textarea, whose submit is Cmd+Enter (Ctrl+Enter off macOS).
+  await panel.submit({ label: 'Reply' })
+  await panel.type({ label: 'Reply' }, '   \n ', { submit: true })
+  assert.deepEqual(sent, [])
+
+  await panel.type({ label: 'Reply' }, 'Line one\nline two', { replace: true, submit: true })
+  assert.deepEqual(sent, [{ id: 'note_mi3k2x_ab12cd', text: 'Line one\nline two', terminalId: 'term_7' }])
+  assert.equal(panel.find({ role: 'button', text: 'Send Reply' }), null)
+  assert.deepEqual(panel.errors, [])
+  assert.deepEqual(panel.refusals, [])
+})
