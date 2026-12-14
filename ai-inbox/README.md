@@ -141,9 +141,9 @@ Replays and sync:
 - `orca-inbox-reply` fixes the reply `id` and `at` when it runs. JSONL files, SSH pull and terminal markers are read again on every sync; a reply whose `id` is already in the thread changes nothing, so it never marks the note unread again or undoes your **Mark read**. A hand-written line without `id` gets one from its note, `at` and text.
 - Peer sync merges threads by reply `id`: no reply is duplicated or dropped, and a replayed old line of the note itself keeps the thread.
 - A thread keeps its newest 100 entries. A re-read line (file, SSH pull, marker) older than the oldest kept entry of a full thread is taken as one that was dropped, and changes nothing. A hand-written line with neither `id` nor `at` cannot be told apart that way: once a full thread drops it, the next sync takes it as new and notifies again. Give such lines an `id` or `at`.
-- An answer is stored with the sender's `at`, moved to just after the thread's newest entry when it is not later. Your replies carry this machine's clock and answers the agent's, so a sender clock that runs behind would otherwise sort the answer above your question. An HTTP post whose `at` is older than a full thread's oldest entry still lands (it is never re-read).
+- A new entry always goes after the thread's newest one: an answer keeps the sender's `at` and your reply this machine's clock, each moved to just after the newest entry when it is not later. An `at` more than 5 minutes ahead of this machine counts as now, so one agent with a clock far ahead cannot push every later entry (yours included) behind it. An HTTP post whose `at` is older than a full thread's oldest entry still lands (it is never re-read).
 - Peer sync takes read state by last change, as for notes. An answer that reaches a desktop only through sync, where the note was read after the answer was written, stays read there.
-- Peer sync accepts bodies up to 8 MiB, because full threads are large; a bigger body is refused with 413 and stops sync with that peer.
+- Peer sync accepts bodies up to 8 MiB, because full threads are large; a bigger body is refused with 413 and stops sync with that peer. `POST /sync` takes only `Content-Type: application/json` (other types get 415): a web page cannot post JSON to a loopback port without a CORS preflight, which the receiver never answers, so pages cannot send it large bodies even when no token is set.
 - With no HTTP Bearer Token (loopback only), `POST /replies` is as open as `POST /notes`: any local process or web page that can reach `127.0.0.1` can post to it. Set a token if that matters.
 
 ### Teaching AI Agents to Use It
@@ -155,4 +155,10 @@ Even on a headless host without Orca Desktop resources:
 
 ```bash
 node --test ai-inbox/tests/*.spec.mjs
+```
+
+CI runs only these. The panel and worker tests in `src/*.test.ts(x)` need the Orca CLI; run them before a PR:
+
+```bash
+orca plugin test ./ai-inbox --json
 ```

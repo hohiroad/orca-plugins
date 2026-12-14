@@ -14,8 +14,9 @@ import { parseRawNoteObject, parseRawReplyObject } from '../core/parser.ts'
 
 const MAX_BODY_BYTES = 64 * 1024
 // A full thread is up to 100 replies of 4000 characters, so a few busy notes outgrow a smaller limit
-// and one 413 would stop all sync with that peer. Sync needs the peer token off loopback.
-const MAX_SYNC_BODY_BYTES = 8 * 1024 * 1024
+// and one 413 would stop all sync with that peer. Sync needs the peer token off loopback; without
+// one, the JSON content type below keeps web pages from posting such bodies.
+export const MAX_SYNC_BODY_BYTES = 8 * 1024 * 1024
 const VALID_STATUSES = new Set<NoteQueryStatus>([
   'active',
   'unread',
@@ -94,6 +95,15 @@ function readRequestBody(req: http.IncomingMessage, maxBytes = MAX_BODY_BYTES): 
     })
     req.on('error', reject)
   })
+}
+
+/**
+ * A web page can post to a loopback port without a CORS preflight only as text/plain or a form, so
+ * requiring JSON shuts pages out of /sync even when no token is set. Peers and the CLIs send JSON.
+ */
+function isJsonRequest(req: http.IncomingMessage): boolean {
+  const type = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase()
+  return type === 'application/json'
 }
 
 function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
@@ -176,6 +186,11 @@ export function startHttpReceiver(options: HttpReceiverOptions): Promise<HttpRec
       }
       if (!options.onSync) {
         sendJson(res, 501, { ok: false, error: 'sync_not_supported' })
+        return
+      }
+      if (!isJsonRequest(req)) {
+        req.resume()
+        sendJson(res, 415, { ok: false, error: 'unsupported_media_type' })
         return
       }
       try {

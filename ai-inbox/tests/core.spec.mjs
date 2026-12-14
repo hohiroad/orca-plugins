@@ -29,7 +29,7 @@ import {
   summarizeTerminalTail
 } from '../src/core/parser.ts'
 import { enrichNoteWithWorkspace, matchWorkspace } from '../src/core/workspace-match.ts'
-import { isLoopbackHost, startHttpReceiver } from '../src/ingestors/http-server.ts'
+import { isLoopbackHost, MAX_SYNC_BODY_BYTES, startHttpReceiver } from '../src/ingestors/http-server.ts'
 import { readLocalJsonlFile, watchLocalInboxFile } from '../src/ingestors/local-file.ts'
 import { writeStateSnapshot } from '../src/ingestors/state-snapshot.ts'
 import {
@@ -47,6 +47,7 @@ import {
   appendReply,
   applyAiReply,
   cleanThreadText,
+  nextThreadAt,
   formatReplyMessage,
   isValidEnvironmentName,
   replyCommandHint,
@@ -1702,6 +1703,8 @@ test('thread: a reply id the thread already holds is a strict no-op, so it never
   full = setNoteField(full, 'note_1', { read: true }, 30_000)
   for (const source of ['file', 'ssh', 'marker']) {
     const trimmed = applyAiReply(full, { id: 'r000', noteId: 'note_1', text: 'n0', at: 10_000, source }, 40_000)
+    // Same time as the oldest kept entry: as likely to be a dropped sibling, so also left out.
+    assert.equal(applyAiReply(full, { id: 'r_tie', noteId: 'note_1', text: 'tie', at: 10_001, source }, 40_000).result.outcome, 'duplicate')
     assert.equal(trimmed.result.outcome, 'duplicate', source)
     assert.equal(trimmed.notes[0].read, true, source)
   }
@@ -1720,6 +1723,14 @@ test('thread: an answer whose sender clock is behind still sorts after the quest
   // A sender clock that is ahead is kept as it is.
   notes = applyAiReply(notes, { id: 'reply_ai2', noteId: 'note_1', text: 'Done', at: 9000 }, 6000).notes
   assert.equal(notes[0].replies.at(-1).at, 9000)
+  // A clock far ahead is not trusted: the answer counts as sent now, so later entries still follow it.
+  const future = applyAiReply(notes, { id: 'reply_future', noteId: 'note_1', text: 'From the future', at: 6000 + 24 * 3600_000 }, 10_000)
+  assert.equal(future.notes[0].replies.at(-1).at, 10_000)
+  const withinSkew = applyAiReply(notes, { id: 'reply_skew', noteId: 'note_1', text: 'Slightly ahead', at: 10_000 + 5 * 60_000 }, 10_000)
+  assert.equal(withinSkew.notes[0].replies.at(-1).at, 10_000 + 5 * 60_000)
+  const afterFuture = appendReply(future.notes, 'note_1', { id: 'u2', from: 'user', at: nextThreadAt(future.notes[0].replies, 10_001), text: 'ok' }, 10_001)
+  assert.equal(afterFuture[0].replies.at(-1).id, 'u2')
+
   // Re-reading the first line changes nothing, even though its stored time was moved.
   const again = applyAiReply(notes, { id: 'reply_ai', noteId: 'note_1', text: 'Postgres', at: 4000, source: 'file' }, 7000)
   assert.equal(again.result.outcome, 'duplicate')
@@ -1972,5 +1983,46 @@ test('orca-inbox-reply: writes a reply line, emits a marker that survives "]]", 
     }
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('http-server: POST /sync takes JSON bodies up to the limit, refuses larger ones with 413, and refuses non-JSON before reading', async () => {
+  let syncCalls = 0
+  const receiver = await startHttpReceiver({
+    host: '127.0.0.1',
+    port: 0,
+    onNotes: async () => ({}),
+    onSync: async () => {
+      syncCalls += 1
+      return { notes: [], deleted: {} }
+    }
+  })
+  const url = receiver.url.replace(/\/notes$/, '/sync')
+  const body = (bytes) => {
+    const head = '{"notes":[],"deleted":{},"pad":"'
+    return `${head}${'x'.repeat(bytes - head.length - 2)}"}`
+  }
+  try {
+    const mib = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: body(1024 * 1024) })
+    assert.equal(mib.status, 200)
+    assert.equal(syncCalls, 1)
+
+    const atLimit = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json; charset=utf-8' }, body: body(MAX_SYNC_BODY_BYTES) })
+    assert.equal(atLimit.status, 200)
+    assert.equal(MAX_SYNC_BODY_BYTES, 8 * 1024 * 1024)
+
+    const over = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: body(MAX_SYNC_BODY_BYTES + 1) })
+    assert.equal(over.status, 413)
+    assert.equal((await over.json()).error, 'payload_too_large')
+
+    // What a web page can send to a loopback port without a preflight: refused, onSync never runs.
+    for (const type of ['text/plain', 'application/x-www-form-urlencoded', '']) {
+      const res = await fetch(url, { method: 'POST', headers: type ? { 'content-type': type } : {}, body: body(1024) })
+      assert.equal(res.status, 415, type)
+      assert.equal((await res.json()).error, 'unsupported_media_type')
+    }
+    assert.equal(syncCalls, 2)
+  } finally {
+    await receiver.close()
   }
 })

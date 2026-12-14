@@ -56,6 +56,7 @@ import {
   cleanSingleLine,
   createReplyId,
   describeReplyTarget,
+  nextThreadAt,
   formatReplyMessage,
   resolveReplyRoute,
   sanitizeReplyText,
@@ -1025,10 +1026,12 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
 
       const now = Date.now()
+      // The note may have gained answers while the text was being delivered.
+      const thread = notes.find((n) => n.id === note.id)?.replies
       notes = appendReply(notes, note.id, {
         id: createReplyId(now),
         from: 'user',
-        at: now,
+        at: nextThreadAt(thread, now),
         text: sanitized.text,
         terminalId: route.terminalId,
         target: describeReplyTarget({

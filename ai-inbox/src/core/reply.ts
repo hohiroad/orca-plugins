@@ -12,6 +12,8 @@ const REPLAYED_SOURCES = new Set<NoteSource>(['file', 'ssh', 'marker'])
 import { matchWorkspace, type WorkspaceEntry } from './workspace-match.ts'
 
 export const MAX_REPLIES_PER_NOTE = 100
+/** A sender clock further ahead than this is not trusted for ordering. */
+export const MAX_REPLY_CLOCK_SKEW_MS = 5 * 60 * 1000
 const MAX_MARKER_VALUE_LENGTH = 200
 const MAX_REPLY_TARGET_LENGTH = 300
 const MAX_REPLY_BY_LENGTH = 120
@@ -254,6 +256,15 @@ export function derivedReplyId(input: Pick<NewReplyInput, 'noteId' | 'noteKey' |
   return `reply_h${fnv1a(basis, 0x811c9dc5)}${fnv1a(basis, 0x01000193)}`
 }
 
+/**
+ * When a new entry goes in the thread: its own time, but never at or before the newest entry, so
+ * it sorts last and a full thread drops its oldest entry rather than the new one.
+ */
+export function nextThreadAt(thread: readonly NoteReply[] | undefined, at: number): number {
+  const newest = thread && thread.length > 0 ? thread[thread.length - 1].at : 0
+  return Math.max(at, newest + 1)
+}
+
 export function appendReply(
   notes: readonly InboxNote[],
   noteId: string,
@@ -298,20 +309,21 @@ export function applyAiReply(
   if (idx < 0) return unchanged({ outcome: 'not_found' })
 
   const prev = notes[idx]
-  const sentAt = validTimestamp(input.at)
+  const rawAt = validTimestamp(input.at)
+  // A clock far ahead would push every later entry behind this one; such a time counts as now.
+  const sentAt = rawAt !== null && rawAt > now + MAX_REPLY_CLOCK_SKEW_MS ? now : rawAt
   const id =
-    cleanReplyString(input.id, 80) ?? derivedReplyId({ noteId, noteKey, at: sentAt ?? undefined, text })
+    cleanReplyString(input.id, 80) ?? derivedReplyId({ noteId, noteKey, at: rawAt ?? undefined, text })
   const thread = prev.replies ?? []
   if (thread.some((r) => r.id === id)) return unchanged({ outcome: 'duplicate', noteId: prev.id, replyId: id })
   // A re-read line older than everything a full thread keeps was trimmed from it before; taking it
   // again would mark the note unread on every poll. HTTP posts are never re-read, so they always land.
   const polled = input.source !== undefined && REPLAYED_SOURCES.has(input.source)
-  if (polled && sentAt !== null && thread.length >= MAX_REPLIES_PER_NOTE && sentAt < thread[0].at) {
+  if (polled && sentAt !== null && thread.length >= MAX_REPLIES_PER_NOTE && sentAt <= thread[0].at) {
     return unchanged({ outcome: 'duplicate', noteId: prev.id, replyId: id })
   }
 
-  const newest = thread.length > 0 ? thread[thread.length - 1].at : 0
-  const reply: NoteReply = { id, from: 'ai', at: Math.max(sentAt ?? now, newest + 1), text }
+  const reply: NoteReply = { id, from: 'ai', at: nextThreadAt(thread, sentAt ?? now), text }
   const by = cleanReplyString(input.by, MAX_REPLY_BY_LENGTH)
   if (by !== undefined) reply.by = by
   const replies = mergeReplies(thread, [reply])

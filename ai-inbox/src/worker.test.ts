@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, assert, mockHost, mountWorker, test, type TestWorker } from 'orca/testing'
 import * as main from './worker.ts'
-import type { InboxSnapshot, JumpResult, ReplyResult, ReplyTarget } from './protocol.ts'
+import { STORAGE_KEY_NOTES, type InboxSnapshot, type JumpResult, type ReplyResult, type ReplyTarget } from './protocol.ts'
 
 let worker: TestWorker | undefined
 afterEach(async () => {
@@ -905,5 +905,61 @@ test('an AI answer pulled from a sync peer marks the note unread and notifies on
     assert.deepEqual(host.callsOf('notifications.show').slice(before), [{ title: 'Reply: Ask', body: 'Answered over there' }])
   } finally {
     await new Promise<void>((resolve) => peer.close(() => resolve()))
+  }
+})
+
+test('in a full thread, an answer dated in the future does not push the user\'s next reply out', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-inbox-thread-'))
+  const file = path.join(dir, 'ai-inbox.jsonl')
+  const now = Date.now()
+  const replies = Array.from({ length: 100 }, (_, i) => ({ id: `r${i}`, from: 'ai', at: now - 100_000 + i, text: `n${i}` }))
+  try {
+    await fs.writeFile(file, '')
+    const host = mockHost({
+      settings: { ...REPLY_SETTINGS, localInboxFile: file, scanTerminalMarkers: false },
+      storage: {
+        [STORAGE_KEY_NOTES]: [
+          {
+            id: 'note_full',
+            title: 'Long talk',
+            body: '',
+            level: 'info',
+            source: 'manual',
+            workspacePath: '/home/dev/work/api',
+            terminalId: 'term_7',
+            tags: [],
+            pinned: false,
+            read: true,
+            archived: false,
+            createdAt: now - 200_000,
+            updatedAt: now - 200_000,
+            replies
+          }
+        ]
+      },
+      results: { ...REPLY_RESULTS, 'notifications.show': { delivered: true } }
+    })
+    worker = await mountWorker(main, { host })
+    await worker.request('inbox.sync')
+
+    // The agent's clock is a day ahead.
+    await fs.appendFile(file, `${JSON.stringify({ type: 'reply', id: 'r_future', noteId: 'note_full', text: 'ahead', at: now + 86_400_000 })}\n`)
+    const synced = (await worker.request('inbox.sync')) as InboxSnapshot
+    const future = synced.notes[0].replies?.at(-1)
+    assert.equal(future?.id, 'r_future')
+    assert.ok((future?.at ?? 0) <= Date.now() + 1000, 'a time far ahead is taken as now')
+
+    // A few minutes ahead is within what is trusted, so it keeps its time; the user's reply still goes after it.
+    await fs.appendFile(file, `${JSON.stringify({ type: 'reply', id: 'r_ahead', noteId: 'note_full', text: 'slightly ahead', at: Date.now() + 4 * 60_000 })}\n`)
+    await worker.request('inbox.sync')
+
+    const sent = (await worker.request('inbox.reply', { id: 'note_full', text: 'and now me', terminalId: 'term_7' })) as ReplyResult
+    assert.equal(sent.ok, true)
+    const thread = sent.snapshot?.notes[0].replies ?? []
+    assert.equal(thread.length, 100)
+    assert.deepEqual(thread.slice(-3).map((r) => [r.id, r.from]), [['r_future', 'ai'], ['r_ahead', 'ai'], [thread.at(-1)?.id, 'user']])
+    assert.equal(thread.at(-1)?.text, 'and now me')
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
   }
 })
