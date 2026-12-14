@@ -1556,6 +1556,32 @@ test('sender read: replayed polled lines never override a newer send or the user
   notes = poll(notes, [{ dedupeKey: 'deploy', title: 'Deploy', level: 'done', reopen: true, createdAt: 400 }], 4000)
   assert.equal(notes[0].read, false)
 
+  // A line that reaches an archived note is still recorded, so restoring it and leaving it unread sticks.
+  const ticket = [
+    { dedupeKey: 'ticket', title: 'Ticket', level: 'warn', createdAt: 100 },
+    { dedupeKey: 'ticket', title: 'Ticket', level: 'done', createdAt: 200 }
+  ]
+  notes = poll([], [ticket[0]], 1000)
+  notes = setNoteField(notes, notes[0].id, { archived: true, read: true }, 1100)
+  const archivedHit = upsertNote(notes, parseRawNoteObject(ticket[1], { source: 'file' }), 20, 1200)
+  assert.equal(archivedHit.outcome, 'suppressed_archived')
+  assert.equal(archivedHit.updated, true)
+  assert.equal(archivedHit.notes[0].lastSentAt, 200)
+  notes = setNoteField(archivedHit.notes, notes[0].id, { archived: false, read: false }, 1300)
+  notes = poll(notes, ticket, 1400)
+  assert.equal(notes[0].read, false)
+  assert.equal(notes[0].archived, false)
+
+  // Only polled lines record a send time: an agent alert (local clock) or an HTTP post with a wrong
+  // createdAt cannot push it past the sender's later lines.
+  notes = poll([], [{ dedupeKey: 'mix', title: 'Mix', level: 'warn', createdAt: 100 }], 1000)
+  notes = upsertNote(notes, { dedupeKey: 'mix', title: 'Mix', level: 'warn', body: 'agent', source: 'agent-event', createdAt: 5000 }, 20, 1100).notes
+  notes = upsertNote(notes, { dedupeKey: 'mix', title: 'Mix', level: 'warn', body: 'http', source: 'http', createdAt: 9_000_000_000_000 }, 20, 1200).notes
+  assert.equal(notes[0].lastSentAt, 100)
+  notes = poll(notes, [{ dedupeKey: 'mix', title: 'Mix', level: 'done', createdAt: 300 }], 1300)
+  assert.equal(notes[0].read, true)
+  assert.equal(notes[0].lastSentAt, 300)
+
   // A read line that changes the text records its send time, so Mark unread sticks across re-polls.
   const build = [
     { dedupeKey: 'build', title: 'Build started', level: 'warn', createdAt: 100 },

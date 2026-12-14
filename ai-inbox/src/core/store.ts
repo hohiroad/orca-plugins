@@ -11,6 +11,7 @@ import { normalizePathVariants } from './workspace-match.ts'
 import { normalizeReplies } from './reply.ts'
 
 const VALID_LEVELS = new Set<NoteLevel>(['info', 'warn', 'blocker', 'done'])
+const REPLAYED_SOURCES = new Set<NoteSource>(['file', 'ssh', 'marker'])
 const VALID_SOURCES = new Set<NoteSource>(['http', 'file', 'ssh', 'marker', 'agent-event', 'manual'])
 
 const MAX_TITLE_LEN = 200
@@ -274,9 +275,12 @@ export function upsertNote(
   }
 
   const reopenRequested = Boolean(input.reopen)
-  // The sender's own clock; only compared with other send times, never with this machine's clock.
+  // File, SSH and marker sources read the same lines again on every poll; only their send times are
+  // recorded and compared (sender clock against sender clock, never this machine's clock). HTTP
+  // posts, agent alerts and panel notes are never replayed, so they neither record nor check one.
+  const polled = REPLAYED_SOURCES.has(candidate.source)
   const sentAt =
-    typeof input.createdAt === 'number' && Number.isFinite(input.createdAt) && input.createdAt > 0
+    polled && typeof input.createdAt === 'number' && Number.isFinite(input.createdAt) && input.createdAt > 0
       ? Math.floor(input.createdAt)
       : undefined
   const senderRead = input.read === true && !reopenRequested
@@ -287,12 +291,10 @@ export function upsertNote(
   if (matchIdx >= 0) {
     const prev = existing[matchIdx]
 
-    // File, SSH and marker sources read the same lines again on every poll. A line whose send time is
-    // not newer than the newest send already applied to this note is a replay: its read and reopen
-    // flags are ignored, so an old line never overrides a newer one or the user's own read state.
-    // HTTP posts are never replayed.
-    const polled = candidate.source !== 'http'
-    const replayed = polled && sentAt !== undefined && sentAt <= (prev.lastSentAt ?? 0)
+    // A polled line whose send time is not newer than the newest one already seen for this note is a
+    // replay: its read and reopen flags are ignored, so an old line never overrides a newer one or the
+    // user's own read state.
+    const replayed = sentAt !== undefined && sentAt <= (prev.lastSentAt ?? 0)
     const reopen = reopenRequested && !replayed
     const lastSentAt = sentAt !== undefined ? Math.max(prev.lastSentAt ?? 0, sentAt) : prev.lastSentAt
     const recorded = lastSentAt === prev.lastSentAt ? existing : replaceAt(existing, matchIdx, { ...prev, lastSentAt })

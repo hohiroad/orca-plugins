@@ -37,7 +37,7 @@ export interface InboxNote {
   archived: boolean
   createdAt: number
   updatedAt: number
-  /** Newest send time (sender's clock) seen for this note; older polled lines are replays. */
+  /** Newest send time (sender's clock) seen from file, SSH or marker lines; older such lines are replays. */
   lastSentAt?: number
   replies?: NoteReply[]
 }
