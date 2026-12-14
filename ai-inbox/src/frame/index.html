@@ -1,0 +1,27 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <!--
+      Tighter than Orca's own frame policy: scripts and styles only from the plugin folder (inline
+      styles stay allowed because Orca updates its theme variables in an inline style element), no
+      connections, no frames, no forms. The frame talks to the worker through `orca.plugin` only.
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <link rel="stylesheet" href="./panel.css" />
+    <style>
+      /* Shown only where the panel script cannot run (Orca in a web browser); delayed so it does
+         not flash while the desktop app loads the script. */
+      #fallback { opacity: 0; animation: ai-inbox-show 0s linear 1.5s forwards; font: 13px system-ui, sans-serif; padding: 12px; }
+      @keyframes ai-inbox-show { to { opacity: 1; } }
+    </style>
+  </head>
+  <body>
+    <p id="fallback">AI Inbox runs in the Orca desktop app. Open this panel there.</p>
+    <div id="root"></div>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>
