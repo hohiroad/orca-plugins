@@ -230,8 +230,10 @@ async function handleOpenReply(note: InboxNote): Promise<void> {
   }
 }
 
-async function handleSendReply(note: InboxNote): Promise<void> {
-  const text = read(replyDraftAtom).trim()
+async function handleSendReply(note: InboxNote, submitted?: string): Promise<void> {
+  // Enter hands over what is on screen, which can be newer than the last onChange.
+  if (submitted !== undefined) set(replyDraftAtom, submitted)
+  const text = (submitted ?? read(replyDraftAtom)).trim()
   const target = read(replyTargetAtom)
   if (!text || read(replyBusyAtom) || !target?.ok || !target.terminalId) return
   set(replyBusyAtom, true)
@@ -340,14 +342,16 @@ function renderReplyForm(note: InboxNote) {
           This agent may be waiting at an approval prompt; the reply and its Enter would answer that prompt.
         </Text>
       ) : null}
-      <Textarea
+      {/* One line on purpose: the terminal gets one line anyway, and Orca's Input sends on Enter
+          but not on the Enter that confirms an IME conversion. */}
+      <Input
         label="Reply"
-        placeholder="Typed into the agent's terminal and submitted with Enter"
-        rows={3}
+        placeholder="Enter to send · typed into the agent's terminal"
         maxLength={MAX_REPLY_LENGTH}
         value={draft}
         disabled={busy}
         onChange={(v) => set(replyDraftAtom, v)}
+        onSubmit={(v) => void handleSendReply(note, v)}
       />
       <Row justify="between" align="center" gap="xs">
         <Text size="xs" muted>{`${length} / ${MAX_REPLY_LENGTH}`}</Text>
@@ -361,6 +365,7 @@ function renderReplyForm(note: InboxNote) {
             tone="accent"
             icon="next"
             disabled={busy || !draft.trim()}
+            tooltip="Enter"
             onPress={() => void handleSendReply(note)}
           >
             Send Reply
