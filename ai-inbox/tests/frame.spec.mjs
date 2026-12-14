@@ -941,6 +941,14 @@ test('view: the thread shows answers as Markdown and the user\'s replies as plai
   assert.equal(prevented, true)
   await new Promise((r) => setImmediate(r))
   assert.deepEqual(v.bridge.opened, ['https://docs.example'])
+  // Right, back and forward buttons on a link do nothing: no open, and the browser keeps its menu.
+  for (const button of [2, 3, 4]) {
+    let prevented = false
+    host.on.auxclick({ button, target: { closest: () => ({ getAttribute: () => 'https://right.example' }) }, preventDefault: () => (prevented = true) })
+    assert.equal(prevented, false, `button ${button}`)
+  }
+  await new Promise((r) => setImmediate(r))
+  assert.deepEqual(v.bridge.opened, ['https://docs.example'])
   // A middle click on a link opens it through Orca too, never as a new window from the frame.
   let middlePrevented = false
   host.on.auxclick({ button: 1, target: { closest: () => ({ getAttribute: () => 'https://other.example' }) }, preventDefault: () => (middlePrevented = true) })
