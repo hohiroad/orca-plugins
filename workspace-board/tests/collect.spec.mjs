@@ -13,6 +13,7 @@ const agent = { address: 'term_a', hasLivePty: true, state: 'done' }
 const work = {
   worktreeId: 'key-a',
   repo: 'app',
+  repoId: 'repo-a',
   branch: 'refs/heads/topic',
   path: '/home/dev/work/topic-coord',
   agents: []
@@ -44,6 +45,7 @@ function fixture(overrides = {}) {
   const responses = {
     'worktree ps': ok({ worktrees: [work], hostScope: { omittedHostSelectors: [pair, pair] } }),
     'terminal read': ok({ terminal: { status: 'running', tail: ['sample'] } }),
+    'repo list': ok({ repos: [{ id: 'repo-a', gitRemoteIdentity: { canonicalKey: 'github.com/example/app' } }] }),
     'repo view': { nameWithOwner: 'example/app' },
     'pr list': [],
     ...overrides
@@ -162,7 +164,7 @@ test('scopedPr', async () => {
         '--repo',
         'example/app',
         '--json',
-        'number,state,mergeStateStatus,isDraft,statusCheckRollup'
+        'number,state,mergeStateStatus,baseRefName,isDraft,statusCheckRollup'
       ]
     ]
   )
@@ -189,13 +191,6 @@ test('scopedPr', async () => {
   assert.doesNotMatch(JSON.stringify(denied.rows) + JSON.stringify(denied.failures), /#7|private-marker/)
   f.responses['pr list'] = []
   assert.equal((await f.get()).rows[0].pr, '—')
-  f.responses['worktree ps'] = (args) =>
-    ok({
-      worktrees: args.includes('dev-box') ? [work] : [work, { ...work, path: '/other', worktreeId: 'b' }]
-    })
-  f.responses['repo view'] = (_, o) => ({ nameWithOwner: o.cwd === '/other' ? 'other/app' : 'example/app' })
-  f.responses['pr list'] = [{ ...pr, state: 'MERGED' }]
-  assert.equal((await f.get({ environments: '["dev-box"]' })).rows[2].pr, '取得失敗')
 })
 test('listLimit', async () => {
   const list = Array.from({ length: 300 }, (_, i) => ({ ...pr, number: i + 1, headRefName: 'other' }))
@@ -690,3 +685,95 @@ test('import.meta.main がなくても once を直接起動すると集計を出
     { cwd: new URL('../', import.meta.url), encoding: 'utf8' })
   assert.deepEqual(JSON.parse(output || 'null'), { failures: 0, notes: 0 })
 })
+
+test('paired PR は同名でも環境内の repoId で選び、event では再取得しない', async () => {
+  const f = fixture({
+    'worktree ps': (args) => ok({ worktrees: args.includes('--environment')
+      ? [work, { ...work, worktreeId: 'key-b' }] : [work] }),
+    'repo list': ok({ repos: [
+      { id: 'repo-b', gitRemoteIdentity: { canonicalKey: 'github.com/example/app' } },
+      { id: 'repo-a', gitRemoteIdentity: { canonicalKey: 'github.com/other/app' } }
+    ] }),
+    'pr list': (args) => args.includes('example/app') ? [{ ...pr, state: 'MERGED' }]
+      : [{ ...pr, headRepository: { nameWithOwner: 'other/app' } }],
+    'pr view': { ...detail, mergeStateStatus: 'CLEAN', statusCheckRollup: [] }
+  })
+  const config = { environments: '["dev-box"]' }
+  const board = await f.get(config)
+  assert.deepEqual(board.rows.map((r) => r.cause), ['merged', 'no-checks', 'no-checks'])
+  assert.equal(f.find('pr list --repo other/app').length, 1)
+  assert.deepEqual(f.find('repo list').map((c) => [c.file, ...c.args]),
+    [['orca', 'repo', 'list', '--environment', 'dev-box', '--json']])
+  f.calls.length = 0
+  const event = await f.get(config, { cache: board.cache })
+  assert.equal(event.rows[1].cause, 'no-checks')
+  assert.equal(f.find('repo list').length, 0)
+  f.responses['worktree ps'] = () => ok({ worktrees: [{ ...work, repoId: 'repo-b' }] })
+  assert.equal((await f.get(config, { cache: board.cache })).rows[1].pr, '未確認')
+})
+
+test('remote の大文字と小文字が違っても PR を GitHub の正式名で使う', async () => {
+  const f = fixture({
+    'pr list': [{ ...pr, headRepository: { nameWithOwner: 'Example/App' } }],
+    'pr view': {
+      ...detail,
+      mergeStateStatus: 'CLEAN',
+      statusCheckRollup: [{ ...detail.statusCheckRollup[0], detailsUrl: 'https://github.com/Example/App/actions/runs/5/job/11' }]
+    },
+    api: [{ message: 'The job was not started because recent account payments have failed' }]
+  })
+  const board = await f.get()
+
+  assert.deepEqual(board.rows.map((r) => r.cause), ['billing', 'billing'])
+  assert.deepEqual(board.failures, [])
+  assert.equal(f.find('pr view 7 --repo Example/App').length, 1)
+  assert.equal(f.find('api repos/Example/App/check-runs/11/annotations').length, 1)
+})
+
+for (const [label, response] of [
+  ['一覧失敗', { ok: false }],
+  ['repoId 欠落', undefined],
+  ['ID 不一致', ok({ repos: [{ id: 'repo-b', gitRemoteIdentity: { canonicalKey: 'github.com/example/app' } }] })],
+  ...[undefined, 'other.example.com/example/app', 'github.com/a/b/c', 'github.com/a/..'].map((canonicalKey) =>
+    [String(canonicalKey), ok({ repos: [{ id: 'repo-a', gitRemoteIdentity: { canonicalKey } }] })])
+]) {
+  test('paired PR を取得失敗にする ' + label, async () => {
+    const f = fixture({ 'pr list': [{ ...pr, state: 'MERGED' }] })
+    if (response) f.responses['repo list'] = response
+    else f.responses['worktree ps'] = (args) => ok({
+      worktrees: args.includes('--environment') ? [{ ...work, repoId: undefined }] : [work],
+      hostScope: { omittedHostSelectors: [pair] }
+    })
+
+    const board = await f.get()
+    assert.equal(board.rows[0].cause, 'merged')
+    assert.equal(board.rows[1].pr, '取得失敗')
+    assert.equal(board.rows[1].reason, '取得失敗')
+    assert.equal(f.find('pr list').length, 1)
+  })
+}
+
+for (const [baseRefName, reason, next] of [
+  [' develop ', 'develop と衝突', 'develop を取り込む'],
+  [undefined, 'マージ先と衝突', 'マージ先を取り込む']
+]) {
+  test('衝突先を表示する ' + reason, async () => {
+    const f = fixture({ 'pr list': [pr], 'pr view': { ...detail, baseRefName, statusCheckRollup: [] } })
+    const [row] = (await f.get()).rows
+    assert.equal(row.reason, reason)
+    assert.equal(row.next, next)
+  })
+}
+
+for (const change of [{ worktreeId: 'key-b', repo: 'other' }, { worktreeId: 'key-b' }, { repo: 'other' }, { path: '/other' }]) {
+  test('slug を取り直す変更 ' + Object.keys(change).join(' '), async () => {
+    const f = fixture({ 'worktree ps': ok({ worktrees: [work] }) })
+    const slugCache = new Map()
+    await f.get({}, { slugCache })
+    f.responses['worktree ps'] = ok({ worktrees: [{ ...work, ...change }] })
+    f.responses['repo view'] = { nameWithOwner: 'other/app' }
+    await f.get({}, { slugCache })
+    assert.equal(f.find('repo view').length, 2)
+    assert.equal(f.find('pr list --repo other/app').length, 1)
+  })
+}

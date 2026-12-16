@@ -13,6 +13,7 @@ const work = {
   worktreeId: 'key-a',
   path: '/home/dev/work/app',
   repo: 'app',
+  repoId: 'repo-a',
   branch: 'topic',
   agents: [{ address: 'term_a', hasLivePty: true, state: 'waiting' }]
 }
@@ -82,9 +83,12 @@ async function setup(t, overrides = {}) {
       case 'terminal read':
         return ok({ terminal: { status: 'running', tail: ['private-marker'] } })
       case 'terminal switch':
+        await opts.onSwitch?.()
         return opts.switch
       case 'worktree activate':
         return opts.activate
+      case 'repo list':
+        return ok({ repos: [{ id: 'repo-a', gitRemoteIdentity: { canonicalKey: 'github.com/example/app' } }] })
       case 'repo view':
         if (opts.repoError) throw Error('unavailable')
         return { nameWithOwner: 'example/app' }
@@ -254,7 +258,7 @@ test('readOnlySurface', async (t) => {
   for (const [file, domain, op] of f.calls) {
     if (file === 'statusBar.update') continue
     assert.ok(
-      ['orca worktree ps', 'orca terminal read', 'gh repo view', 'gh pr list'].includes(
+      ['orca worktree ps', 'orca terminal read', 'orca repo list', 'gh repo view', 'gh pr list'].includes(
         [file, domain, op].join(' ')
       )
     )
@@ -285,7 +289,7 @@ test('statusCounts', async (t) => {
   await tick()
   assert.equal(f.count('orca worktree ps'), 4)
   f.opts.paired.push({ ...work, worktreeId: 'second', agents: [{ ...work.agents[0], state: 'done' }] })
-  f.opts.paired.push({ ...work, worktreeId: 'third', repo: 'other', agents: [] })
+  f.opts.paired.push({ ...work, worktreeId: 'third', repo: 'other', repoId: 'repo-b', agents: [] })
   f.refresh()
   await tick()
   assert.equal(f.calls.filter((c) => c[0] === 'statusBar.update').at(-1)[1].text, 'あなたの番 2・止まっている 1')
@@ -548,7 +552,7 @@ test('successful slug survives full scans', async (t) => {
 })
 
 test('failed slug retries on next scan', async (t) => {
-  const f = await setup(t, { repoError: true })
+  const f = await setup(t, { repoError: true, paired: [] })
   f.opts.repoError = false
   f.refresh()
   await tick()
@@ -601,3 +605,22 @@ test('環境と workspace ごとに移動キーを保ち、消えた行のキー
   assert.ok(![local, aKey, bKey].includes(f.get().rows[1].key))
   assert.equal((await f.jump(aKey)).ok, false)
 })
+
+for (const stale of [false, true]) {
+  test('pairedJump 中の再描画後も' + (stale ? '古い端末から移動し直す' : '成功を返す'), async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const f = await setup(t)
+    const generation = f.get().generation
+    if (stale) f.opts.switch = { ok: false, error: { code: 'terminal_not_found' } }
+    f.opts.onSwitch = async () => {
+      f.events['agent.status.changed']()
+      t.mock.timers.tick(500)
+      await tick()
+    }
+    const result = await f.jump('1', generation)
+    assert.ok(f.get().generation > generation)
+    assert.equal(f.count('orca terminal switch'), 1)
+    assert.equal(f.count('orca worktree activate --environment dev-box --worktree id:key-a'), stale ? 1 : 0)
+    assert.equal(result.ok, true)
+  })
+}

@@ -188,11 +188,11 @@ export function start(api: OrcaWorkerApi, options: Parameters<typeof collect>[1]
         const { workerId: source, key, generation } = input as Pick<Snapshot, 'workerId' | 'generation'> & {
           key: string
         }
+        if (generation !== board.generation) throw Error('denied')
         const guard = () => {
           if (
             disposed ||
             source !== workerId ||
-            generation !== board.generation ||
             !canRead() ||
             !api.grantedCapabilities.includes('workspace:write')
           )

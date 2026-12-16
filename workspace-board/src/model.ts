@@ -8,6 +8,7 @@ export type Pr = {
   endedAt?: number
   ci?: 'green' | 'none' | 'red' | 'pending' | 'failed'
   dirty?: boolean
+  baseRefName?: string
   billing?: boolean
   draft?: boolean
 }
@@ -39,7 +40,7 @@ export const causes = {
   instructions: ['yours', '指示・報告待ち'],
   'custom-waiting': ['yours', '追加の待機条件'],
   billing: ['stopped', 'Actions の課金'],
-  conflict: ['stopped', 'main と衝突'],
+  conflict: ['stopped', 'マージ先と衝突'],
   'ci-failed': ['stopped', 'CI が失敗'],
   'usage-limit': ['stopped', '利用上限'],
   'five-hour': ['stopped', '5 時間の枠'],

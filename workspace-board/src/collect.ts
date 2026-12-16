@@ -30,6 +30,7 @@ type Tree = {
   path: string
   name: string
   repo: string
+  repoId?: string
   branch: string
   env?: string
   agents: any[]
@@ -61,14 +62,19 @@ function memo<T>(fn: (key: string) => Promise<T>) {
 }
 
 function github(run: Runner, slugCache?: Map<string, string>) {
-  const slug = memo(async (path) => {
-    const cached = slugCache?.get(path)
-    if (cached) return cached
+  const localSlug = memo(async (path) => {
     const result = await run('gh', ['repo', 'view', '--json', 'nameWithOwner'], { cwd: path })
     requireData(validSlug(result?.nameWithOwner))
-    slugCache?.set(path, result.nameWithOwner)
     return result.nameWithOwner as string
   })
+  async function slug(tree: Tree) {
+    const key = JSON.stringify([tree.path, tree.id, tree.repo])
+    const cached = slugCache?.get(key)
+    if (cached) return cached
+    const result = await localSlug(tree.path)
+    slugCache?.set(key, result)
+    return result
+  }
   const list = memo(async (repo) => {
     const data = await run('gh', [
       'pr',
@@ -118,7 +124,7 @@ function github(run: Runner, slugCache?: Map<string, string>) {
       '--repo',
       repo,
       '--json',
-      'number,state,mergeStateStatus,isDraft,statusCheckRollup'
+      'number,state,mergeStateStatus,baseRefName,isDraft,statusCheckRollup'
     ])
     requireData(
       data?.number === Number(n) &&
@@ -143,15 +149,20 @@ function github(run: Runner, slugCache?: Map<string, string>) {
         errors.push('注記 ' + code(error))
       }
     }
-    return { detail: { ci, billing, dirty: data.mergeStateStatus === 'DIRTY', draft: data.isDraft }, errors }
+    const baseRefName = typeof data.baseRefName === 'string' ? data.baseRefName : undefined
+    return { detail: { ci, billing, dirty: data.mergeStateStatus === 'DIRTY', baseRefName, draft: data.isDraft }, errors }
   })
   async function lookup(repo: string, branch: string, s: Sources) {
     const items = await list(repo)
     if (items.length >= limit) s.truncated = repo
     const match = items.find(
-      (item) => item.headRefName === branch && item.headRepository?.nameWithOwner === repo
+      (item) =>
+        item.headRefName === branch &&
+        typeof item.headRepository?.nameWithOwner === 'string' &&
+        item.headRepository.nameWithOwner.toLowerCase() === repo.toLowerCase()
     )
     if (!match) return
+    repo = match.headRepository.nameWithOwner
     s.pr = { slug: repo, number: match.number, state: match.state }
     if (match.state !== 'OPEN') {
       const end = Date.parse(match.state === 'MERGED' ? match.mergedAt : match.closedAt)
@@ -236,6 +247,7 @@ export async function collect(config: Config, options: Options = {}) {
           path: w.path,
           env,
           name: clean((typeof w.displayName === 'string' && w.displayName) || basename(w.path)),
+          repoId: typeof w.repoId === 'string' ? w.repoId : undefined,
           repo: typeof w.repo === 'string' ? w.repo : '',
           branch: typeof w.branch === 'string' ? w.branch.replace(/^refs\/heads\//, '') : '',
           main: w.isMainWorktree === true,
@@ -251,8 +263,22 @@ export async function collect(config: Config, options: Options = {}) {
   const local = await ps()
   board.machines = ['local', ...names]
   const trees = local.concat(...(await Promise.all([...names].map(ps))))
-  const identity = (t: Tree) => JSON.stringify([t.env, t.id, t.path, t.repo, t.branch])
-  const repos = new Map<string, Set<string>>()
+  const identity = (t: Tree) => JSON.stringify([t.env, t.id, t.path, t.repo, t.repoId, t.branch])
+  const pairedRepos = memo(async (env) => {
+    const response = await run('orca', ['repo', 'list', ...scope(env), '--json'])
+    if (response?.ok === false) throw Error('denied')
+    const repos = response?.result?.repos
+    requireData(response?.ok === true && Array.isArray(repos))
+    const byId = new Map<string, string>()
+    const prefix = 'github.com/'
+    for (const repo of repos) {
+      const key = repo?.gitRemoteIdentity?.canonicalKey
+      if (typeof repo?.id !== 'string' || !repo.id || typeof key !== 'string' || !key.startsWith(prefix)) continue
+      const slug = key.slice(prefix.length)
+      if (validSlug(slug)) byId.set(repo.id, slug)
+    }
+    return byId
+  })
   const slugs = new Map<Tree, string>()
   const sources = new Map<Tree, Sources>()
   await Promise.all(
@@ -268,13 +294,9 @@ export async function collect(config: Config, options: Options = {}) {
         return
       }
       if (s.missing || !t.repo) return
-      if (!repos.has(t.repo)) repos.set(t.repo, new Set())
       try {
-        const slug = await gh.slug(t.path)
-        slugs.set(t, slug)
-        repos.get(t.repo)!.add(slug)
+        slugs.set(t, await gh.slug(t))
       } catch (error) {
-        repos.get(t.repo)!.add('')
         if (t.main) return
         s.prFailed = true
         s.errors.push('リポジトリ ' + code(error))
@@ -333,9 +355,8 @@ export async function collect(config: Config, options: Options = {}) {
       )
       if (!options.cache && !t.main) {
         if (t.branch && !s.missing && !s.prFailed) {
-          const choices = repos.get(t.repo)
-          const slug = t.env ? (choices?.size === 1 ? [...choices][0] : undefined) : slugs.get(t)
           try {
+            const slug = t.env ? (await pairedRepos(t.env)).get(t.repoId ?? '') : slugs.get(t)
             if (!slug) throw Error('ambiguous')
             await gh.lookup(slug, t.branch, s)
           } catch (error) {

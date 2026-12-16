@@ -116,7 +116,11 @@ export function classify(e: Evidence, now: number): Decision {
   if (waiting) return result('R2', 'Waiting', 'input', '端末を確認', 'Orca で入力待ち')
   if (p?.state === 'OPEN') {
     if (p.billing) return result('R3', 'Stopped', 'billing', '支払いを確認して再試行')
-    if (p.dirty) return result('R3', 'Stopped', 'conflict', 'main を取り込む')
+    if (p.dirty) {
+      const base = p.baseRefName ? clean(p.baseRefName) : ''
+      const target = base ? base + ' ' : 'マージ先'
+      return result('R3', 'Stopped', 'conflict', target + 'を取り込む', target + 'と衝突')
+    }
     switch (p.ci) {
       case 'red':
         return result('R3', 'Stopped', 'ci-failed', 'ログを確認')

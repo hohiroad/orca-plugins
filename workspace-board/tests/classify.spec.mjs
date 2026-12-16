@@ -81,7 +81,7 @@ test('prChecks', () => {
 test('classifyRules/R3', () => {
   for (const [extra, state, reason, next] of [
     [{ billing: true, dirty: true, ci: 'red' }, 'Stopped', /課金/, /再試行/],
-    [{ dirty: true, ci: 'red' }, 'Stopped', /衝突/, /main/],
+    [{ dirty: true, ci: 'red' }, 'Stopped', /マージ先と衝突/, /マージ先を取り込む/],
     [{ ci: 'red' }, 'Stopped', /失敗/, /ログ/],
     [{ ci: 'pending' }, 'Running', /実行中/, /待つ/],
     [{}, 'Waiting', /通過/, /マージ/],

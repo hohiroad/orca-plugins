@@ -61,9 +61,9 @@ Optionally pass a private JSON file path as the first argument with the settings
 ## Limitations
 
 - Only PRs from the same head repository and branch qualify. Output more than two hours after merge or closure suggests branch reuse. The PR stays visible but no longer marks the workspace Done.
-- Successful repository lookups are cached by path until the worker restarts. Restart it after changing a remote.
-- Agent events settle for 500 ms and refresh only Orca data. Other evidence is reused for unchanged workspaces until a full scan. New or changed workspaces show “未確認” in the PR column until then. Use **更新** to check sooner. A CLI call times out after 20 seconds, or 60 seconds for workspace and PR lists.
+- Successful local repository lookups are cached by path, worktree ID and repository name until the worker restarts. Restart it after changing a remote.
+- Agent events settle for 500 ms and refresh only workspace and terminal data. Other evidence is reused for unchanged workspaces until a full scan. New or changed workspaces show “未確認” in the PR column until then. Use **更新** to check sooner. A CLI call times out after 20 seconds, or 60 seconds for workspace and PR lists.
 - Main checkouts are always Permanent, so the board skips their PR and ledger reads and leaves their PR column blank.
-- Each repository contributes the latest 300 PRs. Open PRs take precedence over merged and closed ones, then newest update and highest number. A paired repository needs one unambiguous local match. Failed Actions annotations can hide billing issues. The board retains known failures.
+- Each repository contributes the latest 300 PRs. Open PRs take precedence over merged and closed ones, then newest update and highest number. Full scans match each paired workspace’s repository ID against that environment’s Orca repository list. Missing matches and identities outside github.com/owner/name show a PR lookup failure. Failed Actions annotations can hide billing issues. The board retains known failures.
 - Screens are limited to the last 40 lines. Ledgers use the last 64 KiB and up to eight nonempty lines. Each line is capped at 500 characters. The last ledger line may be visible in the panel. Keep sensitive information out of ledgers.
 - Screen prompts and running terminal status are heuristics. Use trusted, inexpensive regular expressions of at most 200 characters. Complex patterns can delay a scan. Check the workspace before cleanup.

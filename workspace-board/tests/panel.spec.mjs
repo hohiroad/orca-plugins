@@ -267,7 +267,7 @@ test('cause counts and expansion follow the worker', async () => {
   assert.ok(f.button('止まっている 3'))
   f.button('止まっている 3').onclick()
   assert.equal(f.elements('button').filter((b) => b.textContent === 'Actions の課金 2件').length, 1)
-  assert.ok(f.button('main と衝突 1件'))
+  assert.ok(f.button('マージ先と衝突 1件'))
   assert.equal(f.button('item4'), undefined)
   f.button('Actions の課金 2件').onclick()
   f.button('詳細').onclick()
