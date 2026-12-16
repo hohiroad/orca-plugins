@@ -1,0 +1,779 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtemp, mkdir, writeFile, symlink, rm, utimes } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { collect } from '../src/collect.ts'
+import { settings } from '../src/settings.ts'
+import { execute, limited } from '../src/io.ts'
+import { remoteLedgerReader } from '../src/ledger.ts'
+
+const agent = { address: 'term_a', hasLivePty: true, state: 'done' }
+const work = {
+  worktreeId: 'key-a',
+  repo: 'app',
+  repoId: 'repo-a',
+  branch: 'refs/heads/topic',
+  path: '/home/dev/work/topic-coord',
+  agents: []
+}
+const pair = { selector: '--environment dev-box' }
+const ok = (result) => ({ ok: true, result })
+const pr = {
+  headRepository: { nameWithOwner: 'example/app' },
+  number: 7,
+  state: 'OPEN',
+  headRefName: 'topic',
+  updatedAt: '2026-01-01T00:00Z'
+}
+const detail = {
+  state: 'OPEN',
+  number: 7,
+  isDraft: false,
+  mergeStateStatus: 'DIRTY',
+  statusCheckRollup: [
+    {
+      status: 'COMPLETED',
+      conclusion: 'FAILURE',
+      detailsUrl: 'https://github.com/example/app/actions/runs/5/job/11'
+    }
+  ]
+}
+function fixture(overrides = {}) {
+  const calls = []
+  const responses = {
+    'worktree ps': ok({ worktrees: [work], hostScope: { omittedHostSelectors: [pair, pair] } }),
+    'terminal read': ok({ terminal: { status: 'running', tail: ['sample'] } }),
+    'repo list': ok({ repos: [{ id: 'repo-a', gitRemoteIdentity: { canonicalKey: 'github.com/example/app' } }] }),
+    'repo view': { nameWithOwner: 'example/app' },
+    'pr list': [],
+    ...overrides
+  }
+  const run = async (file, args, options) => {
+    calls.push({ file, args, options })
+    const value = responses[file === 'ssh' ? 'ssh' : args[0] === 'api' ? 'api' : args.slice(0, 2).join(' ')]
+    if (value === undefined) throw Error('Unexpected operation')
+    return typeof value === 'function' ? value(args, options) : value
+  }
+  const get = (raw = {}, extra = {}) => collect(settings(raw), { run, folder: async () => true, ...extra })
+  const find = (op) => calls.filter((c) => c.args.join(' ').startsWith(op))
+  return { get, find, calls, responses }
+}
+test('scopedEvidence', async () => {
+  const f = fixture({
+    'worktree ps': ok({
+      worktrees: [
+        {
+          ...work,
+          agents: [
+            agent,
+            { ...agent, address: 'term_b', hasLivePty: false },
+            { ...agent, address: 'session' }
+          ]
+        }
+      ],
+      hostScope: { omittedHostSelectors: [pair, pair] }
+    })
+  })
+  const board = await f.get()
+  assert.equal(board.rows.length, 2)
+  assert.notEqual(board.rows[0].key, board.rows[1].key)
+  assert.deepEqual(
+    f.find('terminal read').map((c) => c.args),
+    [
+      ['terminal', 'read', '--terminal', 'term_a', '--screen', '--json'],
+      ['terminal', 'read', '--terminal', 'term_a', '--screen', '--environment', 'dev-box', '--json']
+    ]
+  )
+  assert.equal(f.find('worktree ps').length, 2)
+  f.calls.length = 0
+  await f.get({ environments: '["dev-two"]' })
+  assert.ok(f.calls.every((c) => !c.args.includes('dev-box')))
+  const ps = f.responses['worktree ps']
+  f.responses['worktree ps'] = (args) =>
+    args.includes('dev-box') ? { ok: false, error: 'private-marker' } : ps
+  f.responses['terminal read'] = () => {
+    throw Error('timeout')
+  }
+  const retry = await f.get()
+  assert.equal(retry.rows.length, 1)
+  assert.equal(retry.rows[0].rule, 'R6')
+  assert.equal(retry.failures.length, 2)
+  assert.doesNotMatch(
+    JSON.stringify(retry.rows) + JSON.stringify(retry.failures),
+    /private-marker|\/home\/dev/
+  )
+  ps.result.worktrees[0].agents[0] = { ...agent, state: 'working' }
+  assert.equal((await f.get()).rows[0].state, 'Running')
+})
+test('main checkouts skip PR and ledger reads', async () => {
+  const main = { ...work, worktreeId: 'key-m', branch: 'refs/heads/main', path: '/home/dev/work/app', isMainWorktree: true }
+  const f = fixture({
+    'worktree ps': (args) =>
+      ok({
+        worktrees: args.includes('--environment') ? [{ ...main, worktreeId: 'key-p' }] : [main],
+        hostScope: { omittedHostSelectors: [pair] }
+      }),
+    'repo view': () => {
+      throw Error('no GitHub remote')
+    },
+    ssh: { lines: ['Closed'], mtime: 2000 }
+  })
+  const board = await f.get({ sshHosts: '{"dev-box":"dev-ssh"}', ledgerPath: '~/notes/<name>/ledger.md' })
+  assert.deepEqual(board.rows.map((r) => [r.machine, r.state, r.rule]), [
+    ['local', 'Permanent', 'R0'],
+    ['dev-box', 'Permanent', 'R0']
+  ])
+  assert.deepEqual(board.failures, [])
+  assert.equal(f.find('pr list').length, 0)
+  assert.equal(f.calls.filter((c) => c.file === 'ssh').length, 0)
+})
+test('scopedPr', async () => {
+  const f = fixture({
+    'pr list': [{ ...pr, number: 4, state: 'CLOSED' }, pr, { ...pr, number: 9, headRefName: 'other' }],
+    'pr view': detail,
+    api: [{ message: 'payments have failed' }]
+  })
+  const board = await f.get()
+  assert.equal(board.rows.length, 2)
+  assert.deepEqual(
+    f.find('pr list').map((c) => c.args),
+    [
+      [
+        'pr',
+        'list',
+        '--repo',
+        'example/app',
+        '--state',
+        'all',
+        '--limit',
+        '300',
+        '--json',
+        'number,state,headRefName,updatedAt,headRepository,mergedAt,closedAt'
+      ]
+    ]
+  )
+  assert.deepEqual(
+    f.find('pr view').map((c) => c.args),
+    [
+      [
+        'pr',
+        'view',
+        '7',
+        '--repo',
+        'example/app',
+        '--json',
+        'number,state,mergeStateStatus,baseRefName,isDraft,statusCheckRollup'
+      ]
+    ]
+  )
+  assert.equal(f.find('api repos/example/app/check-runs/11/annotations').length, 1)
+  assert.match(board.rows[0].reason, /課金/)
+  f.responses.api = [{ message: 'Spending limit' }]
+  assert.match((await f.get()).rows[0].reason, /課金/)
+  f.responses.api = () => {
+    throw Error('denied')
+  }
+  f.responses['pr view'] = { ...detail, mergeStateStatus: 'CLEAN' }
+  const red = await f.get()
+  assert.match(red.rows[0].reason, /失敗/)
+  assert.match(red.failures.join(), /注記/)
+  f.responses['pr view'] = () => {
+    throw Error('timeout')
+  }
+  assert.equal((await f.get()).rows[0].reason, '取得失敗')
+  f.responses['pr list'] = () => {
+    throw Error('403 private-marker')
+  }
+  const denied = await f.get()
+  assert.equal(denied.rows[0].pr, '取得失敗')
+  assert.doesNotMatch(JSON.stringify(denied.rows) + JSON.stringify(denied.failures), /#7|private-marker/)
+  f.responses['pr list'] = []
+  assert.equal((await f.get()).rows[0].pr, '—')
+})
+test('listLimit', async () => {
+  const list = Array.from({ length: 300 }, (_, i) => ({ ...pr, number: i + 1, headRefName: 'other' }))
+  const f = fixture({ 'pr list': list })
+  const board = await f.get()
+  assert.deepEqual(board.notes, ['example/app · 直近の PR 300件のみ'])
+  assert.equal(board.rows[0].pr, '直近300件に該当なし')
+  assert.match(board.rows[0].reason, /理由不明/)
+  assert.deepEqual(board.failures, [])
+  list.pop()
+  assert.equal((await f.get()).notes.length, 0)
+})
+test('scopedLedger', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'ledger-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const dir = join(root, 'topic')
+  await mkdir(dir)
+  const path = join(dir, 'ledger.md')
+  await writeFile(path, 'old\nready\n\n')
+  await utimes(path, 1, 1)
+  const raw = {
+    ledgerPath: root + '/<name>/ledger.md',
+    ledgerName: '^(.+)-coord$',
+    sshHosts: '{"dev-box":"dev-ssh"}'
+  }
+  const f = fixture({ ssh: { lines: ['remote ready'], mtime: 2000 } })
+  const paths = []
+  const board = await f.get(raw, {
+    folder: async (p) => {
+      paths.push(p)
+      return true
+    }
+  })
+  assert.deepEqual(paths, [work.path])
+  assert.match(board.rows[0].reason, /ready.*00:00:01/)
+  assert.match(board.rows[1].reason, /remote ready.*00:00:02/)
+  const remote = f.calls.find((c) => c.file === 'ssh')
+  assert.ok(!remoteLedgerReader.includes("'"))
+  assert.deepEqual(remote.args, [
+    '-oBatchMode=yes',
+    '-oStrictHostKeyChecking=yes',
+    '-oRequestTTY=no',
+    '-oClearAllForwardings=yes',
+    '-oForwardAgent=no',
+    '-oForwardX11=no',
+    '--',
+    'dev-ssh',
+    "python3 -c '" + remoteLedgerReader + "'"
+  ])
+  assert.ok(!remote.args.join(' ').includes(root))
+  assert.equal(JSON.parse(remote.options.input).name, 'topic')
+  const read = () =>
+    JSON.parse(execFileSync('python3', ['-c', remoteLedgerReader], { input: remote.options.input }))
+  assert.deepEqual(read(), { lines: ['old', 'ready'], mtime: 1000 })
+  await rm(path)
+  assert.equal((await f.get(raw)).rows[0].rule, 'R6')
+  assert.equal(read().missing, true)
+  await symlink('/dev/null', path)
+  assert.ok(read().failed)
+  assert.match((await f.get(raw)).failures.join(), /台帳/)
+  await rm(path)
+  await mkdir(path)
+  assert.ok(read().failed)
+  f.calls.length = 0
+  const denied = await f.get(
+    { ...raw, sshHosts: '{}' },
+    {
+      folder: async () => {
+        throw Object.assign(Error(), { code: 'EACCES' })
+      }
+    }
+  )
+  assert.match(denied.failures.join(), /フォルダ/)
+  assert.match(denied.failures.join(), /台帳/)
+  assert.equal(f.calls.filter((c) => c.file === 'ssh').length, 0)
+  assert.equal((await f.get({}, { folder: async () => false })).rows[0].rule, 'R0')
+})
+test('settingsContract', async () => {
+  const defaults = settings({})
+  assert.equal(defaults.interval, 300)
+  assert.equal(defaults.limit, 100)
+  assert.equal(defaults.freshHours, 2)
+  assert.equal(settings({ interval: 1 }).interval, 30)
+  const f = fixture({
+    'worktree ps': ok({
+      worktrees: [{ ...work, agents: [agent] }],
+      hostScope: { omittedHostSelectors: [pair] }
+    }),
+    'terminal read': ok({ terminal: { status: 'running', tail: ['HOLD-XYZ'] } })
+  })
+  const board = await f.get({
+    environments: 'bad',
+    limit: 120,
+    patterns: '[{"pattern":"HOLD-XYZ","state":"Waiting","reason":"Hold","next":"Ask"}]'
+  })
+  assert.deepEqual(board.failures, ['設定 · environments が無効です'])
+  assert.equal(f.find('worktree ps').length, 1)
+  assert.ok(f.calls[0].args.includes('120'))
+  assert.equal(board.rows[0].reason, 'Hold')
+  f.responses['terminal read'] = ok({ terminal: { status: 'running', tail: ['Resume from summary'] } })
+  const invalid = await f.get({
+    patterns: '[{"pattern":"["}]',
+    sshHosts: '{"dev-box":"-bad"}',
+    ledgerPath: '../<name>/x'
+  })
+  assert.ok(invalid.failures.length >= 3)
+  assert.equal(invalid.rows[0].rule, 'R1')
+  assert.equal(f.calls.filter((c) => c.file === 'ssh').length, 0)
+})
+test('runnerContract', async () => {
+  for (const [output, err, pattern] of [
+    ['{}', null, null],
+    ['invalid', null, /parse/],
+    ['', { killed: true }, /timeout/],
+    ['', { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' }, /oversize/]
+  ]) {
+    let options
+    const args = ['worktree', 'ps', '--json']
+    const promise = execute('orca', args, {}, (file, argv, opts, cb) => {
+      options = opts
+      assert.deepEqual(argv, args)
+      cb(err, output)
+      return {}
+    })
+    if (pattern) await assert.rejects(promise, pattern)
+    else assert.deepEqual(await promise, {})
+    assert.equal(options.shell, false)
+    assert.equal(options.timeout, 60000)
+    assert.ok(options.maxBuffer > 0)
+  }
+})
+
+test('prOrder', async () => {
+  const newer = { ...pr, state: 'MERGED', updatedAt: '2026-01-02T00:00Z' }
+  const older = { ...pr, state: 'MERGED', number: 20 }
+  for (const items of [
+    [{ ...newer, state: 'CLOSED', number: 9 }, { ...pr, state: 'MERGED' }],
+    [older, newer],
+    [newer, older],
+    [{ ...newer, number: 6 }, newer],
+    [newer, { ...newer, number: 6 }]
+  ]) {
+    const board = await fixture({ 'pr list': items }).get()
+    assert.equal(board.rows[0].pr, '#7 マージ済み')
+  }
+  const board = await fixture({
+    'pr list': [newer, { ...pr, number: 1 }],
+    'pr view': { ...detail, number: 1 },
+    api: []
+  }).get()
+  assert.equal(board.rows[0].pr, '#1 オープン')
+})
+test('ledgerBoundaries', async () => {
+  const f = fixture({
+    ssh: { mtime: 1000, lines: ['Closed', 'ready'] },
+    'worktree ps': (args) =>
+      ok({
+        worktrees: args.includes('dev-box') ? [work] : [{ ...work, path: '/home/dev/work/app' }],
+        hostScope: { omittedHostSelectors: [pair] }
+      })
+  })
+  const raw = {
+    ledgerName: '^(.+)-coord$',
+    ledgerClosed: '^Closed',
+    ledgerPath: '~/notes/<name>/ledger.md',
+    sshHosts: '{"dev-box":"dev-ssh"}'
+  }
+  assert.equal((await f.get(raw)).rows[1].state, 'Done')
+  f.responses.ssh.lines = ['old', 'Closed']
+  const closed = (await f.get({ ...raw, ledgerClosed: '^Closed$' })).rows[1]
+  assert.equal(closed.rule, 'R4')
+  assert.equal(closed.state, 'Done')
+  const command = f.calls.find((c) => c.file === 'ssh').args
+  f.responses.ssh.lines = ['Closed', ...Array(7).fill('x'), 'Resume from summary']
+  const result = await f.get({ ...raw, ledgerPath: '~/other/<name>/entry.md' })
+  assert.equal(result.rows[1].rule, 'R6')
+  assert.deepEqual(f.calls.filter((c) => c.file === 'ssh').at(-1).args, command)
+  f.responses.ssh = () => {
+    throw Error('timeout')
+  }
+  assert.match((await f.get(raw)).failures.join(), /台帳 タイムアウト/)
+  for (const alias of ['-bad', 'x\n', 'x y', 'x;', '"x"']) {
+    f.calls.length = 0
+    const denied = await f.get({ ...raw, sshHosts: JSON.stringify({ 'dev-box': alias }) })
+    assert.match(denied.failures.join(), /sshHosts/)
+    assert.equal(f.calls.filter((c) => c.file === 'ssh').length, 0)
+  }
+  for (const segment of ['..', '%2e%2e', '%252e%252e', 'a:b', 'a\n', 'x y']) {
+    assert.equal(settings({ ledgerPath: '~/' + segment + '/<name>/file' }).path, '')
+  }
+})
+
+test('psScopeAndSelector', async () => {
+  const f = fixture({
+    'worktree ps': ok({ worktrees: [{ ...work, address: { environment: 'Dev Box', worktree: 'id:key-a' } }] })
+  })
+  const b = await f.get({ environments: '["dev-box"]' })
+  assert.equal(b.rows.length, 2)
+  assert.equal(b.targets.get('1').selector, 'id:key-a')
+  assert.equal(b.targets.get('1').environment, 'dev-box')
+  assert.equal(b.targets.get('0').environment, undefined)
+})
+
+test('failureAndResume', async () => {
+  const f = fixture({
+    'worktree ps': ok({ worktrees: [{ ...work, agents: [agent] }] }),
+    'terminal read': ok({ terminal: { status: 'running', tail: ['Resume from summary'] } }),
+    'pr list': () => {
+      throw Error('502 private-marker')
+    }
+  })
+  const b = await f.get()
+  assert.equal(b.rows[0].state, 'Waiting')
+  assert.equal(b.rows[0].pr, '取得失敗')
+  assert.deepEqual(b.failures, ['local · topic-coord · PR 利用不可'])
+  f.responses['pr list'] = [pr]
+  f.responses['pr view'] = { ...detail, statusCheckRollup: undefined }
+  assert.equal((await f.get()).rows[0].pr, '#7 オープン（取得失敗）')
+})
+
+test('cachedSources', async () => {
+  const f = fixture({ 'pr list': [{ ...pr, state: 'MERGED' }] })
+  const board = await f.get()
+  f.calls.length = 0
+  const options = { cache: board.cache, folder: async () => assert.fail('event folder read') }
+  const reused = await f.get({}, options)
+  assert.equal(reused.rows[1].pr, '#7 マージ済み')
+  assert.equal(f.calls.filter((c) => c.file !== 'orca').length, 0)
+  f.responses['worktree ps'] = ok({ worktrees: [{ ...work, branch: 'new' }] })
+  const changed = (await f.get({}, options)).rows[0]
+  assert.equal(changed.pr, '未確認')
+  assert.equal(changed.reason, 'PR と台帳は未確認')
+  assert.equal(changed.next, '更新')
+  assert.equal(f.calls.filter((c) => c.file !== 'orca').length, 0)
+})
+test('annotationsScope', async () => {
+  const f = fixture({
+    'pr list': [pr],
+    'pr view': detail,
+    api: (args) =>
+      args[1].endsWith('page=1') ? Array(100).fill({ message: 'failed' }) : [{ message: 'spending limit' }]
+  })
+  assert.match((await f.get()).rows[0].reason, /課金/)
+  assert.equal(f.find('api').length, 2)
+  f.calls.length = 0
+  f.responses['pr view'] = {
+    ...detail,
+    statusCheckRollup: [
+      { ...detail.statusCheckRollup[0], detailsUrl: 'https://example.com/actions/runs/5/job/11' }
+    ]
+  }
+  assert.match((await f.get()).failures.join(), /注記 解析失敗/)
+  assert.equal(f.find('api').length, 0)
+})
+
+test('environment names', async () => {
+  const name = 'Ubuntu (WSL)'
+  for (const environments of ['[]', JSON.stringify([name])]) {
+    const f = fixture({
+      'worktree ps': (args) =>
+        ok({
+          worktrees: args.includes('--environment') ? [{ ...work, branch: '' }] : [],
+          hostScope: {
+            omittedHostSelectors: environments === '[]' ? [{ selector: "--environment 'Ubuntu (WSL)'" }] : [pair]
+          }
+        }),
+      ssh: { lines: ['remote ready'], mtime: 2000 }
+    })
+    const board = await f.get({
+      environments,
+      sshHosts: '{"Ubuntu (WSL)":"dev-ssh"}',
+      ledgerPath: '~/notes/<name>/ledger.md'
+    })
+    assert.equal(f.find('worktree ps').length, 2)
+    assert.deepEqual(f.find('worktree ps')[1].args.slice(2, 4), ['--environment', name])
+    assert.deepEqual(board.machines, ['local', name])
+    assert.deepEqual(f.calls.filter((c) => c.file === 'ssh').map((c) => c.args.at(-2)), ['dev-ssh'])
+    assert.match(board.rows[0].reason, /remote ready/)
+    assert.deepEqual(board.failures, [])
+  }
+  assert.equal(settings({ sshHosts: JSON.stringify({ [name]: 'dev-ssh' }) }).hosts.get(name), 'dev-ssh')
+  for (const bad of ['-flag', ' x', 'x ', 'x\ny', 'a'.repeat(121)]) {
+    const config = settings({ environments: JSON.stringify([bad]) })
+    assert.deepEqual(config.names, [])
+    assert.equal(config.auto, false)
+    assert.equal(config.failures.length, 1)
+  }
+})
+test('environment names decode POSIX apostrophes and reject malformed selectors', async () => {
+  const f = fixture({
+    'worktree ps': ok({
+      worktrees: [],
+      hostScope: {
+        omittedHostSelectors: [
+          pair,
+          { selector: "--environment 'dev'\\''s box'" },
+          { selector: "--environment 'open" },
+          { selector: "--environment 'bad'quote'" },
+          { selector: "--environment '-flag'" }
+        ]
+      }
+    })
+  })
+  const board = await f.get()
+  assert.deepEqual(board.machines, ['local', 'dev-box', "dev's box"])
+  assert.deepEqual(f.find('worktree ps').map((c) => c.args.slice(2, 4)).slice(1), [
+    ['--environment', 'dev-box'],
+    ['--environment', "dev's box"]
+  ])
+  assert.deepEqual(board.failures, Array(3).fill('local · 環境指定が無効です'))
+})
+test('blank JSON', () => {
+  for (const blank of ['', '  ']) {
+    const config = settings({ environments: blank, patterns: blank, sshHosts: blank })
+    assert.equal(config.auto, true)
+    assert.deepEqual(config.failures, [])
+  }
+})
+test('configured evidence', async () => {
+  const f = fixture({
+    'worktree ps': (args) =>
+      ok({ worktrees: args.includes('dev-box') ? [work] : [{ ...work, path: '/home/dev/work/app' }] }),
+    ssh: { lines: ['ready'], mtime: 1000 }
+  })
+  const b = await f.get({
+    environments: '["dev-box"]',
+    sshHosts: '{"dev-box":"dev-ssh"}',
+    ledgerName: '^(.+)-coord$',
+    ledgerPath: '~/notes/<name>/ledger.md',
+    freshHours: 3
+  }, { now: () => 1000 + 9000000 })
+  assert.equal(b.rows[1].rule, 'R4')
+  assert.equal(b.rows[1].state, 'Running')
+  const merged = await fixture({ 'pr list': [{ ...pr, state: 'MERGED' }] }).get({ cleanup: 'tidy <name>' })
+  assert.equal(merged.rows[0].copyText, "tidy 'topic-coord'")
+})
+test('runner streams', async () => {
+  let sent
+  function spawn(file, args, options, done) {
+    return {
+      stdin: {
+        on(event, reject) {
+          assert.equal(event, 'error')
+          this.fail = reject
+          return this
+        },
+        end(input) {
+          sent = input
+          if (file === 'ssh') this.fail(Error('pipe'))
+          else done({ code: 1 }, '{"ok":false}')
+        }
+      }
+    }
+  }
+  await assert.rejects(execute('ssh', [], { input: 'payload' }, spawn), /unavailable/)
+  assert.equal(sent, 'payload')
+  assert.deepEqual(await execute('orca', [], {}, spawn), { ok: false })
+  await assert.rejects(execute('gh', [], {}, spawn), /unavailable/)
+})
+test('runner queue', async () => {
+  const starts = []
+  const gates = Array.from({ length: 6 }, () => Promise.withResolvers())
+  let allowed = true
+  const run = limited(async (file, [id]) => {
+    starts.push(id)
+    return gates[id].promise
+  }, () => allowed)
+  const jobs = gates.map((_, id) => run('gh', [String(id)]))
+  assert.deepEqual(starts, ['0', '1', '2', '3'])
+  gates[2].resolve()
+  await jobs[2]
+  assert.deepEqual(starts, ['0', '1', '2', '3', '4'])
+  allowed = false
+  gates[1].resolve()
+  await assert.rejects(jobs[5], /denied/)
+  assert.equal(starts.length, 5)
+  for (const id of [0, 3, 4]) gates[id].resolve()
+  await Promise.all(jobs.slice(0, 5))
+})
+test('ps and annotation limits', async () => {
+  const f = fixture({
+    'worktree ps': ok({ worktrees: [work] }),
+    'pr list': [pr],
+    'pr view': detail,
+    api: Array(100).fill({ message: 'failed' })
+  })
+  const board = await f.get({ limit: 1 })
+  assert.deepEqual(board.notes, ['local · ワークスペースの上限に達しました'])
+  assert.equal(f.find('api').length, 10)
+  assert.match(board.failures.join(), /注記 サイズ超過/)
+  assert.deepEqual((await f.get({ limit: 2 })).notes, [])
+})
+
+test('fork branch is not a cleanup candidate', async () => {
+  const board = await fixture({
+    'pr list': [{ ...pr, state: 'MERGED', headRepository: { nameWithOwner: 'fork/app' } }]
+  }).get()
+  assert.equal(board.rows[0].pr, '—')
+  assert.equal(board.rows[0].rule, 'R6')
+})
+
+for (const state of ['MERGED', 'CLOSED']) {
+  test('branch reuse ' + state, async () => {
+    const end = '2026-01-01T00:00Z'
+    const f = fixture({
+      'pr list': [{ ...pr, state, [state === 'MERGED' ? 'mergedAt' : 'closedAt']: end }]
+    })
+    for (const [minutes, rule] of [[30, 'R3'], [120, 'R3'], [180, 'R6']]) {
+      f.responses['worktree ps'] = ok({ worktrees: [{ ...work, lastOutputAt: Date.parse(end) + minutes * 60000 }] })
+      const [row] = (await f.get()).rows
+      assert.equal(row.rule, rule)
+      assert.equal(row.state, rule === 'R3' ? 'Done' : 'Stopped')
+      assert.equal(row.pr, '#7 ' + (state === 'MERGED' ? 'マージ済み' : '終了') + (rule === 'R3' ? '' : '（最新の出力より前）'))
+    }
+  })
+}
+
+test('assistant text follows target and stays out of diagnostics and once', async () => {
+  const first = { ...agent, lastAssistantMessage: '別の発言' }
+  const target = { ...agent, address: 'term_z', state: 'waiting',
+    lastAssistantMessage: '作業を\r\n終えました\x00' + 'あ'.repeat(500) }
+  const f = fixture({ 'worktree ps': ok({ worktrees: [{ ...work, agents: [first, target] }] }),
+    'pr list': () => { throw Error('timeout') } })
+  const board = await f.get({ limit: 1 })
+  const message = board.rows[0].lastAssistantMessage
+  assert.equal(message, ('作業を 終えました' + 'あ'.repeat(500)).slice(0, 500))
+  assert.ok(board.failures.length && board.notes.length)
+  assert.doesNotMatch(JSON.stringify([board.failures, board.notes]), /作業を|別の発言/)
+  const { printBoard } = await import('../once.mjs')
+  const lines = []
+  printBoard(board, (line) => lines.push(line))
+  assert.equal(JSON.parse(lines[0]).total, 1)
+  assert.doesNotMatch(lines.join(), /作業を|別の発言/)
+  target.lastAssistantMessage = null
+  assert.equal((await f.get()).rows[0].lastAssistantMessage, '別の発言')
+})
+
+test('端末がない agent の発言も補い、移動先には選ばない', async () => {
+  const inactive = { ...agent, hasLivePty: false, lastAssistantMessage: '前の報告' }
+  const live = { ...agent, address: 'term_z', state: 'waiting', lastAssistantMessage: '  ' }
+  const f = fixture({ 'worktree ps': ok({ worktrees: [{ ...work, agents: [inactive, live] }] }) })
+
+  const board = await f.get()
+  assert.equal(board.targets.get('0').terminal, 'term_z')
+  assert.equal(board.rows[0].lastAssistantMessage, '前の報告')
+  assert.equal(f.find('terminal read').length, 1)
+  for (const length of [499, 500, 501]) {
+    live.lastAssistantMessage = '文'.repeat(length)
+    assert.equal((await f.get()).rows[0].lastAssistantMessage.length, Math.min(length, 500))
+  }
+})
+
+test('あなたの番の行だけに発言を含める', async () => {
+  const message = '作業を終えました'
+  const cases = [
+    ['resume', 'done', true, 'Resume from summary', message],
+    ['input', 'waiting', true, '', message],
+    ['instructions', 'done', true, '', message],
+    ['merged', 'done', true, '', undefined],
+    ['working', 'working', true, '', undefined],
+    ['unknown', 'done', false, '', undefined]
+  ]
+  for (const [cause, state, hasLivePty, line, expected] of cases) {
+    const agents = [{ ...agent, state, hasLivePty, lastAssistantMessage: message }]
+    const f = fixture({
+      'worktree ps': ok({ worktrees: [{ ...work, agents }] }),
+      'terminal read': ok({ terminal: { status: 'running', tail: [line] } }),
+      'pr list': cause === 'merged' ? [{ ...pr, state: 'MERGED' }] : []
+    })
+    const [row] = (await f.get()).rows
+    assert.equal(row.cause, cause)
+    assert.equal(row.lastAssistantMessage, expected, cause)
+  }
+})
+
+test('import.meta.main がなくても once を直接起動すると集計を出す', () => {
+  const preload = `
+    import { registerHooks } from 'node:module'
+    registerHooks({
+      load(url, context, next) {
+        if (url.endsWith('/src/collect.ts')) return {
+          shortCircuit: true, format: 'module',
+          source: 'export const collect = () => ({ machines: [], failures: [], notes: [] })'
+        }
+        const result = next(url, context)
+        if (url.endsWith('/once.mjs')) result.source = 'delete import.meta.main;\\n' + result.source
+        return result
+      }
+    })
+  `
+  const output = execFileSync(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(preload), 'once.mjs'],
+    { cwd: new URL('../', import.meta.url), encoding: 'utf8' })
+  assert.deepEqual(JSON.parse(output || 'null'), { failures: 0, notes: 0 })
+})
+
+test('paired PR は同名でも環境内の repoId で選び、event では再取得しない', async () => {
+  const f = fixture({
+    'worktree ps': (args) => ok({ worktrees: args.includes('--environment')
+      ? [work, { ...work, worktreeId: 'key-b' }] : [work] }),
+    'repo list': ok({ repos: [
+      { id: 'repo-b', gitRemoteIdentity: { canonicalKey: 'github.com/example/app' } },
+      { id: 'repo-a', gitRemoteIdentity: { canonicalKey: 'github.com/other/app' } }
+    ] }),
+    'pr list': (args) => args.includes('example/app') ? [{ ...pr, state: 'MERGED' }]
+      : [{ ...pr, headRepository: { nameWithOwner: 'other/app' } }],
+    'pr view': { ...detail, mergeStateStatus: 'CLEAN', statusCheckRollup: [] }
+  })
+  const config = { environments: '["dev-box"]' }
+  const board = await f.get(config)
+  assert.deepEqual(board.rows.map((r) => r.cause), ['merged', 'no-checks', 'no-checks'])
+  assert.equal(f.find('pr list --repo other/app').length, 1)
+  assert.deepEqual(f.find('repo list').map((c) => [c.file, ...c.args]),
+    [['orca', 'repo', 'list', '--environment', 'dev-box', '--json']])
+  f.calls.length = 0
+  const event = await f.get(config, { cache: board.cache })
+  assert.equal(event.rows[1].cause, 'no-checks')
+  assert.equal(f.find('repo list').length, 0)
+  f.responses['worktree ps'] = () => ok({ worktrees: [{ ...work, repoId: 'repo-b' }] })
+  assert.equal((await f.get(config, { cache: board.cache })).rows[1].pr, '未確認')
+})
+
+test('remote の大文字と小文字が違っても PR を GitHub の正式名で使う', async () => {
+  const f = fixture({
+    'pr list': [{ ...pr, headRepository: { nameWithOwner: 'Example/App' } }],
+    'pr view': {
+      ...detail,
+      mergeStateStatus: 'CLEAN',
+      statusCheckRollup: [{ ...detail.statusCheckRollup[0], detailsUrl: 'https://github.com/Example/App/actions/runs/5/job/11' }]
+    },
+    api: [{ message: 'The job was not started because recent account payments have failed' }]
+  })
+  const board = await f.get()
+
+  assert.deepEqual(board.rows.map((r) => r.cause), ['billing', 'billing'])
+  assert.deepEqual(board.failures, [])
+  assert.equal(f.find('pr view 7 --repo Example/App').length, 1)
+  assert.equal(f.find('api repos/Example/App/check-runs/11/annotations').length, 1)
+})
+
+for (const [label, response] of [
+  ['一覧失敗', { ok: false }],
+  ['repoId 欠落', undefined],
+  ['ID 不一致', ok({ repos: [{ id: 'repo-b', gitRemoteIdentity: { canonicalKey: 'github.com/example/app' } }] })],
+  ...[undefined, 'other.example.com/example/app', 'github.com/a/b/c', 'github.com/a/..'].map((canonicalKey) =>
+    [String(canonicalKey), ok({ repos: [{ id: 'repo-a', gitRemoteIdentity: { canonicalKey } }] })])
+]) {
+  test('paired PR を取得失敗にする ' + label, async () => {
+    const f = fixture({ 'pr list': [{ ...pr, state: 'MERGED' }] })
+    if (response) f.responses['repo list'] = response
+    else f.responses['worktree ps'] = (args) => ok({
+      worktrees: args.includes('--environment') ? [{ ...work, repoId: undefined }] : [work],
+      hostScope: { omittedHostSelectors: [pair] }
+    })
+
+    const board = await f.get()
+    assert.equal(board.rows[0].cause, 'merged')
+    assert.equal(board.rows[1].pr, '取得失敗')
+    assert.equal(board.rows[1].reason, '取得失敗')
+    assert.equal(f.find('pr list').length, 1)
+  })
+}
+
+for (const [baseRefName, reason, next] of [
+  [' develop ', 'develop と衝突', 'develop を取り込む'],
+  [undefined, 'マージ先と衝突', 'マージ先を取り込む']
+]) {
+  test('衝突先を表示する ' + reason, async () => {
+    const f = fixture({ 'pr list': [pr], 'pr view': { ...detail, baseRefName, statusCheckRollup: [] } })
+    const [row] = (await f.get()).rows
+    assert.equal(row.reason, reason)
+    assert.equal(row.next, next)
+  })
+}
+
+for (const change of [{ worktreeId: 'key-b', repo: 'other' }, { worktreeId: 'key-b' }, { repo: 'other' }, { path: '/other' }]) {
+  test('slug を取り直す変更 ' + Object.keys(change).join(' '), async () => {
+    const f = fixture({ 'worktree ps': ok({ worktrees: [work] }) })
+    const slugCache = new Map()
+    await f.get({}, { slugCache })
+    f.responses['worktree ps'] = ok({ worktrees: [{ ...work, ...change }] })
+    f.responses['repo view'] = { nameWithOwner: 'other/app' }
+    await f.get({}, { slugCache })
+    assert.equal(f.find('repo view').length, 2)
+    assert.equal(f.find('pr list --repo other/app').length, 1)
+  })
+}
