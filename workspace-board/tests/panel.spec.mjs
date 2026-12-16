@@ -9,6 +9,7 @@ class Element {
   textContent = ''
   constructor(tag) {
     this.tag = tag
+    this.tagName = tag.toUpperCase()
   }
   append(...items) {
     this.children.push(...items)
@@ -16,7 +17,14 @@ class Element {
   replaceChildren(...items) {
     this.children = items
   }
+  contains(child) {
+    return this.all().includes(child)
+  }
+  focus() {
+    this.ownerDocument.activeElement = this
+  }
   select() {
+    this.focus()
     this.selected = true
   }
   remove() {
@@ -31,7 +39,10 @@ async function setup() {
   const root = new Element('main'),
     calls = [],
     writes = []
-  const doc = { createElement: (tag) => new Element(tag), execCommand: () => false }
+  const doc = {
+    createElement: (tag) => Object.assign(new Element(tag), { ownerDocument: doc }),
+    execCommand: () => false
+  }
   const board = {
     workerId: 'first',
     generation: 3,
@@ -99,7 +110,7 @@ test('boardView', async () => {
       assert.ok(content.includes(value))
   }
   await f.button('item3').onclick()
-  assert.deepEqual(f.calls.at(-1), ['board.jump', { key: '3', generation: 3 }])
+  assert.deepEqual(f.calls.at(-1), ['board.jump', { workerId: 'first', key: '3', generation: 3 }])
   assert.match(f.text(), /Permission denied/)
   f.button('Show permanent').onclick()
   assert.equal(rows().length, 5)
@@ -167,4 +178,42 @@ test('legacy copy exception', async () => {
   assert.equal(field.style.cssText, '')
   assert.equal(field.value, command)
   assert.match(f.text(), /Press ⌘C/)
+})
+
+test('manual copy survives redraw', async () => {
+  const f = await setup()
+  f.clipboard.writeText = async () => { throw Error('blocked') }
+  await f.button('Copy').onclick()
+  const [before] = f.elements('textarea')
+  assert.ok(before.selected)
+  before.selected = false
+  f.receive({ ...f.board, generation: 4 })
+  const [field] = f.elements('textarea')
+  assert.ok(field?.selected && field.readOnly)
+  assert.equal(field.value, command)
+  assert.match(f.text(), /Press ⌘C/)
+  f.receive({ ...f.board, generation: 5, rows: [] })
+  assert.equal(f.elements('textarea').length, 0)
+})
+
+test('row feedback survives redraw within one worker', async () => {
+  const f = await setup()
+  await f.button('Copy').onclick()
+  await f.button('item0').onclick()
+  f.receive({ ...f.board, generation: 4 })
+  assert.match(f.text(), /Copied/)
+  assert.match(f.text(), /Permission denied/)
+  f.receive({ ...f.board, workerId: 'second' })
+  assert.doesNotMatch(f.text(), /Copied|Permission denied/)
+})
+
+test('replacement row does not inherit a selected command', async () => {
+  const f = await setup()
+  f.clipboard.writeText = async () => { throw Error('blocked') }
+  await f.button('Copy').onclick()
+  assert.equal(f.elements('textarea')[0].value, command)
+  const rows = [{ ...f.board.rows[3], name: 'replacement', copyText: 'tidy replacement' }]
+  f.receive({ ...f.board, generation: 4, rows })
+  assert.equal(f.button('Copy').title, 'tidy replacement')
+  assert.equal(f.elements('textarea').length, 0)
 })

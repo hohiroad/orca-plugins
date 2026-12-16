@@ -9,9 +9,11 @@ test('a worker without read grants exposes no targets', async () => {
     const board = (await worker.request('board.get', {})) as Snapshot
     assert.equal(board.rows.length, 0)
     assert.equal(board.failures.length, 1)
-    const jump = (await worker.request('board.jump', { key: '0', generation: board.generation })) as {
-      ok: boolean
-    }
+    const jump = (await worker.request('board.jump', {
+      workerId: board.workerId,
+      key: '0',
+      generation: board.generation
+    })) as { ok: boolean }
     assert.equal(jump.ok, false)
   } finally {
     await worker.deactivate()

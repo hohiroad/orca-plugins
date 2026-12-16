@@ -19,6 +19,7 @@ type Options = {
   run?: Runner
   folder?: typeof folder
   cache?: Cache
+  slugCache?: Map<string, string>
   allowed?: () => boolean
   now?: () => number
 }
@@ -58,10 +59,13 @@ function memo<T>(fn: (key: string) => Promise<T>) {
   }
 }
 
-function github(run: Runner) {
+function github(run: Runner, slugCache?: Map<string, string>) {
   const slug = memo(async (path) => {
+    const cached = slugCache?.get(path)
+    if (cached) return cached
     const result = await run('gh', ['repo', 'view', '--json', 'nameWithOwner'], { cwd: path })
     requireData(validSlug(result?.nameWithOwner))
+    slugCache?.set(path, result.nameWithOwner)
     return result.nameWithOwner as string
   })
   const list = memo(async (repo) => {
@@ -75,7 +79,7 @@ function github(run: Runner) {
       '--limit',
       String(limit),
       '--json',
-      'number,state,headRefName,updatedAt'
+      'number,state,headRefName,updatedAt,headRepository,mergedAt,closedAt'
     ])
     requireData(
       Array.isArray(data) &&
@@ -143,10 +147,15 @@ function github(run: Runner) {
   async function lookup(repo: string, branch: string, s: Sources) {
     const items = await list(repo)
     if (items.length >= limit) s.truncated = repo
-    const match = items.find((item) => item.headRefName === branch)
+    const match = items.find(
+      (item) => item.headRefName === branch && item.headRepository?.nameWithOwner === repo
+    )
     if (!match) return
     s.pr = { slug: repo, number: match.number, state: match.state }
-    if (match.state === 'OPEN') {
+    if (match.state !== 'OPEN') {
+      const end = Date.parse(match.state === 'MERGED' ? match.mergedAt : match.closedAt)
+      if (Number.isFinite(end)) s.pr.endedAt = end
+    } else {
       try {
         const { detail, errors } = await view(repo + ':' + match.number)
         Object.assign(s.pr, detail)
@@ -164,7 +173,7 @@ export async function collect(config: Config, options: Options = {}) {
   const board = empty()
   board.failures = [...config.failures]
   const run = limited(options.run ?? execute, options.allowed)
-  const gh = github(run)
+  const gh = github(run, options.slugCache)
   const now = options.now ?? Date.now
   const targets = new Map<string, Target>()
   const cache: Cache = new Map()

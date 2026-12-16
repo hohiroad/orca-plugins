@@ -58,6 +58,8 @@ Optionally pass a private JSON file path as the first argument with the settings
 
 ## Limitations
 
+- Only PRs from the same head repository and branch qualify. Output more than two hours after merge or closure suggests branch reuse. The PR stays visible but no longer marks the workspace Done.
+- Successful repository lookups are cached by path until the worker restarts. Restart it after changing a remote.
 - Agent events settle for 500 ms and refresh only Orca data. Other evidence is reused for unchanged workspaces until a full scan. New or changed workspaces show “Not checked yet” in the PR column until then. Use Refresh to check sooner. A CLI call times out after 20 seconds, or 60 seconds for workspace and PR lists.
 - Main checkouts are always Permanent, so the board skips their PR and ledger reads and leaves their PR column blank.
 - Each repository contributes the latest 300 PRs. Open PRs take precedence over merged and closed ones, then newest update and highest number. A paired repository needs one unambiguous local match. Failed Actions annotations can hide billing issues. The board retains known failures.

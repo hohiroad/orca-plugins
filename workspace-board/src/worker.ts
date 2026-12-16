@@ -63,6 +63,7 @@ export function start(api: OrcaWorkerApi, options: Parameters<typeof collect>[1]
   const workerId = randomUUID()
   let board = { ...empty(), workerId }
   let targets = new Map<string, Target>()
+  const slugCache = new Map<string, string>()
   let cache: Cache | undefined
   let config: Config | undefined
   let epoch = 0
@@ -103,6 +104,8 @@ export function start(api: OrcaWorkerApi, options: Parameters<typeof collect>[1]
       else if (running === 'event') queued = 'full'
       return
     }
+    // Keep the oversize diagnostic until a full scan can rebuild the evidence.
+    if (mode === 'event' && !cache) return
     const version = epoch
     const current = () => !disposed && version === epoch
     const allowed = () => current() && canRead()
@@ -118,7 +121,7 @@ export function start(api: OrcaWorkerApi, options: Parameters<typeof collect>[1]
         targets: next,
         cache: sources,
         ...snapshot
-      } = await collect(config, { ...options, allowed, cache: mode === 'event' ? cache : undefined })
+      } = await collect(config, { ...options, allowed, slugCache, cache: mode === 'event' ? cache : undefined })
       if (!current()) return
       if (!canRead()) {
         clear('Read denied')
@@ -179,11 +182,14 @@ export function start(api: OrcaWorkerApi, options: Parameters<typeof collect>[1]
     }),
     api.panels.handle('board.jump', async (input) => {
       try {
-        validate(input, ['key', 'generation'])
-        const { key, generation } = input as { key: string; generation: number }
+        validate(input, ['workerId', 'key', 'generation'])
+        const { workerId: source, key, generation } = input as Pick<Snapshot, 'workerId' | 'generation'> & {
+          key: string
+        }
         const guard = () => {
           if (
             disposed ||
+            source !== workerId ||
             generation !== board.generation ||
             !canRead() ||
             !api.grantedCapabilities.includes('workspace:write')

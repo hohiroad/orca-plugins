@@ -85,6 +85,7 @@ async function setup(t, overrides = {}) {
       case 'worktree activate':
         return opts.activate
       case 'repo view':
+        if (opts.repoError) throw Error('unavailable')
         return { nameWithOwner: 'example/app' }
       case 'pr list':
         await opts.listWait
@@ -96,7 +97,8 @@ async function setup(t, overrides = {}) {
   const stop = start(api, { run, folder: async (p) => p !== '/gone' })
   t.after(stop)
   const get = () => requests['board.get']({})
-  const jump = (key, generation = get().generation) => requests['board.jump']({ key, generation })
+  const jump = (key, generation = get().generation) =>
+    requests['board.jump']({ workerId: get().workerId, key, generation })
   const refresh = () => requests['board.refresh']({})
   const count = (prefix) => calls.filter((c) => c.join(' ').startsWith(prefix)).length
   await tick()
@@ -258,7 +260,7 @@ test('readOnlySurface', async (t) => {
   f.calls.length = 0
   assert.deepEqual(Object.keys(f.requests).sort(), ['board.get', 'board.jump', 'board.refresh'])
   for (const method of ['board.send', 'board.cleanup']) assert.equal(f.requests[method], undefined)
-  const input = { generation: f.get().generation, key: '0', argv: ['anything'] }
+  const input = { workerId: f.get().workerId, generation: f.get().generation, key: '0', argv: ['anything'] }
   await f.requests['board.jump'](input)
   assert.deepEqual(f.calls, [])
   assert.throws(() => f.requests['board.refresh']({ path: 'other' }))
@@ -492,4 +494,59 @@ test('worker restart identity', async (t) => {
   assert.equal(f.get().workerId, id)
   f.stop()
   assert.notEqual((await setup(t)).get().workerId, id)
+})
+
+test('jump requires current worker identity', async (t) => {
+  const f = await setup(t)
+  const { generation, workerId } = f.get()
+  f.calls.length = 0
+  for (const key of ['0', '1']) {
+    for (const identity of [{ workerId: 'previous' }, {}]) {
+      const result = await f.requests['board.jump']({ key, generation, ...identity })
+      assert.equal(result.ok, false)
+      assert.ok(result.message)
+      assert.deepEqual(f.calls, [])
+    }
+  }
+  for (const key of ['0', '1']) {
+    assert.ok((await f.requests['board.jump']({ key, generation, workerId })).ok)
+  }
+})
+
+test('oversize event skips external evidence', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const f = await setup(t, {
+    settings: {
+      environments: '["dev-box"]', limit: 1000,
+      ledgerPath: '~/notes/<name>/ledger.md', sshHosts: '{"dev-box":"dev-ssh"}'
+    },
+    local: [{ ...work, isMainWorktree: true }],
+    paired: Array.from({ length: 950 }, (_, i) => ({
+      ...work, agents: [], displayName: 'w'.repeat(180), worktreeId: 'key-' + i
+    }))
+  })
+  assert.match(f.get().failures.join(), /Snapshot too large/)
+  assert.ok(f.count('gh pr list') && f.count('ssh'))
+  f.calls.length = 0
+  f.events['agent.status.changed']()
+  t.mock.timers.tick(500)
+  await tick()
+  assert.deepEqual([f.count('gh'), f.count('ssh')], [0, 0])
+})
+
+test('successful slug survives full scans', async (t) => {
+  const f = await setup(t)
+  f.refresh()
+  await tick()
+  assert.equal(f.count('gh pr list'), 2)
+  assert.equal(f.count('gh repo view'), 1)
+})
+
+test('failed slug retries on next scan', async (t) => {
+  const f = await setup(t, { repoError: true })
+  f.opts.repoError = false
+  f.refresh()
+  await tick()
+  assert.equal(f.count('gh repo view'), 2)
+  assert.equal(f.count('gh pr list'), 1)
 })

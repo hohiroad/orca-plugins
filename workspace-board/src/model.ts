@@ -5,6 +5,7 @@ export type Pr = {
   number: number
   state: 'OPEN' | 'MERGED' | 'CLOSED'
   slug: string
+  endedAt?: number
   ci?: 'green' | 'none' | 'red' | 'pending' | 'failed'
   dirty?: boolean
   billing?: boolean

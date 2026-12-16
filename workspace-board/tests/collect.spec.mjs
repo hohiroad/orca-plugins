@@ -19,7 +19,13 @@ const work = {
 }
 const pair = { selector: '--environment dev-box' }
 const ok = (result) => ({ ok: true, result })
-const pr = { number: 7, state: 'OPEN', headRefName: 'topic', updatedAt: '2026-01-01T00:00Z' }
+const pr = {
+  headRepository: { nameWithOwner: 'example/app' },
+  number: 7,
+  state: 'OPEN',
+  headRefName: 'topic',
+  updatedAt: '2026-01-01T00:00Z'
+}
 const detail = {
   state: 'OPEN',
   number: 7,
@@ -142,7 +148,7 @@ test('scopedPr', async () => {
         '--limit',
         '300',
         '--json',
-        'number,state,headRefName,updatedAt'
+        'number,state,headRefName,updatedAt,headRepository,mergedAt,closedAt'
       ]
     ]
   )
@@ -582,3 +588,27 @@ test('ps and annotation limits', async () => {
   assert.match(board.failures.join(), /annotations oversize/)
   assert.deepEqual((await f.get({ limit: 2 })).notes, [])
 })
+
+test('fork branch is not a cleanup candidate', async () => {
+  const board = await fixture({
+    'pr list': [{ ...pr, state: 'MERGED', headRepository: { nameWithOwner: 'fork/app' } }]
+  }).get()
+  assert.equal(board.rows[0].pr, '—')
+  assert.equal(board.rows[0].rule, 'R6')
+})
+
+for (const state of ['MERGED', 'CLOSED']) {
+  test('branch reuse ' + state, async () => {
+    const end = '2026-01-01T00:00Z'
+    const f = fixture({
+      'pr list': [{ ...pr, state, [state === 'MERGED' ? 'mergedAt' : 'closedAt']: end }]
+    })
+    for (const [minutes, rule] of [[30, 'R3'], [120, 'R3'], [180, 'R6']]) {
+      f.responses['worktree ps'] = ok({ worktrees: [{ ...work, lastOutputAt: Date.parse(end) + minutes * 60000 }] })
+      const [row] = (await f.get()).rows
+      assert.equal(row.rule, rule)
+      assert.equal(row.state, rule === 'R3' ? 'Done' : 'Stopped')
+      assert.equal(row.pr, '#7 ' + state + (rule === 'R3' ? '' : ' (before latest output)'))
+    }
+  })
+}

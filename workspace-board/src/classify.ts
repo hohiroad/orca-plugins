@@ -56,6 +56,8 @@ function cleanupCommand(template: string | undefined, name: string) {
   }
 }
 
+const branchReuseGraceMs = 2 * 60 * 60 * 1000
+
 export function classify(e: Evidence, now: number): Decision {
   const agents = [...e.agents].sort((a, b) => a.address.localeCompare(b.address))
   const texts = agents.map((a) => a.tail.slice(-40).map(clean).join('\n'))
@@ -63,12 +65,14 @@ export function classify(e: Evidence, now: number): Decision {
   const waiting = agents.find((a) => [a.state, a.program].some((s) => s === 'blocked' || s === 'waiting'))
   const live = agents.find((a) => a.status === 'running')
   const p = e.pr
+  const reused = p?.endedAt != null && e.lastOutput != null && e.lastOutput - p.endedAt > branchReuseGraceMs
   let terminal = working ? 'working' : waiting ? 'waiting' : live ? 'running' : agents[0]?.state || '—'
   const pr = p
     ? '#' +
       p.number +
       ' ' +
       p.state +
+      (reused ? ' (before latest output)' : '') +
       (p.draft ? ' draft' : '') +
       (p.ci === 'failed' ? ' (fetch failed)' : '')
     : e.prFailed
@@ -122,9 +126,9 @@ export function classify(e: Evidence, now: number): Decision {
         return result('R3', 'Stopped', 'Fetch failed', 'Refresh')
     }
   }
-  if (p?.state === 'MERGED')
+  if (!reused && p?.state === 'MERGED')
     return result('R3', 'Done', agents.length ? 'Merged, agent terminal open' : 'Merged', 'Clean up')
-  if (p?.state === 'CLOSED') return result('R3', 'Done', 'Closed without merge', 'Review before cleanup')
+  if (!reused && p?.state === 'CLOSED') return result('R3', 'Done', 'Closed without merge', 'Review before cleanup')
   const l = e.ledger
   if (l?.closed) return result('R4', 'Done', 'Ledger closed', 'Clean up')
   if (l && now - l.mtime <= (e.freshHours ?? 2) * 3600000) return result('R4', 'Running', l.last)

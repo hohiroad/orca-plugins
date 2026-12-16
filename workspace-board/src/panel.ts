@@ -25,6 +25,7 @@ aside { border-left:2px solid #cd9131; padding-left:6px; margin:6px 0 }
 export function mount(root: HTMLElement, doc: Document, plugin: Bridge, clipboard?: Clipboard) {
   let current: Snapshot | undefined
   let permanent = false
+  let feedbackByRow = new Map<string, HTMLDivElement>()
   const element = <T extends keyof HTMLElementTagNameMap>(tag: T, text = '') => {
     const el = doc.createElement(tag)
     el.textContent = text
@@ -45,6 +46,9 @@ export function mount(root: HTMLElement, doc: Document, plugin: Bridge, clipboar
   }
   function render(board: Snapshot) {
     if (current && current.workerId === board.workerId && board.generation < current.generation) return
+    const previous = current?.workerId === board.workerId ? feedbackByRow : undefined
+    feedbackByRow = new Map()
+    const active = doc.activeElement
     current = board
     const header = element('header')
     const message = element('div')
@@ -97,11 +101,18 @@ export function mount(root: HTMLElement, doc: Document, plugin: Bridge, clipboar
       root.append(element('h2', state + ' · ' + group.length))
       for (const row of group) {
         const item = element('article')
-        const feedback = element('div')
+        // Row keys are positional. Never carry a selected command to a replacement row.
+        const identity = JSON.stringify([row.key, row.machine, row.name, row.copyText])
+        const feedback = previous?.get(identity) ?? element('div')
+        feedbackByRow.set(identity, feedback)
         feedback.role = 'status'
         async function jump() {
           try {
-            const result = await plugin.request('board.jump', { key: row.key, generation: board.generation })
+            const result = await plugin.request('board.jump', {
+              workerId: board.workerId,
+              key: row.key,
+              generation: board.generation
+            })
             feedback.textContent = result.message
           } catch {
             feedback.textContent = 'Cannot open workspace'
@@ -152,6 +163,11 @@ export function mount(root: HTMLElement, doc: Document, plugin: Bridge, clipboar
         )
         root.append(item)
       }
+    }
+    if (active?.tagName === 'TEXTAREA' && root.contains(active)) {
+      const field = active as HTMLTextAreaElement
+      field.focus({ preventScroll: true })
+      field.select()
     }
   }
   plugin.on('board.changed', render)
