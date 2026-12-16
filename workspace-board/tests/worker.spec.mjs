@@ -1,0 +1,495 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync, existsSync } from 'node:fs'
+import { setImmediate as tick } from 'node:timers/promises'
+import fs from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
+import { settings } from '../src/settings.ts'
+import { start } from '../src/worker.ts'
+
+const root = new URL('../', import.meta.url)
+const manifest = JSON.parse(readFileSync(new URL('orca-plugin.json', root)))
+const work = {
+  worktreeId: 'key-a',
+  path: '/home/dev/work/app',
+  repo: 'app',
+  branch: 'topic',
+  agents: [{ address: 'term_a', hasLivePty: true, state: 'waiting' }]
+}
+const local = { id: 'key-a', hostId: 'local', path: work.path }
+const ok = (result) => ({ ok: true, result })
+
+async function setup(t, overrides = {}) {
+  const requests = {},
+    commands = {},
+    events = {},
+    calls = [],
+    changes = []
+  const register = (map) => (name, fn) => {
+    map[name] = fn
+    return {
+      dispose() {
+        delete map[name]
+      }
+    }
+  }
+  const opts = {
+    workspaces: [local],
+    terminals: [{ id: 'term_a' }],
+    focused: true,
+    settings: { environments: '["dev-box"]' },
+    switch: ok({ focus: { navigated: true } }),
+    activate: ok({ worktreeId: 'id:key-a', hostWindow: 'requested' }),
+    local: [work],
+    paired: [work],
+    ...overrides
+  }
+  const api = {
+    grantedCapabilities: ['workspace:read', 'terminal:read', 'workspace:write', 'agent:read', 'settings:own'],
+    panels: { handle: register(requests), post: (event, data) => changes.push([event, data]) },
+    events: { on: register(events) },
+    commands: { register: register(commands) },
+    settings: {
+      get: async () => {
+        if (opts.settingsError) throw Error('unavailable')
+        return opts.settings
+      },
+      onDidChange: (fn) => register(events)('settings', fn)
+    },
+    host: {
+      call: async (name, args) => {
+        calls.push([name, args])
+        if (opts.denied === name) throw Error('private-marker')
+        return opts
+      }
+    }
+  }
+  let active = 0,
+    max = 0
+  const run = async (file, args) => {
+    calls.push([file, ...args])
+    if (file === 'ssh') return opts.remote
+    switch (args[0] + ' ' + args[1]) {
+      case 'worktree ps': {
+        const rows = args.includes('dev-box') ? opts.paired : opts.local
+        active++
+        max = Math.max(max, active)
+        await opts.wait
+        active--
+        return rows ? ok({ worktrees: rows }) : { ok: false }
+      }
+      case 'terminal read':
+        return ok({ terminal: { status: 'running', tail: ['private-marker'] } })
+      case 'terminal switch':
+        return opts.switch
+      case 'worktree activate':
+        return opts.activate
+      case 'repo view':
+        return { nameWithOwner: 'example/app' }
+      case 'pr list':
+        await opts.listWait
+        return []
+      default:
+        throw Error('unexpected')
+    }
+  }
+  const stop = start(api, { run, folder: async (p) => p !== '/gone' })
+  t.after(stop)
+  const get = () => requests['board.get']({})
+  const jump = (key, generation = get().generation) => requests['board.jump']({ key, generation })
+  const refresh = () => requests['board.refresh']({})
+  const count = (prefix) => calls.filter((c) => c.join(' ').startsWith(prefix)).length
+  await tick()
+  return {
+    requests,
+    commands,
+    events,
+    changes,
+    opts,
+    api,
+    get,
+    refresh,
+    jump,
+    calls,
+    count,
+    stop,
+    max: () => max
+  }
+}
+test('manifestContract', () => {
+  const fields = manifest.contributes.settings
+  assert.deepEqual(settings(Object.fromEntries(fields.map((f) => [f.key, f.default]))), settings({}))
+  for (const key of ['limit', 'interval', 'freshHours']) {
+    const { minimum, maximum, default: value } = fields.find((f) => f.key === key)
+    assert.equal(settings({})[key], value)
+    assert.equal(settings({ [key]: minimum - 1 })[key], minimum)
+    assert.equal(settings({ [key]: maximum + 1 })[key], maximum)
+  }
+  assert.equal(manifest.id, 'workspace-board')
+  assert.equal(manifest.execution, 'trusted-worker')
+  assert.equal(manifest.engines.orca, '>=1.4.291')
+  for (const key of ['panels', 'commands', 'statusBarItems'])
+    assert.equal(manifest.contributes[key].length, 1)
+  for (const path of [manifest.main, manifest.contributes.panels[0].entry])
+    assert.ok(existsSync(new URL(path, root)))
+})
+test('workerRequests', async (t) => {
+  const f = await setup(t)
+  const before = f.get()
+  assert.ok(Array.isArray(before.rows))
+  let release
+  f.opts.wait = new Promise((resolve) => {
+    release = resolve
+  })
+  const result = await Promise.race([f.refresh(), tick().then(() => null)])
+  assert.deepEqual(result, { generation: before.generation, refreshing: true })
+  assert.equal(f.get().refreshing, true)
+  release()
+  await tick()
+  assert.ok(f.get().generation > before.generation)
+  assert.equal(f.changes.at(-1)[0], 'board.changed')
+  assert.doesNotMatch(JSON.stringify(f.changes), /private-marker|\/home\/dev|term_a/)
+  assert.equal((await f.jump('bad')).ok, false)
+  f.opts.paired = null
+  f.refresh()
+  await tick()
+  assert.equal(f.get().rows.length, 1)
+  assert.equal(f.get().failures.length, 1)
+})
+test('localJump', async (t) => {
+  const f = await setup(t)
+  f.calls.length = 0
+  assert.equal((await f.jump('0')).ok, true)
+  assert.deepEqual(f.calls.slice(-2), [
+    ['terminal.list', { workspaceId: 'key-a' }],
+    ['terminal.focus', { terminalId: 'term_a' }]
+  ])
+  f.opts.terminals = []
+  f.opts.opened = true
+  assert.equal((await f.jump('0')).ok, true)
+  assert.deepEqual(f.calls.at(-1), ['workspace.open', { workspaceId: 'key-a' }])
+  f.opts.terminals = [{ id: 'term_a' }]
+  f.opts.focused = false
+  assert.equal((await f.jump('0')).ok, false)
+  f.opts.denied = 'terminal.focus'
+  assert.equal((await f.jump('0')).ok, false)
+  f.opts.workspaces = [{ ...local, hostId: 'runtime:dev-box' }]
+  f.opts.focused = true
+  f.opts.denied = ''
+  assert.equal((await f.jump('0')).ok, false)
+  assert.equal(f.count('orca'), 0)
+})
+test('pairedJump', async (t) => {
+  const f = await setup(t)
+  const g = f.get().generation
+  f.calls.length = 0
+  assert.equal((await f.jump('1')).ok, true)
+  assert.deepEqual(f.calls, [
+    ['orca', 'terminal', 'switch', '--environment', 'dev-box', '--terminal', 'term_a', '--json']
+  ])
+  f.opts.switch = { ok: false, error: { code: 'terminal_not_found' } }
+  assert.equal((await f.jump('1')).ok, true)
+  assert.deepEqual(f.calls.at(-1), [
+    'orca',
+    'worktree',
+    'activate',
+    '--environment',
+    'dev-box',
+    '--worktree',
+    'id:key-a',
+    '--json'
+  ])
+  f.opts.switch = { ok: false, error: { code: 'denied' } }
+  assert.equal((await f.jump('1')).ok, false)
+  assert.equal(f.count('orca worktree activate'), 1)
+  f.refresh()
+  await tick()
+  f.calls.length = 0
+  f.opts.switch = ok({ focus: { navigated: true } })
+  assert.equal((await f.jump('1', g)).ok, false)
+  f.api.grantedCapabilities = f.api.grantedCapabilities.filter((c) => c !== 'workspace:write')
+  assert.equal((await f.jump('1')).ok, false)
+  assert.deepEqual(f.calls, [])
+})
+test('snapshotIsolation', async (t) => {
+  const f = await setup(t)
+  assert.equal(f.get().rows.length, 2)
+  let release
+  f.opts.wait = new Promise((resolve) => {
+    release = resolve
+  })
+  f.refresh()
+  await tick()
+  f.opts.settings = { environments: '[]' }
+  f.opts.local = []
+  f.events.settings()
+  await tick()
+  assert.deepEqual(f.get().rows, [])
+  f.changes.length = 0
+  release()
+  await tick()
+  assert.ok(f.changes.length > 0)
+  assert.ok(f.changes.every(([, s]) => !s.rows.length))
+  f.api.grantedCapabilities = []
+  f.calls.length = 0
+  f.refresh()
+  await tick()
+  assert.equal(f.count('orca'), 0)
+  assert.match(f.get().failures.join(), /denied/)
+})
+test('readOnlySurface', async (t) => {
+  const f = await setup(t)
+  assert.equal(f.count('orca terminal read'), 2)
+  assert.deepEqual(manifest.capabilities.map((c) => c.kind).sort(), [
+    'agent:read',
+    'settings:own',
+    'terminal:read',
+    'workspace:read',
+    'workspace:write'
+  ])
+  for (const [file, domain, op] of f.calls) {
+    if (file === 'statusBar.update') continue
+    assert.ok(
+      ['orca worktree ps', 'orca terminal read', 'gh repo view', 'gh pr list'].includes(
+        [file, domain, op].join(' ')
+      )
+    )
+  }
+  f.calls.length = 0
+  assert.deepEqual(Object.keys(f.requests).sort(), ['board.get', 'board.jump', 'board.refresh'])
+  for (const method of ['board.send', 'board.cleanup']) assert.equal(f.requests[method], undefined)
+  const input = { generation: f.get().generation, key: '0', argv: ['anything'] }
+  await f.requests['board.jump'](input)
+  assert.deepEqual(f.calls, [])
+  assert.throws(() => f.requests['board.refresh']({ path: 'other' }))
+})
+test('statusCounts', async (t) => {
+  const f = await setup(t)
+  assert.equal(f.calls.filter((c) => c[0] === 'statusBar.update').at(-1)[1].text, 'Waiting 2 · Stopped 0')
+  f.opts.local = [
+    work,
+    { ...work, worktreeId: 'b', isMainWorktree: true },
+    { ...work, worktreeId: 'c', agents: [], path: '/gone' }
+  ]
+  f.opts.paired = [
+    { ...work, agents: [] },
+    { ...work, worktreeId: 'd', agents: [{ ...work.agents[0], state: 'working' }] }
+  ]
+  assert.ok(f.commands['workspace-board.refresh'])
+  assert.equal(manifest.contributes.statusBarItems[0].command, 'workspace-board.refresh')
+  assert.equal(f.commands['workspace-board.refresh'](), 'Refreshing Workspace Board')
+  await tick()
+  assert.equal(f.count('orca worktree ps'), 4)
+  f.opts.paired.push({ ...work, worktreeId: 'second', agents: [] })
+  f.refresh()
+  await tick()
+  assert.equal(f.calls.filter((c) => c[0] === 'statusBar.update').at(-1)[1].text, 'Waiting 1 · Stopped 2')
+  f.opts.paired.pop()
+  f.refresh()
+  await tick()
+  assert.equal(f.calls.filter((c) => c[0] === 'statusBar.update').at(-1)[1].text, 'Waiting 1 · Stopped 1')
+})
+test('coalescedRefresh', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const f = await setup(t)
+  const advance = async (ms) => {
+    t.mock.timers.tick(ms)
+    await tick()
+  }
+  f.calls.length = 0
+  await advance(299999)
+  assert.equal(f.count('orca'), 0)
+  await advance(1)
+  assert.equal(f.count('gh pr list'), 1)
+  f.calls.length = 0
+  for (let i = 0; i < 50; i++) {
+    f.events['agent.status.changed']()
+    await advance(100)
+  }
+  await advance(399)
+  assert.equal(f.count('orca'), 0)
+  await advance(1)
+  assert.equal(f.count('orca worktree ps'), 2)
+  assert.equal(f.count('gh'), 0)
+  await advance(300000)
+  assert.equal(f.count('gh pr list'), 1)
+  let release
+  f.opts.wait = new Promise((resolve) => {
+    release = resolve
+  })
+  f.calls.length = 0
+  f.refresh()
+  f.refresh()
+  f.events['agent.status.changed']()
+  await advance(500)
+  f.events['agent.status.changed']()
+  await advance(500)
+  release()
+  await tick()
+  assert.equal(f.max(), 1)
+  assert.equal(f.count('orca worktree ps'), 4)
+  assert.equal(f.count('gh pr list'), 1)
+  f.stop()
+  await advance(300000)
+  assert.equal(f.count('orca worktree ps'), 4)
+})
+
+test('docsContract', () => {
+  const file = new URL('README.md', root)
+  const docs = existsSync(file) ? readFileSync(file, 'utf8') : ''
+  for (const heading of [
+    'Features',
+    'Read-only behavior',
+    'Classification',
+    'Settings',
+    'Installation',
+    'Limitations'
+  ])
+    assert.equal(docs.split('## ' + heading + '\n').length, 2)
+  for (let i = 0; i <= 6; i++) assert.ok(docs.includes('R' + i))
+  assert.ok(docs.includes('node workspace-board/once.mjs'))
+  assert.ok(existsSync(new URL('once.mjs', root)))
+  assert.equal(existsSync(new URL('../README.md', root)), false)
+})
+
+test('manualDuringEvent', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const f = await setup(t)
+  f.calls.length = 0
+  let release
+  f.opts.wait = new Promise((resolve) => {
+    release = resolve
+  })
+  f.events['agent.status.changed']()
+  t.mock.timers.tick(500)
+  await tick()
+  f.refresh()
+  release()
+  await tick()
+  assert.equal(f.count('gh pr list'), 1)
+  assert.equal(f.max(), 1)
+})
+
+test('disposeDuringScan', async (t) => {
+  const f = await setup(t)
+  let release
+  f.opts.wait = new Promise((resolve) => {
+    release = resolve
+  })
+  f.refresh()
+  await tick()
+  f.stop()
+  f.calls.length = 0
+  f.changes.length = 0
+  release()
+  await tick()
+  assert.deepEqual(f.changes, [])
+  assert.deepEqual(f.calls, [])
+})
+
+test('pairedJump focus result', async (t) => {
+  const f = await setup(t, { switch: ok({ focus: { navigated: false } }) })
+  assert.deepEqual(await f.jump('1'), { ok: false, message: 'Orca did not move focus' })
+  assert.equal(f.count('orca worktree activate'), 0)
+})
+test('pairedJump host window', async (t) => {
+  const f = await setup(t, { switch: { ok: false, error: { code: 'terminal_not_found' } } })
+  for (const hostWindow of ['none', 'unavailable']) {
+    f.opts.activate = ok({ worktreeId: 'id:key-a', hostWindow })
+    assert.deepEqual(await f.jump('1'), { ok: false, message: 'Orca did not move focus' })
+  }
+  f.opts.activate = ok({ worktreeId: 'id:key-a' })
+  assert.equal((await f.jump('1')).ok, true)
+})
+test('pairedJump missing handles', async (t) => {
+  const f = await setup(t)
+  for (const code of ['terminal_handle_stale', 'terminal_exited', 'terminal_gone']) {
+    f.calls.length = 0
+    f.opts.switch = { ok: false, error: { code } }
+    assert.equal((await f.jump('1')).ok, true, code)
+    assert.equal(f.count('orca worktree activate --environment dev-box --worktree id:key-a --json'), 1)
+  }
+})
+test('refresh retries settings', async (t) => {
+  const f = await setup(t, { settingsError: true })
+  assert.match(f.get().failures.join(), /Settings/)
+  assert.equal(f.count('orca'), 0)
+  f.opts.settingsError = false
+  const result = f.refresh()
+  await tick()
+  assert.equal(f.get().rows.length, 2)
+  assert.equal(result.refreshing, true)
+  assert.deepEqual(f.get().failures, [])
+})
+test('configured interval', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const f = await setup(t, { settings: { interval: 60 } })
+  f.calls.length = 0
+  t.mock.timers.tick(59999)
+  await tick()
+  assert.equal(f.count('orca'), 0)
+  t.mock.timers.tick(1)
+  await tick()
+  assert.equal(f.count('orca worktree ps'), 1)
+})
+for (const change of ['settings', 'consent']) {
+  test('snapshotIsolation final ledger ' + change, async (t) => {
+    const f = await setup(t)
+    const pending = Promise.withResolvers()
+    f.opts.remote = pending.promise
+    f.opts.local = []
+    f.opts.settings = {
+      environments: '["dev-box"]',
+      ledgerPath: '~/notes/<name>/ledger.md',
+      sshHosts: '{"dev-box":"dev-ssh"}'
+    }
+    await f.events.settings()
+    await tick()
+    assert.equal(f.count('ssh'), 1)
+    f.changes.length = 0
+    if (change === 'settings') {
+      f.opts.settings = {}
+      await f.events.settings()
+    } else f.api.grantedCapabilities = []
+    pending.resolve({ lines: ['stale'], mtime: 1000 })
+    await tick()
+    assert.ok(f.changes.length)
+    assert.ok(f.changes.every(([, board]) => !board.rows.length))
+    if (change === 'consent') assert.deepEqual(f.changes.at(-1)[1].failures, ['Read denied'])
+  })
+}
+test('snapshotIsolation local ledger after revocation', async (t) => {
+  let reads = 0
+  const spy = t.mock.method(fs, 'lstat', async () => {
+    reads++
+    throw Object.assign(Error(), { code: 'ENOENT' })
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    spy.mock.restore()
+    syncBuiltinESMExports()
+  })
+  const f = await setup(t, { settings: { ledgerPath: '~/notes/<name>/ledger.md' } })
+  assert.equal(reads, 1)
+  const pending = Promise.withResolvers()
+  f.opts.listWait = pending.promise
+  f.calls.length = 0
+  f.refresh()
+  await tick()
+  assert.equal(f.count('gh pr list'), 1)
+  f.api.grantedCapabilities = []
+  pending.resolve()
+  await tick()
+  assert.equal(reads, 1)
+  assert.deepEqual(f.changes.at(-1)[1].rows, [])
+})
+test('worker restart identity', async (t) => {
+  const f = await setup(t)
+  const id = f.get().workerId
+  assert.ok(id)
+  f.refresh()
+  await tick()
+  assert.equal(f.get().workerId, id)
+  f.stop()
+  assert.notEqual((await setup(t)).get().workerId, id)
+})

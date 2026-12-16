@@ -1,0 +1,136 @@
+{
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "workspace-board",
+  "name": "Workspace Board",
+  "version": "0.1.0",
+  "description": "Review agent activity, pull requests and next steps across workspaces.",
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.291"
+  },
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "terminal:read"
+    },
+    {
+      "kind": "settings:own"
+    }
+  ],
+  "contributes": {
+    "panels": [
+      {
+        "id": "board",
+        "title": "Workspace Board",
+        "icon": "layers",
+        "ui": "html",
+        "entry": "src/panel.ts"
+      }
+    ],
+    "commands": [
+      {
+        "id": "workspace-board.refresh",
+        "title": "Refresh Workspace Board",
+        "when": "global"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "counts",
+        "text": "Workspace Board",
+        "command": "workspace-board.refresh",
+        "icon": "layers"
+      }
+    ],
+    "events": [
+      {
+        "on": "agent.status.changed"
+      }
+    ],
+    "settings": [
+      {
+        "key": "environments",
+        "title": "Paired environments (JSON array)",
+        "default": "[]",
+        "type": "string",
+        "placeholder": "[\"dev-box\"]"
+      },
+      {
+        "key": "sshHosts",
+        "title": "Ledger SSH aliases (JSON object)",
+        "default": "{}",
+        "type": "string",
+        "placeholder": "{\"dev-box\":\"dev-ssh\"}"
+      },
+      {
+        "key": "ledgerPath",
+        "title": "Ledger path template",
+        "default": "",
+        "type": "string",
+        "placeholder": "~/notes/<name>/ledger.md"
+      },
+      {
+        "key": "ledgerName",
+        "title": "Folder name capture",
+        "default": "^(.+)$",
+        "type": "string",
+        "placeholder": "^(.+)-coord$"
+      },
+      {
+        "key": "ledgerClosed",
+        "title": "Closed ledger pattern",
+        "default": "",
+        "type": "string",
+        "placeholder": "^Closed$"
+      },
+      {
+        "key": "freshHours",
+        "title": "Ledger freshness in hours",
+        "default": 2,
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 8760
+      },
+      {
+        "key": "patterns",
+        "title": "Extra screen rules (JSON array)",
+        "default": "[]",
+        "type": "string"
+      },
+      {
+        "key": "cleanup",
+        "title": "Cleanup suggestion",
+        "default": "",
+        "type": "string",
+        "placeholder": "tidy <name>"
+      },
+      {
+        "key": "interval",
+        "title": "Refresh interval in seconds",
+        "default": 300,
+        "type": "integer",
+        "minimum": 30,
+        "maximum": 86400
+      },
+      {
+        "key": "limit",
+        "title": "Workspace limit per machine",
+        "default": 100,
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1000
+      }
+    ]
+  }
+}
