@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { causes } from '../src/model.ts'
 import { classify, checks } from '../src/classify.ts'
 
 const now = Date.parse('2026-01-01T12:00Z')
@@ -15,22 +16,22 @@ function expect(data, rule, state, reason, next) {
 }
 test('classifyRules/R0', () => {
   const gone = { missing: true, agents: [agent] }
-  expect({ ...gone, main: true }, 'R0', 'Permanent', /Main/, /^$/)
-  expect(gone, 'R0', 'Done', /Folder/, /Remove/)
+  expect({ ...gone, main: true }, 'R0', 'Permanent', /メイン/, /常設/)
+  expect(gone, 'R0', 'Done', /フォルダ/, /削除/)
   assert.equal(row({ ...gone, environment: 'dev-box' }).rule, 'R2')
 })
 for (const [line, state, reason, next] of [
-  ['Resume from summary', 'Waiting', /Resume/, /1 or 2/],
-  ['Do you want to proceed?', 'Waiting', /Approval/, /Review/],
-  ['❯ 1. Yes', 'Waiting', /Approval/, /Review/],
-  ...['rate-limit-options', 'usage limit reached', '7d 100%'].map((s) => [s, 'Stopped', /limit/, /account/]),
-  ['Continuing shortly', 'Stopped', /5-hour/, /Wait/],
+  ['Resume from summary', 'Waiting', /再開/, /1 か 2/],
+  ['Do you want to proceed?', 'Waiting', /承認/, /確認/],
+  ['❯ 1. Yes', 'Waiting', /承認/, /確認/],
+  ...['rate-limit-options', 'usage limit reached', '7d 100%'].map((s) => [s, 'Stopped', /上限/, /アカウント/]),
+  ['Continuing shortly', 'Stopped', /5 時間/, /待つ/],
   ['HOLD-XYZ', 'Waiting', /Hold/, /Ask/]
 ])
   test('screenRules ' + line, () => {
     const r = expect(
       {
-        agents: [{ ...agent, tail: [line] }],
+        agents: [{ ...agent, state: 'done', tail: [line] }],
         pr: open,
         patterns: [{ regex: /HOLD-XYZ/, state: 'Waiting', reason: 'Hold', next: 'Ask' }]
       },
@@ -40,19 +41,19 @@ for (const [line, state, reason, next] of [
       next
     )
     assert.match(r.terminal, reason)
-    assert.match(r.pr, /#7 OPEN/)
+    assert.match(r.pr, /#7 オープン/)
   })
 test('classifyRules/R1', () => {
-  const old = { ...agent, tail: ['7d 100%', '7d 99%'] }
-  assert.equal(row({ agents: [old] }).rule, 'R2')
+  const old = { ...agent, state: 'done', tail: ['7d 100%', '7d 99%'] }
+  assert.equal(row({ agents: [old] }).rule, 'R5')
   const resume = { ...agent, address: 'term_z', tail: ['Resume from summary'] }
   assert.equal(row({ agents: [{ ...agent, tail: ['❯ 1. Yes'] }, resume] }).target, 'term_z')
 })
 test('classifyRules/R2', () => {
   for (const a of [agent, { ...agent, state: 'done', program: 'working' }])
-    expect({ agents: [a], pr: { ...open, state: 'MERGED' } }, 'R2', 'Running', /working/, /^$/)
+    expect({ agents: [a], pr: { ...open, state: 'MERGED' } }, 'R2', 'Running', /作業中/, /待つ/)
   for (const state of ['blocked', 'waiting'])
-    expect({ agents: [{ ...agent, state }] }, 'R2', 'Waiting', /Orca/, /terminal/)
+    expect({ agents: [{ ...agent, state }] }, 'R2', 'Waiting', /Orca/, /端末/)
 })
 test('prChecks', () => {
   for (const [expected, states] of [
@@ -79,37 +80,37 @@ test('prChecks', () => {
 })
 test('classifyRules/R3', () => {
   for (const [extra, state, reason, next] of [
-    [{ billing: true, dirty: true, ci: 'red' }, 'Stopped', /billing/, /Retry/],
-    [{ dirty: true, ci: 'red' }, 'Stopped', /conflict/, /main/],
-    [{ ci: 'red' }, 'Stopped', /failed/, /logs/],
-    [{ ci: 'pending' }, 'Running', /running/, /Wait/],
-    [{}, 'Waiting', /passed/, /Merge/],
-    [{ ci: 'none' }, 'Waiting', /No checks/, /acceptance/],
-    [{ ci: 'failed' }, 'Stopped', /Fetch failed/, /Refresh/]
+    [{ billing: true, dirty: true, ci: 'red' }, 'Stopped', /課金/, /再試行/],
+    [{ dirty: true, ci: 'red' }, 'Stopped', /衝突/, /main/],
+    [{ ci: 'red' }, 'Stopped', /失敗/, /ログ/],
+    [{ ci: 'pending' }, 'Running', /実行中/, /待つ/],
+    [{}, 'Waiting', /通過/, /マージ/],
+    [{ ci: 'none' }, 'Waiting', /チェックなし/, /受け入れ/],
+    [{ ci: 'failed' }, 'Stopped', /取得失敗/, /更新/]
   ])
     expect({ pr: { ...open, ...extra } }, 'R3', state, reason, next)
   assert.equal(row({ pr: open }).copyText, 'gh pr view 7 --repo example/app --web')
 })
 test('classifyRules/R3finished', () => {
   const pr = { ...open, state: 'MERGED' }
-  expect({ pr, agents: [{ ...agent, state: 'done' }] }, 'R3', 'Done', /Merged.*terminal/, /Clean/)
-  const r = expect({ pr, cleanup: 'tidy <name>' }, 'R3', 'Done', /^Merged$/, /Clean/)
+  expect({ pr, agents: [{ ...agent, state: 'done' }] }, 'R3', 'Done', /マージ済み.*端末/, /片付け/)
+  const r = expect({ pr, cleanup: 'tidy <name>' }, 'R3', 'Done', /^マージ済み$/, /片付け/)
   assert.equal(r.copyText, "tidy 'topic'")
   assert.equal(row({ pr, cleanup: 'tidy "<name>"' }).copyText, undefined)
-  expect({ pr: { ...pr, state: 'CLOSED' } }, 'R3', 'Done', /without merge/, /Review/)
+  expect({ pr: { ...pr, state: 'CLOSED' } }, 'R3', 'Done', /マージせず/, /確認/)
 })
 test('classifyRules/ledgerFallback', () => {
   const ledger = { mtime: now - 7200000, last: 'ready' }
-  expect({ ledger: { ...ledger, closed: true, mtime: now - 60000 } }, 'R4', 'Done', /closed/, /Clean/)
-  expect({ ledger }, 'R4', 'Running', /ready/, /^$/)
+  expect({ ledger: { ...ledger, closed: true, mtime: now - 60000 } }, 'R4', 'Done', /終了/, /片付け/)
+  expect({ ledger }, 'R4', 'Running', /ready/, /待つ/)
   ledger.mtime -= 1000
-  expect({ ledger }, 'R6', 'Stopped', /ready.*09:59:59/, /resume/)
+  expect({ ledger }, 'R6', 'Stopped', /ready.*09:59:59/, /再開/)
   const idle = { ...agent, state: 'done', program: 'idle', tail: ['⏺ waiting for the coordinator.', '❯ '] }
-  expect({ ledger, agents: [idle] }, 'R5', 'Stopped', /instructions/, /last message/)
+  expect({ ledger, agents: [idle] }, 'R5', 'Stopped', /指示/, /最後の発言/)
   assert.equal(row({ agents: [{ ...idle, tail: [] }] }).rule, 'R5')
   assert.equal(row({ agents: [{ ...idle, status: undefined }] }).rule, 'R6')
-  assert.equal(expect({ lastOutput: now - 1800000 }, 'R6', 'Stopped', /Unknown/, /history/).age, '30m')
-  expect({ failed: true }, 'R6', 'Stopped', /Fetch failed/, /Refresh/)
+  assert.equal(expect({ lastOutput: now - 1800000 }, 'R6', 'Stopped', /理由不明/, /履歴/).age, '30分前')
+  expect({ failed: true }, 'R6', 'Stopped', /取得失敗/, /更新/)
 })
 
 test('screenRegex lastIndex', () => {
@@ -119,7 +120,7 @@ test('screenRegex lastIndex', () => {
     'usage limit reached',
     'Continuing shortly'
   ]) {
-    const data = { agents: [{ ...agent, tail: [line] }] }
+    const data = { agents: [{ ...agent, state: 'done', tail: [line] }] }
     assert.equal(row(data).rule, 'R1')
     assert.equal(row(data).rule, 'R1')
   }
@@ -127,7 +128,7 @@ test('screenRegex lastIndex', () => {
 
 test('extra limit prompts and cleanup quoting', () => {
   for (const line of ['weekly limit', 'hit your limit', 'limit reached'])
-    assert.equal(row({ agents: [{ ...agent, tail: [line] }] }).rule, 'R1')
+    assert.equal(row({ agents: [{ ...agent, state: 'done', tail: [line] }] }).rule, 'R1')
   const data = { cleanup: 'tidy <name>', pr: { ...open, state: 'MERGED' } }
   assert.equal(row({ ...data, name: "a'b" }).copyText, "tidy 'a'\\''b'")
   for (const name of ['-bad', 'a\nb']) assert.equal(row({ ...data, name }).copyText, undefined)
@@ -146,4 +147,62 @@ test('terminal tie and screen bounds', () => {
     ['x'.repeat(500) + 'Resume from summary']
   ])
     assert.equal(row({ agents: [{ ...agent, tail }] }).rule, 'R2')
+})
+
+test('target priority across rules', () => {
+  const first = { ...agent, state: 'done', status: undefined }
+  const live = { ...first, address: 'term_b', status: 'running' }
+  const wait = { ...first, address: 'term_c', program: 'waiting' }
+  const resume = { ...first, address: 'term_d', tail: ['Resume from summary'] }
+  assert.equal(row({ agents: [agent] }).target, 'term_a')
+  assert.equal(row({ agents: [first], pr: open }).target, 'term_a')
+  assert.equal(row({ agents: [first, live], pr: open }).target, 'term_b')
+  assert.equal(row({ agents: [agent, wait] }).target, 'term_c')
+  assert.equal(row({ main: true, agents: [first, live, wait, resume] }).target, 'term_d')
+  assert.equal(row().target, undefined)
+})
+
+test('working agents ignore only stopped patterns', () => {
+  const patterns = [{ regex: /PAUSE/, state: 'Stopped', reason: '停止', next: '確認' }]
+  for (const a of [agent, { ...agent, state: 'done', program: 'working' }]) {
+    for (const line of ['7d 100%', 'usage limit', 'rate-limit-options', 'Continuing shortly', 'PAUSE'])
+      assert.equal(row({ agents: [{ ...a, tail: [line] }], patterns }).rule, 'R2', line)
+    for (const line of ['Resume from summary', '❯ 1. Yes'])
+      assert.equal(row({ agents: [{ ...a, tail: [line] }] }).rule, 'R1')
+  }
+  const other = { ...agent, address: 'term_z', state: 'idle', tail: ['7d 100%'] }
+  assert.equal(row({ agents: [{ ...agent, tail: other.tail }, other] }).target, 'term_z')
+})
+
+test('group and cause contract', () => {
+  const screen = (line) => ({ agents: [{ ...agent, state: 'idle', tail: [line] }] })
+  const custom = (state) => ({ ...screen('XYZ'), patterns: [{ regex: /XYZ/, state, reason: '理由', next: '確認' }] })
+  const pull = (extra) => ({ pr: { ...open, ...extra } })
+  const expected = {
+    yours: {
+      resume: screen('Resume from summary'), approval: screen('❯ 1. Yes'),
+      input: { agents: [{ ...agent, state: 'waiting' }] }, review: pull({}),
+      'no-checks': pull({ ci: 'none' }), instructions: screen(''), 'custom-waiting': custom('Waiting')
+    },
+    stopped: {
+      billing: pull({ billing: true }), conflict: pull({ dirty: true }), 'ci-failed': pull({ ci: 'red' }),
+      'usage-limit': screen('7d 100%'), 'five-hour': screen('Continuing shortly'),
+      'custom-stopped': custom('Stopped'), 'ledger-old': { ledger: { mtime: 0, last: '確認' } },
+      'fetch-failed': { failed: true }, unchecked: { unchecked: true }
+    },
+    running: { working: { agents: [agent] }, 'ci-running': pull({ ci: 'pending' }),
+      'ledger-fresh': { ledger: { mtime: now, last: '確認' } } },
+    cleanup: { merged: pull({ state: 'MERGED' }), closed: pull({ state: 'CLOSED' }),
+      'ledger-closed': { ledger: { closed: true } }, 'folder-missing': { missing: true }, unknown: {} },
+    permanent: { main: { main: true } }
+  }
+  assert.deepEqual(Object.keys(causes).sort(), Object.values(expected).flatMap(Object.keys).sort())
+  for (const [group, cases] of Object.entries(expected)) {
+    for (const [cause, data] of Object.entries(cases)) {
+      const result = row(data)
+      assert.deepEqual([result.group, result.cause], [group, cause])
+    }
+  }
+  const failed = row(pull({ ci: 'failed' }))
+  assert.deepEqual([failed.group, failed.cause], ['stopped', 'fetch-failed'])
 })

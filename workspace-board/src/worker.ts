@@ -63,6 +63,7 @@ export function start(api: OrcaWorkerApi, options: Parameters<typeof collect>[1]
   const workerId = randomUUID()
   let board = { ...empty(), workerId }
   let targets = new Map<string, Target>()
+  const rowKeys = new Map<string, string>()
   const slugCache = new Map<string, string>()
   let cache: Cache | undefined
   let config: Config | undefined
@@ -80,13 +81,14 @@ export function start(api: OrcaWorkerApi, options: Parameters<typeof collect>[1]
     if (Buffer.byteLength(JSON.stringify(snapshot)) > panelEventLimit - envelopeReserve) {
       targets.clear()
       cache = undefined
-      snapshot = { ...empty(), failures: ['Snapshot too large. Lower the workspace limit.'] }
+      snapshot = { ...empty(), failures: ['収集結果が大きすぎます。ワークスペース数の上限を下げてください。'] }
     }
     board = { ...snapshot, workerId, generation: board.generation + 1 }
-    const count = (state: string) => board.rows.filter((r) => r.state === state).length
-    const text = 'Waiting ' + count('Waiting') + ' · Stopped ' + count('Stopped')
+    const yours = board.rows.filter((r) => r.group === 'yours').length
+    const stopped = board.rows.filter((r) => r.group === 'stopped').length
+    const text = 'あなたの番 ' + yours + (stopped ? '・止まっている ' + stopped : '')
     void api.host.call('statusBar.update', { id: 'counts', text }).catch(() => {
-      if (!disposed) api.log('Status bar unavailable')
+      if (!disposed) api.log('ステータスバーを更新できませんでした')
     })
     api.panels.post('board.changed', board)
   }
@@ -114,24 +116,24 @@ export function start(api: OrcaWorkerApi, options: Parameters<typeof collect>[1]
     if (mode === 'full') clearTimeout(timer)
     try {
       if (!canRead()) {
-        clear('Read denied')
+        clear('読み取りが拒否されました')
         return
       }
       const {
         targets: next,
         cache: sources,
         ...snapshot
-      } = await collect(config, { ...options, allowed, slugCache, cache: mode === 'event' ? cache : undefined })
+      } = await collect(config, { ...options, allowed, rowKeys, slugCache, cache: mode === 'event' ? cache : undefined })
       if (!current()) return
       if (!canRead()) {
-        clear('Read denied')
+        clear('読み取りが拒否されました')
         return
       }
       targets = next
       cache = sources
       publish(snapshot)
     } catch (error) {
-      if (current()) clear('Collection ' + code(error))
+      if (current()) clear('収集 ' + code(error))
     } finally {
       running = undefined
       if (!disposed && config) {
@@ -162,7 +164,7 @@ export function start(api: OrcaWorkerApi, options: Parameters<typeof collect>[1]
       if (running) queued = 'full'
       else void refresh()
     } catch (error) {
-      if (!disposed && epoch === version) clear('Settings ' + code(error))
+      if (!disposed && epoch === version) clear('設定 ' + code(error))
     }
   }
   function manual() {
@@ -173,7 +175,7 @@ export function start(api: OrcaWorkerApi, options: Parameters<typeof collect>[1]
   const subscriptions = [
     api.panels.handle('board.get', (input) => {
       validate(input)
-      if (!canRead() && board.rows.length) clear('Read denied')
+      if (!canRead() && board.rows.length) clear('読み取りが拒否されました')
       return board
     }),
     api.panels.handle('board.refresh', (input) => {
@@ -197,17 +199,17 @@ export function start(api: OrcaWorkerApi, options: Parameters<typeof collect>[1]
             throw Error('denied')
         }
         const target = targets.get(key)
-        if (!target) return { ok: false, message: 'Workspace unavailable. Refresh the board.' }
+        if (!target) return { ok: false, message: '移動先がありません。更新してください。' }
         const ok = await navigate(api, target, options.run ?? execute, guard)
         guard()
-        return { ok, message: ok ? 'Opened workspace' : 'Orca did not move focus' }
+        return { ok, message: ok ? 'ワークスペースを開きました' : 'Orca で移動できませんでした' }
       } catch (error) {
-        return { ok: false, message: 'Cannot open workspace · ' + code(error) }
+        return { ok: false, message: 'ワークスペースを開けませんでした · ' + code(error) }
       }
     }),
     api.commands.register('workspace-board.refresh', () => {
       manual()
-      return 'Refreshing Workspace Board'
+      return 'Workspace Board を更新中'
     }),
     api.settings.onDidChange(configure),
     api.events.on('agent.status.changed', () => {

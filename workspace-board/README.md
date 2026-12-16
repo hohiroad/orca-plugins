@@ -2,19 +2,21 @@
 
 ## Features
 
-Open **Workspace Board** in the right sidebar to review local and paired workspaces. Machine totals include permanent checkouts. Use **Show permanent** to reveal them. The board groups workspaces by Waiting, Stopped, Done and Running. Each row shows the reason, next step, terminal signal, PR and minutes since last output. The timestamp is UTC. A dash means no value is available.
+The sidebar UI is in Japanese. Open **ワークスペース一覧** to see machine totals and five groups. **あなたの番** (your turn) opens first and includes requests for instructions or a report. Expand **止まっている** (stopped) and **片付け候補** (cleanup candidates, including unknowns) by cause. **走っている** (running) starts collapsed. **常設を表示** reveals permanent checkouts.
 
-Click a row to focus the relevant terminal or open its workspace. The status bar counts waiting and stopped workspaces. Click it, choose **Refresh Workspace Board** or press **Refresh** to start a full scan. Source failures and list limits appear above the groups.
+Click a row to focus its terminal or open the workspace. The board prefers a matching screen, then a waiting agent, a running screen and finally the first live agent. A paired workspace without a terminal uses worktree activation. Your turn shows the selected agent's last message or the first available one, limited to 500 characters. Hover to read the full preview. **詳細** reveals the reason, terminal signal, PR, age and any copy action. Times are UTC.
+
+The status bar counts your turn and shows stopped workspaces when present. Click it, choose **Workspace Board を更新** or press **更新** for a full scan. Source failures and list limits appear above the groups.
 
 ## Read-only behavior
 
 The worker reads Orca workspace and live agent screen data, local directories, GitHub PR metadata and optionally ledger files. It keeps results in memory. Only a row click can change the active workspace or terminal. Local navigation uses the Host API. Paired navigation uses the selected environment's terminal switch or worktree activation.
 
-The board never sends input, starts agents, closes or renames workspaces, or executes suggestions. **Copy** writes the suggested command to your clipboard. If the frame blocks both clipboard methods, press ⌘C or Ctrl+C on the selected text. Check the command before pasting it into a shell.
+The board never sends input, starts agents, closes or renames workspaces, or executes suggestions. **コピー** writes the suggested command to your clipboard. If the frame blocks both clipboard methods, press ⌘C or Ctrl+C on the selected text. Check the command before pasting it into a shell.
 
 ## Classification
 
-The first matching rule wins. The terminal and PR columns remain independent.
+The first matching rule wins. Working agents ignore built-in and custom Stopped patterns but still match Waiting prompts. The terminal and PR columns remain independent.
 
 | Rule | Evidence | Result and next step |
 | --- | --- | --- |
@@ -54,13 +56,13 @@ To run one full scan without loading the plugin, use Node 24 or later from the r
 node workspace-board/once.mjs
 ```
 
-Optionally pass a private JSON file path as the first argument with the settings above. Keep that file outside the repository. The script prints anonymized machine, state, rule and failure counts. It does not navigate or copy.
+Optionally pass a private JSON file path as the first argument with the settings above. Keep that file outside the repository. The script prints anonymized machine, state, rule and failure counts. It omits assistant messages and does not navigate or copy.
 
 ## Limitations
 
 - Only PRs from the same head repository and branch qualify. Output more than two hours after merge or closure suggests branch reuse. The PR stays visible but no longer marks the workspace Done.
 - Successful repository lookups are cached by path until the worker restarts. Restart it after changing a remote.
-- Agent events settle for 500 ms and refresh only Orca data. Other evidence is reused for unchanged workspaces until a full scan. New or changed workspaces show “Not checked yet” in the PR column until then. Use Refresh to check sooner. A CLI call times out after 20 seconds, or 60 seconds for workspace and PR lists.
+- Agent events settle for 500 ms and refresh only Orca data. Other evidence is reused for unchanged workspaces until a full scan. New or changed workspaces show “未確認” in the PR column until then. Use **更新** to check sooner. A CLI call times out after 20 seconds, or 60 seconds for workspace and PR lists.
 - Main checkouts are always Permanent, so the board skips their PR and ledger reads and leaves their PR column blank.
 - Each repository contributes the latest 300 PRs. Open PRs take precedence over merged and closed ones, then newest update and highest number. A paired repository needs one unambiguous local match. Failed Actions annotations can hide billing issues. The board retains known failures.
 - Screens are limited to the last 40 lines. Ledgers use the last 64 KiB and up to eight nonempty lines. Each line is capped at 500 characters. The last ledger line may be visible in the panel. Keep sensitive information out of ledgers.

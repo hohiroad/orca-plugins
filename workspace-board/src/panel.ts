@@ -1,4 +1,4 @@
-import type { Snapshot } from './model.ts'
+import { causes, type Row, type Snapshot } from './model.ts'
 
 type Bridge = {
   request: (method: string, input: object) => Promise<any>
@@ -13,18 +13,26 @@ button { color:inherit; background:transparent; border:1px solid #8886; border-r
 button:hover,article:hover { background:#8882 }
 button:disabled { opacity:.6 }
 small { display:block; opacity:.8; font-size:11px; margin:4px 0 }
-h2 { font-size:12px; letter-spacing:.04em; margin:16px 0 2px; border-bottom:1px solid #8885; padding-bottom:5px }
-article { padding:9px 4px; border-bottom:1px solid #8883; cursor:pointer }
-article button:first-child { border:none; font-weight:600; padding:0; text-align:left; overflow-wrap:anywhere }
-footer { margin-top:5px; font-size:12px }
-footer span { flex:1 }
+h2 { margin:12px 0 2px; font-size:13px; border-bottom:1px solid #8885 }
+h2 button, .cause { width:100%; text-align:left; border:none; font-weight:600 }
+button[aria-expanded]::before { content:'▸ '; opacity:.65 }
+button[aria-expanded=true]::before { content:'▾ ' }
+.cause { padding-left:16px; font-weight:400 }
+article { padding:4px 0; border-bottom:1px solid #8883; cursor:pointer }
+.line { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,.55fr) minmax(0,1.25fr) auto; gap:5px; align-items:center }
+.line > *, p, .machines { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.line button { padding:2px 4px; font-size:11px }
+.line button:first-child { border:none; font-size:13px; font-weight:600; text-align:left }
+p { margin:0 4px; opacity:.85; font-size:12px }
+footer { margin:5px 4px; font-size:12px }
 textarea { width:95%; font:12px monospace }
 aside { border-left:2px solid #cd9131; padding-left:6px; margin:6px 0 }
 `
 
 export function mount(root: HTMLElement, doc: Document, plugin: Bridge, clipboard?: Clipboard) {
   let current: Snapshot | undefined
-  let permanent = false
+  const expanded = new Set<string>()
+  const details = new Set<string>()
   let feedbackByRow = new Map<string, HTMLDivElement>()
   const element = <T extends keyof HTMLElementTagNameMap>(tag: T, text = '') => {
     const el = doc.createElement(tag)
@@ -47,122 +55,164 @@ export function mount(root: HTMLElement, doc: Document, plugin: Bridge, clipboar
   function render(board: Snapshot) {
     if (current && current.workerId === board.workerId && board.generation < current.generation) return
     const previous = current?.workerId === board.workerId ? feedbackByRow : undefined
+    if (!previous) {
+      expanded.clear()
+      expanded.add('yours')
+      details.clear()
+    }
+    const keys = new Set(board.rows.map((row) => row.key))
+    for (const key of details) if (!keys.has(key)) details.delete(key)
     feedbackByRow = new Map()
     const active = doc.activeElement
     current = board
     const header = element('header')
     const message = element('div')
     message.role = 'status'
-    const refresh = button('Refresh', async () => {
+    const refresh = button('更新', async () => {
       refresh.disabled = true
       try {
         const result = await plugin.request('board.refresh', {})
-        if (result.refreshing) message.textContent = 'Refreshing…'
+        if (result.refreshing) message.textContent = '更新中…'
         else render(await plugin.request('board.get', {}))
       } catch {
-        message.textContent = 'Refresh failed'
+        message.textContent = '更新できませんでした'
         refresh.disabled = false
       }
     })
     refresh.disabled = board.refreshing
-    header.append(
-      refresh,
-      button(permanent ? 'Hide permanent' : 'Show permanent', () => {
-        permanent = !permanent
+    function toggle(label: string, key: string) {
+      const control = button(label, () => {
+        if (!expanded.delete(key)) expanded.add(key)
         render(board)
       })
-    )
+      control.ariaExpanded = String(expanded.has(key))
+      return control
+    }
+    header.append(refresh, toggle(expanded.has('permanent') ? '常設を隠す' : '常設を表示', 'permanent'))
     root.replaceChildren(element('style', styles), header, message)
     const stamp =
       board.collectedAt === null
-        ? 'No snapshot'
+        ? '未収集'
         : new Date(board.collectedAt).toISOString().replace('T', ' ').slice(0, 19) + ' UTC'
-    root.append(element('small', stamp + (board.refreshing ? ' · Refreshing…' : '')))
-    for (const machine of board.machines) {
-      const rows = board.rows.filter((r) => r.machine === machine)
-      root.append(
-        element(
-          'div',
-          machine +
-            ' · ' +
-            rows.length +
-            ' (' +
-            rows.filter((r) => r.state === 'Permanent').length +
-            ' permanent)'
-        )
-      )
-    }
-    for (const note of board.notes) root.append(element('small', note))
-    for (const failure of board.failures) root.append(element('aside', failure))
-    for (const state of ['Waiting', 'Stopped', 'Done', 'Running', 'Permanent']) {
-      if (state === 'Permanent' && !permanent) continue
-      const group = board.rows.filter((r) => r.state === state)
-      if (!group.length) continue
-      root.append(element('h2', state + ' · ' + group.length))
-      for (const row of group) {
-        const item = element('article')
-        // Row keys are positional. Never carry a selected command to a replacement row.
-        const identity = JSON.stringify([row.key, row.machine, row.name, row.copyText])
-        const feedback = previous?.get(identity) ?? element('div')
-        feedbackByRow.set(identity, feedback)
-        feedback.role = 'status'
-        async function jump() {
-          try {
-            const result = await plugin.request('board.jump', {
-              workerId: board.workerId,
-              key: row.key,
-              generation: board.generation
-            })
-            feedback.textContent = result.message
-          } catch {
-            feedback.textContent = 'Cannot open workspace'
-          }
-        }
-        const name = button(row.name, jump)
-        item.onclick = (event) => {
-          if ((event.target as HTMLElement).closest('button,textarea')) return
-          void jump()
-        }
-        const footer = element('footer')
-        footer.append(element('span', row.next || '—'))
-        const command = row.copyText
-        if (command) {
-          const copy = button('Copy', async () => {
-            feedback.replaceChildren()
-            try {
-              if (!clipboard) throw Error('Unavailable')
-              await clipboard.writeText(command)
-              feedback.textContent = 'Copied'
-              return
-            } catch {
-              const field = element('textarea')
-              field.value = command
-              field.readOnly = true
-              field.style.cssText = 'position:fixed;left:-10000px'
-              feedback.append(field)
-              if (legacyCopy(field)) {
-                field.remove()
-                feedback.textContent = 'Copied'
-                return
-              }
-              field.style.cssText = ''
-              feedback.append(element('small', 'Press ⌘C / Ctrl+C'))
-              field.select()
-            }
+    root.append(element('small', stamp + (board.refreshing ? ' · 更新中…' : '')))
+    const machineName = (name: string) => name === 'local' ? 'この機械' : name
+    const totals = board.machines.map((machine) =>
+      machineName(machine) + ' ' + board.rows.filter((r) => r.machine === machine).length
+    ).join(' · ')
+    const machines = element('small', totals)
+    machines.title = totals
+    machines.className = 'machines'
+    root.append(machines)
+    for (const note of board.notes) root.append(element('small', note.replace(/^local · /, 'この機械 · ')))
+    for (const failure of board.failures) root.append(element('aside', failure.replace(/^local · /, 'この機械 · ')))
+
+    function showRow(row: Row) {
+      const item = element('article')
+      const identity = JSON.stringify([row.key, row.machine, row.name, row.copyText])
+      const feedback = previous?.get(identity) ?? element('div')
+      feedbackByRow.set(identity, feedback)
+      feedback.role = 'status'
+      async function jump() {
+        try {
+          const result = await plugin.request('board.jump', {
+            workerId: board.workerId,
+            key: row.key,
+            generation: board.generation
           })
-          copy.title = command
-          footer.append(copy)
+          feedback.textContent = result.message
+        } catch {
+          feedback.textContent = 'ワークスペースを開けませんでした'
         }
-        item.append(
-          name,
-          element('small', row.machine + ' · Last output ' + row.age),
-          element('div', row.reason),
-          element('small', 'Terminal · ' + row.terminal + '   PR · ' + row.pr),
-          footer,
-          feedback
-        )
-        root.append(item)
       }
+      const name = button(row.name, jump)
+      item.onclick = (event) => {
+        if ((event.target as HTMLElement).closest('button,textarea')) return
+        void jump()
+      }
+      const open = details.has(row.key)
+      const detail = button(open ? '詳細を閉じる' : '詳細', () => {
+        if (!details.delete(row.key)) details.add(row.key)
+        render(board)
+      })
+      detail.ariaExpanded = String(open)
+      const line = element('div')
+      line.className = 'line'
+      name.title = row.name
+      const machine = element('small', machineName(row.machine))
+      machine.title = machineName(row.machine)
+      const action = element('span', row.next)
+      action.title = row.next
+      line.append(name, machine, action, detail)
+      item.append(line)
+      if (row.group === 'yours' && row.lastAssistantMessage) {
+        const text = element('p', row.lastAssistantMessage)
+        text.title = row.lastAssistantMessage
+        item.append(text)
+      }
+      root.append(item)
+      if (!open) {
+        if (feedback.querySelector('textarea')) feedback.replaceChildren()
+        item.append(feedback)
+        return
+      }
+      const footer = element('footer')
+      footer.append(
+        element('span', row.reason),
+        element('small', '端末 · ' + row.terminal + '   PR · ' + row.pr + '   最終出力 · ' + row.age)
+      )
+      const command = row.copyText
+      if (command) {
+        const copy = button('コピー', async () => {
+          feedback.replaceChildren()
+          try {
+            if (!clipboard) throw Error('Unavailable')
+            await clipboard.writeText(command)
+            feedback.textContent = 'コピーしました'
+            return
+          } catch {
+            const field = element('textarea')
+            field.value = command
+            field.readOnly = true
+            field.style.cssText = 'position:fixed;left:-10000px'
+            feedback.append(field)
+            if (legacyCopy(field)) {
+              field.remove()
+              feedback.textContent = 'コピーしました'
+              return
+            }
+            field.style.cssText = ''
+            feedback.append(element('small', '⌘C / Ctrl+C でコピー'))
+            field.select()
+          }
+        })
+        copy.title = command
+        footer.append(copy)
+      }
+      item.append(footer, feedback)
+    }
+    const labels = { yours: 'あなたの番', stopped: '止まっている', running: '走っている', cleanup: '片付け候補', permanent: '常設' }
+    for (const group of Object.keys(labels) as Row['group'][]) {
+      if (group === 'permanent' && !expanded.has(group)) continue
+      const rows = board.rows.filter((row) => row.group === group)
+      const heading = element('h2')
+      heading.append(toggle(labels[group] + ' ' + rows.length, group))
+      root.append(heading)
+      if (!expanded.has(group)) continue
+      if (group === 'yours' && !rows.length) root.append(element('small', 'あなたの番の workspace はありません'))
+      if (group === 'stopped' || group === 'cleanup') {
+        const byCause = new Map<Row['cause'], Row[]>()
+        for (const row of rows) {
+          const list = byCause.get(row.cause) ?? []
+          list.push(row)
+          byCause.set(row.cause, list)
+        }
+        for (const [cause, list] of byCause) {
+          const control = toggle(causes[cause][1] + ' ' + list.length + '件', cause)
+          control.className = 'cause'
+          root.append(control)
+          if (expanded.has(cause)) list.forEach(showRow)
+        }
+      } else rows.forEach(showRow)
     }
     if (active?.tagName === 'TEXTAREA' && root.contains(active)) {
       const field = active as HTMLTextAreaElement
@@ -172,7 +222,7 @@ export function mount(root: HTMLElement, doc: Document, plugin: Bridge, clipboar
   }
   plugin.on('board.changed', render)
   void plugin.request('board.get', {}).then(render, () => {
-    if (!current) root.append(element('aside', 'Board unavailable. Reopen this panel.'))
+    if (!current) root.append(element('aside', 'パネルを開き直してください。'))
   })
 }
 

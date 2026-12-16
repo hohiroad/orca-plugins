@@ -1,6 +1,6 @@
 export type State = 'Waiting' | 'Stopped' | 'Done' | 'Running' | 'Permanent'
 export type Pattern = { regex: RegExp; state: 'Waiting' | 'Stopped'; reason: string; next: string }
-export type Agent = { address: string; state?: string; program?: string; status?: string; tail: string[] }
+export type Agent = { address: string; lastAssistantMessage?: string; state?: string; program?: string; status?: string; tail: string[] }
 export type Pr = {
   number: number
   state: 'OPEN' | 'MERGED' | 'CLOSED'
@@ -18,6 +18,7 @@ export type Evidence = {
   main?: boolean
   missing?: boolean
   agents: Agent[]
+  firstAssistantMessage?: string
   patterns?: Pattern[]
   unchecked?: boolean
   pr?: Pr
@@ -29,7 +30,38 @@ export type Evidence = {
   cleanup?: string
   prFailed?: boolean
 }
+export const causes = {
+  resume: ['yours', '再開方法の選択'],
+  approval: ['yours', '承認待ち'],
+  input: ['yours', '入力待ち'],
+  review: ['yours', 'CI 通過'],
+  'no-checks': ['yours', 'チェックなし'],
+  instructions: ['yours', '指示・報告待ち'],
+  'custom-waiting': ['yours', '追加の待機条件'],
+  billing: ['stopped', 'Actions の課金'],
+  conflict: ['stopped', 'main と衝突'],
+  'ci-failed': ['stopped', 'CI が失敗'],
+  'usage-limit': ['stopped', '利用上限'],
+  'five-hour': ['stopped', '5 時間の枠'],
+  'custom-stopped': ['stopped', '追加の停止条件'],
+  'ledger-old': ['stopped', '台帳が古い'],
+  'fetch-failed': ['stopped', '取得失敗'],
+  unchecked: ['stopped', 'まだ確かめていない'],
+  working: ['running', '作業中'],
+  'ci-running': ['running', 'CI 実行中'],
+  'ledger-fresh': ['running', '台帳を更新'],
+  merged: ['cleanup', 'マージ済み'],
+  closed: ['cleanup', 'マージせずに終了'],
+  'ledger-closed': ['cleanup', '台帳で終了'],
+  'folder-missing': ['cleanup', 'フォルダが消えた'],
+  unknown: ['cleanup', '理由不明'],
+  main: ['permanent', 'メインのチェックアウト']
+} as const
+export type Cause = keyof typeof causes
 export type Decision = {
+  group: (typeof causes)[Cause][0]
+  cause: Cause
+  lastAssistantMessage?: string
   rule: string
   state: State
   reason: string
@@ -64,8 +96,10 @@ export function empty(): Snapshot {
     notes: []
   }
 }
-export const clean = (s: string) =>
-  s
-    .slice(0, 500)
-    .replace(/[\x00-\x1f\x7f-\x9f]/g, '')
-    .trim()
+const controls = /[\x00-\x1f\x7f-\x9f]/g
+const lineLimit = 500
+export const clean = (s: string) => s.slice(0, lineLimit).replace(controls, '').trim()
+export const cleanMessage = (s: unknown) =>
+  typeof s === 'string'
+    ? s.replace(/\r\n|[\r\n\u2028\u2029]/g, ' ').replace(controls, '').trim().slice(0, lineLimit)
+    : undefined

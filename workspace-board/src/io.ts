@@ -53,9 +53,16 @@ export function limited(run: Runner, allowed = () => true): Runner {
     }
   }
 }
+const errorMessages = new Map([
+  ['timeout', 'タイムアウト'],
+  ['denied', 'アクセス拒否'],
+  ['oversize', 'サイズ超過'],
+  ['parse', '解析失敗'],
+  ['ambiguous', 'リポジトリを特定できません'],
+  ['unmapped', 'SSH の接続先が未設定です']
+])
+
 export function code(error: any) {
-  if (error?.code === 'EACCES' || error?.code === 'EPERM') return 'denied'
-  return ['timeout', 'denied', 'oversize', 'parse', 'ambiguous', 'unmapped'].includes(error?.message)
-    ? error.message
-    : 'unavailable'
+  const key = error?.code === 'EACCES' || error?.code === 'EPERM' ? 'denied' : error?.message
+  return errorMessages.get(key) ?? '利用不可'
 }

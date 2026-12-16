@@ -2,7 +2,7 @@ import { basename, isAbsolute } from 'node:path'
 import { checkState, checks, classify } from './classify.ts'
 import { code, execute, limited, type Runner } from './io.ts'
 import { folder, ledger } from './ledger.ts'
-import { clean, empty, type Agent, type Ledger, type Pr, type Target } from './model.ts'
+import { cleanMessage, clean, empty, type Agent, type Ledger, type Pr, type Target } from './model.ts'
 import { environmentName, type Config } from './settings.ts'
 
 type Sources = {
@@ -19,6 +19,7 @@ type Options = {
   run?: Runner
   folder?: typeof folder
   cache?: Cache
+  rowKeys?: Map<string, string>
   slugCache?: Map<string, string>
   allowed?: () => boolean
   now?: () => number
@@ -139,7 +140,7 @@ function github(run: Runner, slugCache?: Map<string, string>) {
         requireData(job && validNumber(Number(job)))
         if (await annotations('repos/' + repo + '/check-runs/' + job + '/annotations')) billing = true
       } catch (error) {
-        errors.push('annotations ' + code(error))
+        errors.push('注記 ' + code(error))
       }
     }
     return { detail: { ci, billing, dirty: data.mergeStateStatus === 'DIRTY', draft: data.isDraft }, errors }
@@ -162,7 +163,7 @@ function github(run: Runner, slugCache?: Map<string, string>) {
         s.errors.push(...errors)
       } catch (error) {
         s.pr.ci = 'failed'
-        s.errors.push('PR detail ' + code(error))
+        s.errors.push('PR 詳細 ' + code(error))
       }
     }
   }
@@ -175,6 +176,7 @@ export async function collect(config: Config, options: Options = {}) {
   const run = limited(options.run ?? execute, options.allowed)
   const gh = github(run, options.slugCache)
   const now = options.now ?? Date.now
+  const rowKeys = options.rowKeys ?? new Map<string, string>()
   const targets = new Map<string, Target>()
   const cache: Cache = new Map()
   const names = new Set(config.names)
@@ -201,10 +203,10 @@ export async function collect(config: Config, options: Options = {}) {
         for (const item of omitted) {
           const name = omittedEnvironment(item?.selector)
           if (environmentName(name)) names.add(name)
-          else if (name !== 'local') board.failures.push('local · selector invalid')
+          else if (name !== 'local') board.failures.push('local · 環境指定が無効です')
         }
       }
-      if (data.worktrees.length >= config.limit) board.notes.push(machine + ' · workspace limit reached')
+      if (data.worktrees.length >= config.limit) board.notes.push(machine + ' · ワークスペースの上限に達しました')
       for (const w of data.worktrees) {
         const id = w?.worktreeId
         if (
@@ -215,7 +217,7 @@ export async function collect(config: Config, options: Options = {}) {
           !isAbsolute(w.path) ||
           (w.agents != null && !Array.isArray(w.agents))
         ) {
-          board.failures.push(machine + ' · workspace parse')
+          board.failures.push(machine + ' · ワークスペースの解析失敗')
           continue
         }
         if (seen.has(id)) continue
@@ -242,7 +244,7 @@ export async function collect(config: Config, options: Options = {}) {
         })
       }
     } catch (error) {
-      board.failures.push(machine + ' · ps ' + code(error))
+      board.failures.push(machine + ' · 一覧 ' + code(error))
     }
     return trees
   }
@@ -262,7 +264,7 @@ export async function collect(config: Config, options: Options = {}) {
       try {
         s.missing = !(await (options.folder ?? folder)(t.path))
       } catch (error) {
-        s.errors.push('folder ' + code(error))
+        s.errors.push('フォルダ ' + code(error))
         return
       }
       if (s.missing || !t.repo) return
@@ -275,7 +277,7 @@ export async function collect(config: Config, options: Options = {}) {
         repos.get(t.repo)!.add('')
         if (t.main) return
         s.prFailed = true
-        s.errors.push('repo ' + code(error))
+        s.errors.push('リポジトリ ' + code(error))
       }
     })
   )
@@ -285,18 +287,29 @@ export async function collect(config: Config, options: Options = {}) {
     return run('orca', ['terminal', 'read', '--terminal', address, '--screen', ...scope(env), '--json'])
   })
   const rows = await Promise.all(
-    trees.map(async (t, i) => {
+    trees.map(async (t) => {
+      const scopeKey = JSON.stringify([t.env, t.id])
+      let key = rowKeys.get(scopeKey)
+      if (key === undefined) {
+        key = String(rowKeys.size)
+        rowKeys.set(scopeKey, key)
+      }
       const s = sources.get(t)!
       const errors: string[] = []
       const machine = t.env ?? 'local'
+      const candidates = t.agents.map((agent) => ({
+        agent,
+        message: cleanMessage(agent?.lastAssistantMessage)
+      }))
       const agents: Agent[] = await Promise.all(
-        t.agents
+        candidates
           .filter(
-            (a) => a?.hasLivePty === true && typeof a.address === 'string' && /^term_[\w.-]+$/.test(a.address)
+            ({ agent: a }) => a?.hasLivePty === true && typeof a.address === 'string' && /^term_[\w.-]+$/.test(a.address)
           )
-          .map(async (a) => {
+          .map(async ({ agent: a, message }) => {
             const agent: Agent = {
               address: a.address,
+              lastAssistantMessage: message,
               state: typeof a.state === 'string' ? clean(a.state) : undefined,
               program: a.programStatus?.state,
               tail: []
@@ -313,7 +326,7 @@ export async function collect(config: Config, options: Options = {}) {
               agent.status = terminal.status
               agent.tail = terminal.tail.slice(-40).map(clean)
             } catch (error) {
-              errors.push('screen ' + code(error))
+              errors.push('画面 ' + code(error))
             }
             return agent
           })
@@ -334,11 +347,11 @@ export async function collect(config: Config, options: Options = {}) {
         try {
           s.ledger = await ledger(config, basename(t.path), t.env, run)
         } catch (error) {
-          s.errors.push('ledger ' + code(error))
+          s.errors.push('台帳 ' + code(error))
         }
       }
       cache.set(identity(t), s)
-      if (s.truncated) notes.add(s.truncated + ' · latest ' + limit + ' PRs only')
+      if (s.truncated) notes.add(s.truncated + ' · 直近の PR ' + limit + '件のみ')
       errors.push(...s.errors)
       board.failures.push(...errors.map((msg) => machine + ' · ' + t.name + ' · ' + msg))
       const { target, ...decision } = classify(
@@ -347,6 +360,7 @@ export async function collect(config: Config, options: Options = {}) {
           main: t.main,
           environment: t.env,
           agents,
+          firstAssistantMessage: candidates.find((c) => c.message)?.message,
           lastOutput: t.lastOutput,
           pr: s.pr,
           unchecked: s.unchecked,
@@ -361,7 +375,6 @@ export async function collect(config: Config, options: Options = {}) {
         },
         now()
       )
-      const key = String(i)
       targets.set(key, { environment: t.env, id: t.id, selector: t.selector, path: t.path, terminal: target })
       return { ...decision, key, machine, name: t.name }
     })

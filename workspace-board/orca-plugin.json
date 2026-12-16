@@ -4,7 +4,7 @@
   "id": "workspace-board",
   "name": "Workspace Board",
   "version": "0.1.0",
-  "description": "Review agent activity, pull requests and next steps across workspaces.",
+  "description": "ワークスペースごとに作業状況と PR、次にすることを確認します。",
   "license": "MIT",
   "engines": {
     "orca": ">=1.4.291"
@@ -32,7 +32,7 @@
     "panels": [
       {
         "id": "board",
-        "title": "Workspace Board",
+        "title": "ワークスペース一覧",
         "icon": "layers",
         "ui": "html",
         "entry": "src/panel.ts"
@@ -41,14 +41,14 @@
     "commands": [
       {
         "id": "workspace-board.refresh",
-        "title": "Refresh Workspace Board",
+        "title": "Workspace Board を更新",
         "when": "global"
       }
     ],
     "statusBarItems": [
       {
         "id": "counts",
-        "text": "Workspace Board",
+        "text": "あなたの番 0",
         "command": "workspace-board.refresh",
         "icon": "layers"
       }
@@ -61,42 +61,42 @@
     "settings": [
       {
         "key": "environments",
-        "title": "Paired environments (JSON array)",
+        "title": "ペア環境（JSON 配列）",
         "default": "[]",
         "type": "string",
         "placeholder": "[\"dev-box\"]"
       },
       {
         "key": "sshHosts",
-        "title": "Ledger SSH aliases (JSON object)",
+        "title": "台帳の SSH 接続先（JSON オブジェクト）",
         "default": "{}",
         "type": "string",
         "placeholder": "{\"dev-box\":\"dev-ssh\"}"
       },
       {
         "key": "ledgerPath",
-        "title": "Ledger path template",
+        "title": "台帳パスのテンプレート",
         "default": "",
         "type": "string",
         "placeholder": "~/notes/<name>/ledger.md"
       },
       {
         "key": "ledgerName",
-        "title": "Folder name capture",
+        "title": "フォルダ名の抽出条件",
         "default": "^(.+)$",
         "type": "string",
         "placeholder": "^(.+)-coord$"
       },
       {
         "key": "ledgerClosed",
-        "title": "Closed ledger pattern",
+        "title": "台帳の終了条件",
         "default": "",
         "type": "string",
         "placeholder": "^Closed$"
       },
       {
         "key": "freshHours",
-        "title": "Ledger freshness in hours",
+        "title": "台帳を新しいとみなす時間",
         "default": 2,
         "type": "integer",
         "minimum": 1,
@@ -104,20 +104,20 @@
       },
       {
         "key": "patterns",
-        "title": "Extra screen rules (JSON array)",
+        "title": "画面の追加条件（JSON 配列）",
         "default": "[]",
         "type": "string"
       },
       {
         "key": "cleanup",
-        "title": "Cleanup suggestion",
+        "title": "片付けコマンドの候補",
         "default": "",
         "type": "string",
         "placeholder": "tidy <name>"
       },
       {
         "key": "interval",
-        "title": "Refresh interval in seconds",
+        "title": "更新間隔（秒）",
         "default": 300,
         "type": "integer",
         "minimum": 30,
@@ -125,7 +125,7 @@
       },
       {
         "key": "limit",
-        "title": "Workspace limit per machine",
+        "title": "機械ごとのワークスペース上限",
         "default": 100,
         "type": "integer",
         "minimum": 1,

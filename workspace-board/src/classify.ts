@@ -1,5 +1,5 @@
-import type { Decision, Evidence, Pattern, State } from './model.ts'
-import { clean } from './model.ts'
+import type { Agent, Cause, Decision, Evidence, Pattern, State } from './model.ts'
+import { causes, clean } from './model.ts'
 
 export function checkState(item: any) {
   if (item?.status == null && ['SUCCESS', 'PENDING', 'FAILURE', 'ERROR', 'EXPECTED'].includes(item?.state)) {
@@ -27,22 +27,23 @@ export function checks(items: unknown) {
   return states.length ? 'green' : 'none'
 }
 
-const screens: Pattern[] = [
-  { regex: /Resume from summary/i, state: 'Waiting', reason: 'Resume choice', next: 'Choose 1 or 2' },
+const screens: (Pattern & { cause: Cause })[] = [
+  { regex: /Resume from summary/i, state: 'Waiting', cause: 'resume', next: '1 か 2 を選ぶ', reason: causes.resume[1] },
   {
     regex: /Do you want to\b|❯\s*1\.\s*Yes/i,
-    state: 'Waiting',
-    reason: 'Approval requested',
-    next: 'Review the request'
+    state: 'Waiting', cause: 'approval', reason: causes.approval[1], next: '承認内容を確認'
   },
   {
     regex: /rate-limit-options|usage limit|hit your (weekly )?limit|weekly limit|limit reached/i,
-    state: 'Stopped',
-    reason: 'Usage limit',
-    next: 'Switch account and resume'
+    state: 'Stopped', cause: 'usage-limit', reason: causes['usage-limit'][1], next: 'アカウントを替えて再開'
   },
-  { regex: /Continuing shortly/i, state: 'Stopped', reason: '5-hour window', next: 'Wait for reset' }
+  {
+    regex: /Continuing shortly/i,
+    state: 'Stopped', cause: 'five-hour', reason: causes['five-hour'][1], next: '枠の回復を待つ'
+  }
 ]
+
+const isWorking = (a: Agent) => a.state === 'working' || a.program === 'working'
 
 function cleanupCommand(template: string | undefined, name: string) {
   if (
@@ -61,87 +62,84 @@ const branchReuseGraceMs = 2 * 60 * 60 * 1000
 export function classify(e: Evidence, now: number): Decision {
   const agents = [...e.agents].sort((a, b) => a.address.localeCompare(b.address))
   const texts = agents.map((a) => a.tail.slice(-40).map(clean).join('\n'))
-  const working = agents.find((a) => a.state === 'working' || a.program === 'working')
+  const working = agents.find(isWorking)
   const waiting = agents.find((a) => [a.state, a.program].some((s) => s === 'blocked' || s === 'waiting'))
   const live = agents.find((a) => a.status === 'running')
   const p = e.pr
   const reused = p?.endedAt != null && e.lastOutput != null && e.lastOutput - p.endedAt > branchReuseGraceMs
-  let terminal = working ? 'working' : waiting ? 'waiting' : live ? 'running' : agents[0]?.state || '—'
+  const idle = agents[0]?.state === 'done' ? '完了' : agents[0]?.state === 'idle' ? '待機中' : '—'
+  let terminal = working ? '作業中' : waiting ? '入力待ち' : live ? '起動中' : idle
   const pr = p
-    ? '#' +
-      p.number +
-      ' ' +
-      p.state +
-      (reused ? ' (before latest output)' : '') +
-      (p.draft ? ' draft' : '') +
-      (p.ci === 'failed' ? ' (fetch failed)' : '')
-    : e.prFailed
-      ? 'Fetch failed'
-      : e.truncated
-        ? 'not in latest 300'
-        : e.unchecked
-          ? 'Not checked yet'
-          : '—'
-  const age = e.lastOutput == null ? '—' : Math.max(0, Math.floor((now - e.lastOutput) / 60000)) + 'm'
-  function result(rule: string, state: State, reason: string, next = '', target?: string): Decision {
+    ? '#' + p.number + ' ' + { OPEN: 'オープン', MERGED: 'マージ済み', CLOSED: '終了' }[p.state] +
+      (reused ? '（最新の出力より前）' : '') +
+      (p.draft ? ' 下書き' : '') +
+      (p.ci === 'failed' ? '（取得失敗）' : '')
+    : e.prFailed ? '取得失敗' : e.truncated ? '直近300件に該当なし' : e.unchecked ? '未確認' : '—'
+  const age = e.lastOutput == null ? '—' : Math.max(0, Math.floor((now - e.lastOutput) / 60000)) + '分前'
+  let selected = waiting ?? live ?? e.agents[0]
+  function result(rule: string, state: State, cause: Cause, next: string, reason: string = causes[cause][1]): Decision {
     const copyText =
       state === 'Done' && !e.missing
         ? cleanupCommand(e.cleanup, e.name)
         : rule === 'R3' && p?.state === 'OPEN' && p.ci !== 'failed'
           ? 'gh pr view ' + p.number + ' --repo ' + p.slug + ' --web'
           : undefined
-    return { rule, state, reason, next, terminal, pr, age, target, ...(copyText ? { copyText } : {}) }
+    const group = causes[cause][0]
+    const lastAssistantMessage = group === 'yours' && (selected?.lastAssistantMessage || e.firstAssistantMessage)
+    return {
+      rule, state, group, cause, reason, next, terminal, pr, age,
+      target: selected?.address,
+      ...(lastAssistantMessage ? { lastAssistantMessage } : {}),
+      ...(copyText ? { copyText } : {})
+    }
   }
   let match: Decision | undefined
-  for (const pattern of [...screens, ...(e.patterns ?? [])]) {
-    const index = texts.findIndex(
-      (text) =>
-        pattern.regex.test(text) ||
-        (pattern === screens[2] && [...text.matchAll(/\b7d\s+(\d+)%/g)].at(-1)?.[1] === '100')
-    )
+  const patterns: (Pattern & { cause?: Cause })[] = [...screens, ...(e.patterns ?? [])]
+  for (const pattern of patterns) {
+    const cause = pattern.cause ?? (pattern.state === 'Waiting' ? 'custom-waiting' : 'custom-stopped')
+    const index = texts.findIndex((text, i) => {
+      if (pattern.state === 'Stopped' && isWorking(agents[i])) return false
+      return pattern.regex.test(text) ||
+        (cause === 'usage-limit' && [...text.matchAll(/\b7d\s+(\d+)%/g)].at(-1)?.[1] === '100')
+    })
     if (index < 0) continue
+    selected = agents[index]
     terminal = pattern.reason
-    match = result('R1', pattern.state, pattern.reason, pattern.next, agents[index].address)
+    match = result('R1', pattern.state, cause, pattern.next, pattern.reason)
     break
   }
-  if (e.main) return result('R0', 'Permanent', 'Main checkout')
+  if (e.main) return result('R0', 'Permanent', 'main', '常設のままにする')
   if (!e.environment && e.missing)
-    return result('R0', 'Done', 'Folder missing, only listed in Orca', 'Remove from Orca')
+    return result('R0', 'Done', 'folder-missing', 'Orca の一覧から削除', 'フォルダが消えて Orca にだけ残っています')
   if (match) return match
-  if (working) return result('R2', 'Running', 'Agent working')
-  if (waiting) return result('R2', 'Waiting', 'Orca waiting for input', 'Check terminal', waiting.address)
+  if (working) return result('R2', 'Running', 'working', '完了を待つ')
+  if (waiting) return result('R2', 'Waiting', 'input', '端末を確認', 'Orca で入力待ち')
   if (p?.state === 'OPEN') {
-    if (p.billing) return result('R3', 'Stopped', 'Actions billing issue', 'Retry after checking billing')
-    if (p.dirty) return result('R3', 'Stopped', 'Merge conflict', 'Integrate main')
+    if (p.billing) return result('R3', 'Stopped', 'billing', '支払いを確認して再試行')
+    if (p.dirty) return result('R3', 'Stopped', 'conflict', 'main を取り込む')
     switch (p.ci) {
       case 'red':
-        return result('R3', 'Stopped', 'CI failed', 'Check logs')
+        return result('R3', 'Stopped', 'ci-failed', 'ログを確認')
       case 'pending':
-        return result('R3', 'Running', 'CI running', 'Wait for CI')
+        return result('R3', 'Running', 'ci-running', 'CI を待つ')
       case 'green':
-        return result('R3', 'Waiting', 'CI passed', 'Merge or confirm acceptance')
+        return result('R3', 'Waiting', 'review', 'マージか受け入れを確認')
       case 'none':
-        return result('R3', 'Waiting', 'No checks', 'Confirm acceptance')
+        return result('R3', 'Waiting', 'no-checks', '受け入れを確認')
       default:
-        return result('R3', 'Stopped', 'Fetch failed', 'Refresh')
+        return result('R3', 'Stopped', 'fetch-failed', '更新')
     }
   }
   if (!reused && p?.state === 'MERGED')
-    return result('R3', 'Done', agents.length ? 'Merged, agent terminal open' : 'Merged', 'Clean up')
-  if (!reused && p?.state === 'CLOSED') return result('R3', 'Done', 'Closed without merge', 'Review before cleanup')
+    return result('R3', 'Done', 'merged', '片付ける', agents.length ? 'マージ済み・端末あり' : undefined)
+  if (!reused && p?.state === 'CLOSED') return result('R3', 'Done', 'closed', '中身を確認して片付ける')
   const l = e.ledger
-  if (l?.closed) return result('R4', 'Done', 'Ledger closed', 'Clean up')
-  if (l && now - l.mtime <= (e.freshHours ?? 2) * 3600000) return result('R4', 'Running', l.last)
-  if (live)
-    return result('R5', 'Stopped', 'Awaiting instructions or report', 'Read last message', live.address)
-  if (l)
-    return result(
-      'R6',
-      'Stopped',
-      l.last + ' · ' + new Date(l.mtime).toISOString(),
-      'Check whether to close or resume'
-    )
-  if (e.failed) return result('R6', 'Stopped', 'Fetch failed', 'Refresh')
-  if (e.unchecked) return result('R6', 'Stopped', 'PR and ledger not checked yet', 'Refresh')
-  return result('R6', 'Stopped', 'Unknown · last output ' + age, 'Check history')
+  if (l?.closed) return result('R4', 'Done', 'ledger-closed', '片付ける')
+  if (l && now - l.mtime <= (e.freshHours ?? 2) * 3600000)
+    return result('R4', 'Running', 'ledger-fresh', '完了を待つ', l.last)
+  if (live) return result('R5', 'Stopped', 'instructions', '最後の発言を確認')
+  if (l) return result('R6', 'Stopped', 'ledger-old', '終了か再開を確認', l.last + ' · ' + new Date(l.mtime).toISOString())
+  if (e.failed) return result('R6', 'Stopped', 'fetch-failed', '更新')
+  if (e.unchecked) return result('R6', 'Stopped', 'unchecked', '更新', 'PR と台帳は未確認')
+  return result('R6', 'Stopped', 'unknown', '履歴を確認', '理由不明・最終出力 ' + age)
 }
