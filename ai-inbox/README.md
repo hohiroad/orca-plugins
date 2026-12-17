@@ -14,10 +14,11 @@ See [docs/architecture-diagram.html](./docs/architecture-diagram.html) for an in
    - Clicking **Jump** opens the exact local or remote workspace (`workspace.open`) or focuses its terminal (`terminal.focus`).
    - Clicking **Open File** jumps straight to the referenced file (`editor.open`).
    - Bottom status bar badge updates live with unread & blocker counts; click it to sync immediately.
-   - Clicking **Reply** on a note that carries a terminal id types your answer into that terminal (local via `terminal.sendText`, paired environments via `orca terminal send --environment`) and presses Enter. In the reply box, Enter sends and Shift+Enter inserts a line break; the Enter that confirms Japanese (or any IME) input never sends, and an empty or whitespace-only reply is not sent. **Send Reply** sends too. The destination workspace and terminal are shown before you send, and each sent reply is added to the note's thread (the sender name comes from **Reply Author Label**). Turn it off with **Settings → Plugins → AI Inbox → Enable Replies to Agent Terminals**.
-   - Each note has a thread under its body: your replies and the agent's answers, oldest first. Agents answer with `orca-inbox-reply` or `POST /replies`; see [Threads: Answering in the Inbox](#threads-answering-in-the-inbox).
+   - The list shows each note as one row: state, workspace, title, and the newest reply (or the start of the body) on one line. Click a row to open the note in place; one note is open at a time. Opening a note does not mark it read. **Mark read** and **Archive** appear on a closed row when you point at it or reach it with the keyboard.
+   - An open note that carries a terminal id has a reply box, which stays at the bottom of the panel while the note is on screen. A reply types your answer into that terminal (local via `terminal.sendText`, paired environments via `orca terminal send --environment`) and presses Enter. In the reply box, Enter sends and Shift+Enter inserts a line break; the Enter that confirms Japanese (or any IME) input never sends, and an empty or whitespace-only reply is not sent. **Send** sends too. The destination workspace and terminal are shown under the box before you send (point at it for the terminal id), and each sent reply is added to the note's thread (the sender name comes from **Reply Author Label**). Turn it off with **Settings → Plugins → AI Inbox → Enable Replies to Agent Terminals**.
+   - Each note has a thread under its body: your replies and the agent's answers, oldest first. The newest two always show; with four or more, the others fold behind **Show N earlier replies**, and a long body above a thread shows its start until you press **Show full note**. Agents answer with `orca-inbox-reply` or `POST /replies`; see [Threads: Answering in the Inbox](#threads-answering-in-the-inbox).
    - Reply types into whatever runs in that terminal, and anyone who can post a note chooses its terminal, so check the destination shown before sending.
-   - Each note shows its short ID and `dedupeKey`; click either to copy the full value.
+   - **Details** on an open note shows its short ID and `dedupeKey` (click either to copy the full value), sender, host, branch, tags, and the terminals your replies went to.
 2. **Automatic Agent Monitoring (`agent.status.changed` + `terminal.read`)**
    - Automatically surfaces agents that become `blocked` or `waiting` (and optionally `done`), including a snippet of recent terminal output.
    - Extracts inline `[[ORCA_NOTE:{...}]]` markers emitted in local or SSH terminals—no extra network setup required.
@@ -114,7 +115,7 @@ orca-inbox-send --key nightly --level done --reopen --title "Nightly build passe
 
 ### Threads: Answering in the Inbox
 
-Every note keeps a thread of replies, each `{ id, from: "user" | "ai", text, at }`, shown under the note body oldest first. Your replies (plain text, with the terminal they went to) and the agent's answers (Markdown, drawn by the same sanitized renderer as note bodies, so code blocks show as code) look different.
+Every note keeps a thread of replies, each `{ id, from: "user" | "ai", text, at }`, shown under the note body oldest first. Your replies (plain text) sit in a shaded bubble set in from the left; the agent's answers (Markdown, drawn by the same sanitized renderer as note bodies, so code blocks show as code) run across the full width. Each has one short line with who and when.
 
 When you **Reply**, the line typed into the agent's terminal ends with how to answer back, so an agent that has never seen the command can still do it:
 
@@ -158,6 +159,7 @@ The panel (`src/frame/`) is plain TypeScript modules that Orca's desktop app tra
 - **Markdown** (note bodies and agent answers) is tokenised by [marked](https://github.com/markedjs/marked) 18.4.1, vendored unchanged in `src/frame/vendor/` with its license; a test pins its SHA-256. The panel turns the tokens into a tree of allowed elements and builds the page with `createElement` and text nodes only (never `innerHTML`): raw HTML in the source is shown as text, links keep only `http`, `https` and `mailto` (relative and `//host` links stay text), and images show their alt text.
 - **Light and dark** follow Orca: colours, radius and fonts come from Orca's `--orca-*` theme variables.
 - **A draft survives switching sidebar tabs.** The panel asks Orca to keep its page while hidden (`whenHidden: "keep"`, Orca 1.4.291 or later), so a half-written reply or note is still there when you come back. Orca may still close a hidden page to make room, so a very old hidden draft can be lost.
+- **A draft survives opening another note.** Each note keeps its unsent reply until you send or delete it (only while the page is alive, as above).
 - **Typing is not interrupted by updates.** A worker push re-renders by key, and a note that moves in the list is moved with the browser's state-keeping move, so the reply box keeps its focus, caret and IME conversion. That move needs `moveBefore`, which Orca's Chromium has; in an engine without it the panel falls back to a plain move, and the reply box can lose focus when its note changes place.
 
 ### Teaching AI Agents to Use It

@@ -23,9 +23,20 @@ if (root) {
   const actions = createActions(bridge, store)
 
   let scheduled = false
+  let shownNoteId: string | null = null
   const render = (): void => {
     scheduled = false
     patch(document as unknown as MiniDocument, root as unknown as MiniElement, view(store.get(), actions))
+    // Opening a note closes the one that was open, which may have been a long one above it.
+    const { openNoteId } = store.get()
+    if (openNoteId !== shownNoteId) {
+      shownNoteId = openNoteId
+      if (openNoteId) {
+        root.querySelectorAll('[data-note]').forEach((el) => {
+          if (el.getAttribute('data-note') === openNoteId) el.scrollIntoView({ block: 'nearest' })
+        })
+      }
+    }
   }
   store.subscribe(() => {
     if (scheduled) return

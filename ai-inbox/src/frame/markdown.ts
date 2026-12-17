@@ -219,3 +219,27 @@ export function renderMarkdownCached(source: string): VElement {
   if (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value as string)
   return tree
 }
+
+const BLOCK_TAGS = new Set(['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'pre', 'blockquote', 'th', 'td', 'br', 'hr'])
+
+function collectText(node: VNode, out: string[]): void {
+  if (typeof node === 'string') {
+    out.push(node)
+    return
+  }
+  for (const child of node.children) collectText(child, out)
+  if (BLOCK_TAGS.has(node.tag)) out.push(' ')
+}
+
+/** Markdown as one line of plain text, without its marks, for a row that previews it. */
+export function markdownLine(source: string, max = 160): string {
+  const out: string[] = []
+  collectText(renderMarkdownCached(source), out)
+  return oneLine(out.join(''), max)
+}
+
+/** Text on one line, cut to `max` characters (the row clips what does not fit). */
+export function oneLine(text: string, max = 160): string {
+  const chars = [...text.replace(/\s+/g, ' ').trim()]
+  return chars.length <= max ? chars.join('') : `${chars.slice(0, max - 1).join('')}…`
+}

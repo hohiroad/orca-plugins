@@ -183,7 +183,7 @@
       {
         "key": "replyEnabled",
         "title": "Enable Replies to Agent Terminals",
-        "description": "Show a Reply button on notes that carry a terminal id. The reply is typed into that terminal (local or paired environment) with an [AI Inbox reply ...] prefix and Enter.",
+        "description": "Show a reply box on notes that carry a terminal id. The reply is typed into that terminal (local or paired environment) with an [AI Inbox reply ...] prefix and Enter.",
         "type": "boolean",
         "default": true
       },

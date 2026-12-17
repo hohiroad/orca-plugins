@@ -5,7 +5,7 @@
  */
 import type { InboxNote, InboxSnapshot, NoteLevel } from '../protocol.ts'
 import { isSafeHref } from './vdom.ts'
-import type { PanelState, Store, Tab } from './state.ts'
+import { canReply, type PanelState, type Store, type Tab } from './state.ts'
 
 export interface Bridge {
   request(name: string, input?: unknown): Promise<unknown>
@@ -31,8 +31,12 @@ export interface Actions {
   setDraftLevel(value: NoteLevel): void
   addDraft(): Promise<void>
   jump(note: InboxNote, openFile: boolean): Promise<void>
+  /** Opens a note (and checks where a reply would go), or closes it when it is the open one. */
+  toggleNote(note: InboxNote): Promise<void>
+  toggleEarlier(): void
+  toggleBody(): void
+  toggleDetails(): void
   openReply(note: InboxNote): Promise<void>
-  closeReply(): void
   setReplyDraft(value: string): void
   sendReply(note: InboxNote): Promise<void>
   copy(note: InboxNote, field: 'id' | 'dedupeKey'): Promise<void>
@@ -62,6 +66,16 @@ export function createActions(bridge: Bridge, store: Store): Actions {
     } catch (err) {
       set({ feedback: message(err) })
     }
+  }
+
+  /** The drafts with the reply box's text put away under its note; empty text leaves no entry. */
+  function putAwayDraft(): Record<string, string> {
+    const { replyNoteId, replyDraft, savedDrafts } = get()
+    const drafts = { ...savedDrafts }
+    if (!replyNoteId) return drafts
+    if (replyDraft.trim()) drafts[replyNoteId] = replyDraft
+    else delete drafts[replyNoteId]
+    return drafts
   }
 
   const actions: Actions = {
@@ -133,8 +147,32 @@ export function createActions(bridge: Bridge, store: Store): Actions {
         set({ feedback: message(err) })
       }
     },
+    async toggleNote(note) {
+      const closing = get().openNoteId === note.id
+      set({
+        openNoteId: closing ? null : note.id,
+        earlierOpen: false,
+        bodyOpen: false,
+        detailsOpen: false,
+        savedDrafts: putAwayDraft(),
+        replyNoteId: null,
+        replyTarget: null,
+        replyDraft: ''
+      })
+      if (!closing && canReply(get(), note)) await actions.openReply(note)
+    },
+    toggleEarlier() {
+      set({ earlierOpen: !get().earlierOpen })
+    },
+    toggleBody() {
+      set({ bodyOpen: !get().bodyOpen })
+    },
+    toggleDetails() {
+      set({ detailsOpen: !get().detailsOpen })
+    },
     async openReply(note) {
-      set({ feedback: null, replyNoteId: note.id, replyTarget: null, replyDraft: '' })
+      const savedDrafts = putAwayDraft()
+      set({ feedback: null, replyNoteId: note.id, replyTarget: null, replyDraft: savedDrafts[note.id] ?? '', savedDrafts })
       try {
         const target = (await bridge.request('inbox.replyTarget', { id: note.id })) as PanelState['replyTarget']
         // The person may have opened another note's reply meanwhile.
@@ -142,9 +180,6 @@ export function createActions(bridge: Bridge, store: Store): Actions {
       } catch (err) {
         if (get().replyNoteId === note.id) set({ replyTarget: { ok: false, message: message(err) } })
       }
-    },
-    closeReply() {
-      set({ replyNoteId: null, replyTarget: null, replyDraft: '' })
     },
     setReplyDraft(replyDraft) {
       set({ replyDraft })
@@ -163,11 +198,14 @@ export function createActions(bridge: Bridge, store: Store): Actions {
           ...(target.environment ? { environment: target.environment } : {})
         })) as { ok: boolean; message: string; snapshot?: InboxSnapshot }
         if (res.ok) {
+          // The box stays, empty, for the next reply. The person may have opened another note
+          // meanwhile; that note's draft is not this one's to clear.
+          const savedDrafts = { ...get().savedDrafts }
+          delete savedDrafts[note.id]
           set({
             ...(res.snapshot ? { snapshot: res.snapshot } : {}),
-            replyNoteId: null,
-            replyTarget: null,
-            replyDraft: '',
+            ...(get().replyNoteId === note.id ? { replyDraft: '' } : {}),
+            savedDrafts,
             feedback: null
           })
         } else {

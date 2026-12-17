@@ -66,6 +66,7 @@ const ALLOWED_ATTRS = new Set([
   'rows',
   'maxlength',
   'disabled',
+  'readonly',
   'checked',
   'value',
   'start',

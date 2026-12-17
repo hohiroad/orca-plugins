@@ -2,12 +2,14 @@
  * The panel as a tree (`vdom.ts`), drawn from the state. Handlers only call actions; what a key
  * does comes from `keys.ts`. No DOM access here beyond reading the event that a handler gets.
  */
-import { MAX_REPLY_LENGTH, shortNoteId, type InboxNote, type NoteLevel } from '../protocol.ts'
+import { MAX_REPLY_LENGTH, shortNoteId, type InboxNote, type NoteLevel, type NoteReply, type ReplyTarget } from '../protocol.ts'
 import type { Actions } from './actions.ts'
 import { replyKeyAction, titleKeyAction } from './keys.ts'
-import { renderMarkdownCached } from './markdown.ts'
+import { markdownLine, oneLine, renderMarkdownCached } from './markdown.ts'
 import {
+  canReply,
   emptyText,
+  foldThread,
   hostOptions,
   levelLabel,
   levelTone,
@@ -21,6 +23,9 @@ import {
   type Tab
 } from './state.ts'
 import { h, type VElement, type VNode } from './vdom.ts'
+
+/** What the worker signs a reply with when no Reply Author Label is set. */
+const DEFAULT_AUTHOR = 'Orca Desktop'
 
 /** Fields in the middle of an IME composition, from their compositionstart/compositionend. */
 const composing = new WeakSet<object>()
@@ -94,68 +99,100 @@ function time(at: number, now: number): VElement {
   return h('time', { class: 'muted', attrs: { datetime: new Date(at).toISOString(), title: new Date(at).toISOString() } }, relativeTime(at, now))
 }
 
-function renderThread(note: InboxNote, state: PanelState, actions: Actions): VElement | null {
-  const replies = note.replies ?? []
-  if (replies.length === 0) return null
+/** The name on a message: "You" for every reply typed in a panel, with its label when one is set. */
+function speaker(reply: NoteReply, note: InboxNote): string {
+  if (reply.from === 'ai') return reply.by ?? note.agent ?? 'Agent'
+  return reply.by && reply.by !== DEFAULT_AUTHOR ? `You (${reply.by})` : 'You'
+}
+
+/** One message: who and when on one short line, then the text. Where it was sent is in Details. */
+function renderEntry(reply: NoteReply, note: InboxNote, state: PanelState, actions: Actions): VElement {
   return h(
     'div',
-    { class: 'thread' },
-    replies.map((r) =>
-      r.from === 'ai'
-        ? h(
-            'div',
-            { key: r.id, class: 'entry entry-ai', attrs: { 'data-from': 'ai' } },
-            h('div', { class: 'entry-meta' }, h('span', { class: 'badge', attrs: { 'data-tone': 'accent' } }, 'AI'), ` ${r.by ?? note.agent ?? 'Agent'} · `, time(r.at, state.now)),
-            markdownBlock(r.text, actions)
-          )
-        : h(
-            'div',
-            { key: r.id, class: 'entry entry-user', attrs: { 'data-from': 'user' } },
-            h(
-              'div',
-              { class: 'entry-meta' },
-              h('span', { class: 'badge', attrs: { 'data-tone': 'neutral' } }, 'You'),
-              ` ${r.by ?? 'You'}${r.target ? ` → ${r.target}` : ''} · `,
-              time(r.at, state.now)
-            ),
-            h('div', { class: 'entry-text' }, r.text)
-          )
-    )
+    { key: reply.id, class: ['entry', `entry-${reply.from}`], attrs: { 'data-from': reply.from } },
+    h('div', { class: 'entry-meta' }, h('strong', null, speaker(reply, note)), ' ', time(reply.at, state.now)),
+    reply.from === 'ai' ? markdownBlock(reply.text, actions) : h('div', { class: 'entry-text' }, reply.text)
   )
 }
 
+function renderThread(note: InboxNote, state: PanelState, actions: Actions): VElement | null {
+  const replies = note.replies ?? []
+  if (replies.length === 0) return null
+  const { earlier, newest } = foldThread(replies)
+  return h(
+    'div',
+    { key: 'thread', class: 'thread' },
+    earlier.length > 0
+      ? disclosure('earlier', state.earlierOpen, state.earlierOpen ? 'Hide earlier replies' : `Show ${earlier.length} earlier replies`, () => actions.toggleEarlier())
+      : null,
+    (state.earlierOpen ? [...earlier, ...newest] : newest).map((r) => renderEntry(r, note, state, actions))
+  )
+}
+
+function disclosure(key: string, open: boolean, label: string, onClick: () => void): VElement {
+  return h('button', { key, class: 'link', attrs: { type: 'button', 'aria-expanded': String(open) }, on: { click: () => onClick() } }, label)
+}
+
+/** The body in full, or its start when a thread follows it, so the newest replies stay near. */
+function renderBody(note: InboxNote, state: PanelState, actions: Actions): VElement | null {
+  if (!note.body) return null
+  const long = note.body.length > 120 || note.body.split('\n').length > 4
+  if (!long || (note.replies ?? []).length === 0) return h('div', { key: 'body' }, markdownBlock(note.body, actions))
+  return h(
+    'div',
+    { key: 'body' },
+    state.bodyOpen ? markdownBlock(note.body, actions) : h('div', { class: 'excerpt' }, markdownLine(note.body, 300)),
+    disclosure('body-toggle', state.bodyOpen, state.bodyOpen ? 'Show less' : 'Show full note', () => actions.toggleBody())
+  )
+}
+
+/** Where a reply goes, without the terminal's id when it has a name (the id is in the tooltip). */
+function destination(target: ReplyTarget): string {
+  const terminal = target.terminalTitle || target.terminalId
+  if (!target.workspaceName || !terminal) return target.message
+  return [target.workspaceName, terminal, target.environment].filter(Boolean).join(' · ')
+}
+
 function renderReplyForm(note: InboxNote, state: PanelState, actions: Actions): VElement {
-  const target = state.replyTarget
-  if (!target) {
-    return h('div', { key: `reply-${note.id}`, class: 'reply muted', attrs: { 'aria-busy': 'true' } }, 'Checking reply destination…')
+  // Keyed by note, so one note's box never becomes another's.
+  const key = `reply-${note.id}`
+  if (state.replyNoteId !== note.id) {
+    // The note could not be answered when it was opened, and can now.
+    return h('div', { key, class: 'reply' }, h('div', { class: 'row end' }, button('Reply', () => void actions.openReply(note))))
   }
-  if (!target.ok) {
+  const target = state.replyTarget
+  if (target && !target.ok) {
     return h(
       'div',
-      { key: `reply-${note.id}`, class: 'callout', attrs: { 'data-tone': 'warning', role: 'alert' } },
-      h('strong', null, 'Cannot reply'),
-      h('div', null, target.message),
-      h('div', { class: 'row end' }, button('Close', () => actions.closeReply()))
+      { key, class: 'reply' },
+      // A quiet line, not an alert: every note opens its box, and an old one's terminal is often gone.
+      h(
+        'div',
+        { class: 'row between small muted' },
+        h('span', { class: 'to', attrs: { role: 'status' } }, `Cannot reply: ${target.message}`),
+        button('Check again', () => void actions.openReply(note), { class: 'small nowrap' })
+      )
     )
   }
   const busy = state.replyBusy
   const draft = state.replyDraft
+  const length = [...draft].length
   return h(
     'div',
-    { key: `reply-${note.id}`, class: 'reply' },
-    h('div', { class: 'muted small' }, `To: ${target.message}${target.verified === false ? ' (not verified)' : ''}`),
+    { key, class: 'reply' },
     note.source === 'agent-event'
-      ? h('div', { class: 'small warn-text' }, 'This agent may be waiting at an approval prompt; the reply and its Enter would answer that prompt.')
+      ? h('div', { key: 'prompt-warning', class: 'small warn-text' }, 'This agent may be waiting at an approval prompt; the reply and its Enter would answer that prompt.')
       : null,
     h('textarea', {
       key: 'reply-text',
       class: 'field',
       attrs: {
         'aria-label': 'Reply',
-        rows: 3,
+        rows: 2,
         maxlength: MAX_REPLY_LENGTH,
-        placeholder: "Enter to send · Shift+Enter for a new line · typed into the agent's terminal",
-        disabled: busy,
+        placeholder: 'Reply… Enter sends, Shift+Enter adds a line',
+        // Not `disabled`: that would take the focus away from someone about to write the next one.
+        readonly: busy,
         enterkeyhint: 'send'
       },
       props: { value: draft },
@@ -176,109 +213,137 @@ function renderReplyForm(note: InboxNote, state: PanelState, actions: Actions): 
     }),
     h(
       'div',
-      { class: 'row between' },
-      h('span', { class: 'muted small' }, `${[...draft].length} / ${MAX_REPLY_LENGTH}`),
-      h(
-        'div',
-        { class: 'row' },
-        button('Cancel', () => actions.closeReply(), { disabled: busy }),
-        button('Send Reply', () => void actions.sendReply(note), {
-          class: 'primary',
-          disabled: busy || !draft.trim(),
-          title: 'Enter'
-        })
-      )
+      { key: 'reply-foot', class: 'row between' },
+      target
+        ? h('span', { class: 'muted small to', attrs: { title: target.message } }, `To: ${destination(target)}${target.verified === false ? ' (not verified)' : ''}`)
+        : h('span', { class: 'muted small to', attrs: { 'aria-busy': 'true' } }, 'Checking reply destination…'),
+      length > MAX_REPLY_LENGTH * 0.8 ? h('span', { class: 'muted small' }, `${length} / ${MAX_REPLY_LENGTH}`) : null,
+      button(busy ? 'Sending…' : 'Send', () => void actions.sendReply(note), {
+        key: 'send',
+        class: 'primary small',
+        disabled: busy || !target || !draft.trim(),
+        title: 'Enter'
+      })
     )
   )
 }
 
-function renderNoteCard(note: InboxNote, state: PanelState, actions: Actions): VElement {
-  const canReply = state.snapshot.replyEnabled && Boolean(note.terminalId)
-  const replyOpen = state.replyNoteId === note.id
+function readButton(note: InboxNote, actions: Actions): VElement {
+  const label = note.read ? 'Mark unread' : 'Mark read'
+  return button('✓', () => void actions.setRead(note, !note.read), { key: 'read', class: 'icon', ariaLabel: label, title: label, pressed: note.read })
+}
+
+function archiveButton(note: InboxNote, actions: Actions): VElement {
+  return button(note.archived ? '↺' : '✕', () => void actions.setArchived(note, !note.archived), {
+    key: 'archive',
+    class: 'icon',
+    ariaLabel: note.archived ? 'Restore' : 'Archive',
+    title: note.archived ? 'Restore from archive' : 'Archive note'
+  })
+}
+
+function renderToolbar(note: InboxNote, state: PanelState, actions: Actions): VElement {
   const canJump = Boolean(note.workspaceId || note.terminalId || note.workspacePath)
   const canOpenFile = Boolean(note.filePath && (note.workspaceId || note.workspacePath))
+  return h(
+    'div',
+    { key: 'toolbar', class: 'row between wrap' },
+    h(
+      'div',
+      { class: 'row' },
+      canJump ? button('Jump', () => void actions.jump(note, false), { class: 'small' }) : null,
+      canOpenFile ? button('Open File', () => void actions.jump(note, true), { class: 'small', title: note.filePath }) : null,
+      disclosure('details-toggle', state.detailsOpen, 'Details', () => actions.toggleDetails())
+    ),
+    h(
+      'div',
+      { class: 'row tight' },
+      readButton(note, actions),
+      button('★', () => void actions.setPinned(note, !note.pinned), {
+        class: ['icon', note.pinned ? 'on' : ''].join(' '),
+        ariaLabel: note.pinned ? 'Unpin' : 'Pin',
+        title: note.pinned ? 'Pinned (click to unpin)' : 'Pin note',
+        pressed: note.pinned
+      }),
+      archiveButton(note, actions),
+      note.archived ? button('🗑', () => void actions.remove(note), { class: 'icon danger', ariaLabel: 'Delete permanently', title: 'Delete permanently' }) : null
+    )
+  )
+}
+
+/** Everything that identifies a note but is not needed to read it. */
+function renderDetails(note: InboxNote, state: PanelState, actions: Actions): VElement {
+  const mark = (field: string) => (state.copied === `${note.id}:${field}` ? '✓' : '⧉')
+  const line = (label: string, value: VNode | null | undefined) =>
+    value ? h('div', { key: label, class: 'detail' }, h('span', { class: 'muted' }, label), h('span', null, value)) : null
+  const sentTo = [...new Set((note.replies ?? []).flatMap((r) => (r.target ? [r.target] : [])))]
+  return h(
+    'div',
+    { key: 'details', class: 'details small' },
+    line('ID', button(`${mark('id')} ${shortNoteId(note.id)}`, () => void actions.copy(note, 'id'), { class: 'copy', title: `Copy note ID: ${note.id}` })),
+    line(
+      'Key',
+      note.dedupeKey
+        ? button(`${mark('dedupeKey')} ${truncateEnd(note.dedupeKey, 32)}`, () => void actions.copy(note, 'dedupeKey'), { class: 'copy', title: `Copy key: ${note.dedupeKey}` })
+        : null
+    ),
+    line('From', [note.agent, `via ${sourceLabel(note.source)}`].filter(Boolean).join(' · ')),
+    line('Host', noteHost(note)),
+    line('Branch', note.branch),
+    line('Tags', note.tags.map((tag) => `#${tag}`).join(' ')),
+    line('Sent to', sentTo.join(', '))
+  )
+}
+
+/** The newest reply, or the body's start when there is none, on one line. */
+function renderPreview(note: InboxNote, now: number): VElement | null {
+  const last = note.replies?.at(-1)
+  if (last) {
+    const text = last.from === 'ai' ? markdownLine(last.text) : oneLine(last.text)
+    return h('span', { class: 'preview' }, h('strong', null, speaker(last, note)), ` ${relativeTime(last.at, now)}: ${text}`)
+  }
+  return note.body ? h('span', { class: 'preview' }, markdownLine(note.body)) : null
+}
+
+/** A note: one row with its state, title and newest reply, or the whole note when it is open. */
+function renderNote(note: InboxNote, state: PanelState, actions: Actions): VElement {
+  const open = state.openNoteId === note.id
   const tone = levelTone(note.level)
-  const meta: string[] = []
-  if (note.workspaceName) meta.push(note.branch ? `${note.workspaceName} (${note.branch})` : note.workspaceName)
-  else if (note.branch) meta.push(note.branch)
-  if (note.agent) meta.push(note.agent)
-  meta.push(`via ${sourceLabel(note.source)}`)
-  const copied = (field: string) => state.copied === `${note.id}:${field}`
+  const host = noteHost(note)
+  const count = note.replies?.length ?? 0
+  const where = [note.workspaceName ?? note.branch ?? note.agent, host === 'local' ? null : host, count > 0 ? `${count} ${count === 1 ? 'reply' : 'replies'}` : null]
 
   return h(
     'article',
-    { key: note.id, class: ['card', !note.read && 'unread'], attrs: { 'data-tone': tone, 'data-note': note.id } },
+    { key: note.id, class: ['note', !note.read && 'unread', open && 'open'], attrs: { 'data-tone': tone, 'data-note': note.id } },
     h(
-      'div',
-      { class: 'row between' },
-      h('div', { class: 'row wrap' }, h('span', { class: 'badge', attrs: { 'data-tone': tone } }, levelLabel(note.level)), h('code', { class: 'host' }, noteHost(note))),
-      time(note.createdAt, state.now)
-    ),
-    h(
-      'div',
-      { class: ['title', note.read && 'muted'] },
-      !note.read && !note.archived ? h('span', { class: 'dot', attrs: { 'data-tone': tone } }, '● ') : null,
-      note.title
-    ),
-    h('div', { class: 'meta muted small' }, meta.join(' · ')),
-    note.body ? markdownBlock(note.body, actions) : null,
-    renderThread(note, state, actions),
-    replyOpen ? renderReplyForm(note, state, actions) : null,
-    h(
-      'div',
-      { class: 'row wrap' },
-      button(`${copied('id') ? '✓' : '⧉'} id ${shortNoteId(note.id)}`, () => void actions.copy(note, 'id'), {
-        class: 'ghost small',
-        title: `Copy note ID: ${note.id}`
-      }),
-      note.dedupeKey
-        ? button(`${copied('dedupeKey') ? '✓' : '⧉'} key ${truncateEnd(note.dedupeKey, 32)}`, () => void actions.copy(note, 'dedupeKey'), {
-            class: 'ghost small',
-            title: `Copy key: ${note.dedupeKey}`
-          })
-        : null
-    ),
-    note.tags.length > 0 ? h('div', { class: 'row wrap' }, note.tags.map((tag) => h('span', { key: tag, class: 'badge', attrs: { 'data-tone': 'neutral' } }, `#${tag}`))) : null,
-    h(
-      'div',
-      { class: 'row between wrap' },
+      'button',
+      { key: 'head', class: 'note-head', attrs: { type: 'button', 'aria-expanded': String(open) }, on: { click: () => void actions.toggleNote(note) } },
       h(
-        'div',
-        { class: 'row wrap' },
-        canJump ? button('Jump', () => void actions.jump(note, false), { class: 'primary small' }) : null,
-        canReply
-          ? button('Reply', () => (replyOpen ? actions.closeReply() : void actions.openReply(note)), {
-              class: 'small',
-              pressed: replyOpen,
-              title: "Reply to the agent's terminal"
-            })
-          : null,
-        canOpenFile ? button('Open File', () => void actions.jump(note, true), { class: 'small', title: note.filePath }) : null
+        'span',
+        { class: 'note-line' },
+        !note.read && !note.archived ? h('span', { class: 'dot', attrs: { 'data-tone': tone, title: 'Unread' } }) : null,
+        note.level === 'info' ? null : h('span', { class: 'level', attrs: { 'data-tone': tone } }, levelLabel(note.level)),
+        note.pinned ? h('span', { class: 'pin', attrs: { title: 'Pinned' } }, '★') : null,
+        h('span', { class: 'where' }, where.filter(Boolean).join(' · ')),
+        // The time the list is sorted by; a reply's own time is in the preview.
+        time(note.createdAt, state.now)
       ),
-      h(
-        'div',
-        { class: 'row' },
-        button('✓', () => void actions.setRead(note, !note.read), {
-          class: 'icon',
-          ariaLabel: note.read ? 'Mark unread' : 'Mark read',
-          title: note.read ? 'Mark unread' : 'Mark read'
-        }),
-        button('★', () => void actions.setPinned(note, !note.pinned), {
-          class: ['icon', note.pinned ? 'on' : ''].join(' '),
-          ariaLabel: note.pinned ? 'Unpin' : 'Pin',
-          title: note.pinned ? 'Pinned (click to unpin)' : 'Pin note',
-          pressed: note.pinned
-        }),
-        button(note.archived ? '↺' : '✕', () => void actions.setArchived(note, !note.archived), {
-          class: 'icon',
-          ariaLabel: note.archived ? 'Restore' : 'Archive',
-          title: note.archived ? 'Restore from archive' : 'Archive note'
-        }),
-        note.archived
-          ? button('🗑', () => void actions.remove(note), { class: 'icon danger', ariaLabel: 'Delete permanently', title: 'Delete permanently' })
-          : null
-      )
-    )
+      h('span', { class: 'title' }, note.title),
+      open ? null : renderPreview(note, state.now)
+    ),
+    open ? null : h('div', { key: 'quick', class: 'quick row tight' }, readButton(note, actions), archiveButton(note, actions)),
+    open
+      ? h(
+          'div',
+          { key: 'open', class: 'note-open' },
+          renderToolbar(note, state, actions),
+          state.detailsOpen ? renderDetails(note, state, actions) : null,
+          renderBody(note, state, actions),
+          renderThread(note, state, actions),
+          canReply(state, note) ? renderReplyForm(note, state, actions) : null
+        )
+      : null
   )
 }
 
@@ -402,7 +467,7 @@ export function view(state: PanelState, actions: Actions): VElement {
       )
     ),
     state.feedback
-      ? h('div', { key: 'feedback', class: 'callout', attrs: { 'data-tone': 'warning', role: 'status' } }, h('strong', null, 'Notice'), h('div', null, state.feedback))
+      ? h('div', { key: 'feedback', class: 'callout notice', attrs: { 'data-tone': 'warning', role: 'status' } }, h('strong', null, 'Notice'), h('div', null, state.feedback))
       : null,
     syncIssue
       ? h('div', { key: 'sync-issue', class: 'callout', attrs: { 'data-tone': 'danger', role: 'alert' } }, h('strong', null, 'Sync issue'), h('div', null, syncIssue))
@@ -459,7 +524,7 @@ export function view(state: PanelState, actions: Actions): VElement {
               : null,
             notes.length === 0
               ? h('div', { key: 'empty', class: 'empty' }, h('strong', null, empty.title), h('div', { class: 'muted small' }, empty.description))
-              : notes.map((n) => renderNoteCard(n, state, actions))
+              : notes.map((n) => renderNote(n, state, actions))
           )
         ),
     renderStatus(state, actions)
