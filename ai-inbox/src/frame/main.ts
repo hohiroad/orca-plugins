@@ -24,6 +24,7 @@ if (root) {
 
   let scheduled = false
   let shownNoteId: string | null = null
+  let shownDetails = false
   const render = (): void => {
     scheduled = false
     patch(document as unknown as MiniDocument, root as unknown as MiniElement, view(store.get(), actions))
@@ -37,6 +38,10 @@ if (root) {
         })
       }
     }
+    // Details open under the note's last row, which may be at the bottom edge of the panel.
+    const { detailsOpen } = store.get()
+    if (detailsOpen && !shownDetails) root.querySelectorAll('.details').forEach((el) => el.scrollIntoView({ block: 'nearest' }))
+    shownDetails = detailsOpen
   }
   store.subscribe(() => {
     if (scheduled) return

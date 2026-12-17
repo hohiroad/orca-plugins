@@ -5,7 +5,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { MARKDOWN_TAGS, decodeEntities, markdownLine, oneLine, renderMarkdown, renderMarkdownCached } from '../src/frame/markdown.ts'
+import { MARKDOWN_TAGS, decodeEntities, foldBody, markdownLine, oneLine, renderMarkdown, renderMarkdownCached } from '../src/frame/markdown.ts'
 import { escapeHtml, h, isAllowedAttr, isSafeHref, patch, stablePositions, toHtml } from '../src/frame/vdom.ts'
 import { replyKeyAction, titleKeyAction } from '../src/frame/keys.ts'
 import { createActions } from '../src/frame/actions.ts'
@@ -1010,28 +1010,85 @@ test('view: old replies fold behind a count; the newest two always show, also wh
   assert.deepEqual(entryKeys(v.tree()), ['r7', 'r8'])
   v.actions.received(snapshot([note({ replies: thread(9) })]))
   assert.deepEqual(entryKeys(v.tree()), ['r8', 'r9'])
-  const more = find(v.tree(), byText('Show 7 earlier replies'))
+  const more = find(v.tree(), byText('7 earlier replies'))
   assert.equal(more.attrs['aria-expanded'], 'false')
   more.on.click()
   assert.deepEqual(entryKeys(v.tree()), ['r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'r7', 'r8', 'r9'])
-  find(v.tree(), byText('Hide earlier replies')).on.click()
+  find(v.tree(), byText('Hide 7 earlier replies')).on.click()
   assert.deepEqual(entryKeys(v.tree()), ['r8', 'r9'])
   const short = viewWith({ snapshot: snapshot([note({ replies: thread(3) })]), openNoteId: note().id }).tree()
   assert.deepEqual(entryKeys(short), ['r1', 'r2', 'r3'])
-  assert.equal(find(short, (x) => textOf(x).startsWith('Show ')), null)
+  assert.equal(find(short, (x) => x.attrs.class === 'divider'), null)
 })
 
-test('view: a long body is cut to its start only when a thread follows it', { timeout: 10_000 }, () => {
-  const body = `${'long '.repeat(40)}\n\n**end**`
-  const open = (over) => viewWith({ snapshot: snapshot([note({ body, ...over })]), openNoteId: note().id })
-  assert.equal(find(open({}).tree(), byText('Show full note')), null)
+const LONG_BODY = [
+  'The certificate ends on the 24th.',
+  '### Steps',
+  '1. Run the command\n2. Wait for `OK`\n3. Answer here\n4. I check it',
+  'Run this:',
+  '```sh\ncd work\n./install --what?\n./check\n```',
+  'Can you do it today?',
+  'Thanks.'
+].join('\n\n')
+
+test('markdown: a long body folds its middle in whole blocks and keeps the question', { timeout: 10_000 }, () => {
+  const parts = (source) => {
+    const fold = foldBody(source)
+    return fold && [fold.start, fold.end].map((part) => part.children.map((b) => b.tag))
+  }
+  assert.deepEqual(parts(LONG_BODY), [['p', 'h3', 'ol'], ['p', 'p']], 'the command goes with the line that leads into it')
+  assert.match(textOf(foldBody(LONG_BODY).end), /^Can you do it today\?Thanks\.$/, 'a ? inside a command is not the question')
+
+  const lines = (n) => `\`\`\`\n${'x\n'.repeat(n)}\`\`\``
+  assert.deepEqual(parts(`one\n\n${lines(20)}\n\nlast`), [['p'], ['p']], 'no question: the last block stays')
+  assert.deepEqual(parts(`${lines(20)}\n\n${lines(20)}\n\nlast`), [['pre'], ['p']], 'the first block shows whole, however long')
+  assert.deepEqual(parts(`one\n\n## Two\n\n${lines(20)}\n\n終わりましたか？`), [['p'], ['p']], 'no heading is left without its text')
+  assert.equal(parts('one\n\ntwo\n\nthree'), null)
+  assert.equal(parts(lines(40)), null, 'a single block is never cut')
+  assert.equal(parts(''), null)
+  // Wide characters fill a line twice as fast.
+  assert.equal(foldBody(Array.from({ length: 6 }, () => 'a'.repeat(48)).join('\n\n')), null)
+  assert.deepEqual(parts(Array.from({ length: 6 }, () => 'あ'.repeat(48)).join('\n\n')), [['p', 'p', 'p'], ['p']])
+})
+
+test('view: a long body folds only when a thread follows it, and opens in full', { timeout: 10_000 }, () => {
+  const open = (over) => viewWith({ snapshot: snapshot([note({ body: LONG_BODY, ...over })]), openNoteId: note().id })
+  const command = (tree) => find(tree, (x) => x.tag === 'pre')
+  const alone = open({}).tree()
+  assert.ok(command(alone), 'nothing follows the body: all of it shows')
+  assert.equal(find(alone, byText('⋯ Show more')), null)
+
   const v = open({ replies: thread(1) })
-  assert.equal(find(v.tree(), (x) => x.tag === 'strong' && textOf(x) === 'end'), null)
-  find(v.tree(), byText('Show full note')).on.click()
-  assert.ok(find(v.tree(), (x) => x.tag === 'strong' && textOf(x) === 'end'))
+  assert.equal(command(v.tree()), null)
+  assert.match(textOf(find(v.tree(), (x) => x.attrs.class === 'body')), /I check it⋯ Show moreCan you do it today\?Thanks\.$/)
+  find(v.tree(), byText('⋯ Show more')).on.click()
+  assert.ok(command(v.tree()))
   find(v.tree(), byText('Show less')).on.click()
-  assert.ok(find(v.tree(), (x) => x.attrs.class === 'excerpt'))
-  assert.equal(find(open({ body: 'short', replies: thread(1) }).tree(), byText('Show full note')), null)
+  assert.equal(command(v.tree()), null)
+  assert.equal(find(open({ body: 'short', replies: thread(1) }).tree(), byText('⋯ Show more')), null)
+})
+
+test('view: an open note reads title, body, thread, reply box, and its buttons come last', { timeout: 10_000 }, () => {
+  const n = note({ replies: thread(3), filePath: 'a.ts' })
+  const target = { ok: true, terminalId: 'term_7', message: 'm' }
+  const v = viewWith({ snapshot: snapshot([n, note({ id: 'note_b' })]), openNoteId: n.id, replyNoteId: n.id, replyTarget: target, detailsOpen: true })
+  const parts = () => find(v.tree(), (x) => x.attrs.class === 'note-open').children.map((x) => x.key)
+  assert.deepEqual(parts(), ['body', 'thread', `reply-${n.id}`, 'footer', 'details'])
+  assert.ok(find(v.tree(), (x) => x.attrs.class === 'list has-open'))
+
+  // Jump sits next to Send, and moves to the last row when there is no box to send from.
+  const jumpIn = () => {
+    const jumps = findAll(v.tree(), byText('Jump')).length
+    const inReply = Boolean(find(find(v.tree(), (x) => x.key === `reply-${n.id}`), byText('Jump')))
+    return [jumps, inReply ? 'reply' : 'footer']
+  }
+  assert.deepEqual(jumpIn(), [1, 'reply'])
+  v.store.set({ replyTarget: null })
+  assert.deepEqual(jumpIn(), [1, 'reply'], 'while the destination is checked')
+  v.store.set({ replyTarget: { ok: false, message: 'gone' } })
+  assert.deepEqual(jumpIn(), [1, 'footer'])
+  v.store.set({ openNoteId: null })
+  assert.ok(find(v.tree(), (x) => x.attrs.class === 'list'))
 })
 
 test('view: opening a note asks for its destination, closes the other one and folds it again', { timeout: 10_000 }, async () => {
@@ -1135,12 +1192,12 @@ async function loadMain(tag, { shell }) {
   const doc = fakeDocument()
   const root = doc.createElement('div')
   let fallbackRemoved = false
-  // main.ts scrolls to the note that was just opened.
+  // main.ts scrolls to the note, or the details, just opened.
   const scrolled = []
-  root.querySelectorAll = () =>
-    domAll(root, (x) => x.tagName === 'ARTICLE').map((x) => ({
+  root.querySelectorAll = (selector) =>
+    domAll(root, (x) => (selector === '.details' ? x.attributes.class?.startsWith('details') : x.tagName === 'ARTICLE')).map((x) => ({
       getAttribute: (name) => x.attributes[name],
-      scrollIntoView: (options) => scrolled.push([x.attributes['data-note'], options])
+      scrollIntoView: (options) => scrolled.push([x.attributes['data-note'] ?? 'details', options])
     }))
   doc.getElementById = (id) => (id === 'root' ? root : id === 'fallback' ? { remove: () => (fallbackRemoved = true) } : null)
   const bridge = fakeBridge({ 'inbox.snapshot': snapshot([]) }, { shell: false })
@@ -1198,6 +1255,11 @@ async function checkDesktopPage(page) {
   page.pushes['inbox.updated'](snapshot([note({ id: 'note_pushed', body: 'See [docs](https://docs.example)' })]))
   await page.settle()
   assert.deepEqual(page.scrolled, [['note_pushed', { block: 'nearest' }]])
+  domAll(page.root, (x) => x.tagName === 'BUTTON' && x.textContent === 'Details')[0].dispatch('click')
+  await page.settle()
+  page.pushes['inbox.updated'](snapshot([note({ id: 'note_pushed', body: 'See [docs](https://docs.example)' })]))
+  await page.settle()
+  assert.deepEqual(page.scrolled.slice(1), [['details', { block: 'nearest' }]])
 
   const host = domAll(page.root, (x) => x.attributes.class === 'md-host')[0]
   host.dispatch('click', { target: linkTarget, preventDefault() {} })

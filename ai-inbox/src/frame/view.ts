@@ -5,7 +5,7 @@
 import { MAX_REPLY_LENGTH, shortNoteId, type InboxNote, type NoteLevel, type NoteReply, type ReplyTarget } from '../protocol.ts'
 import type { Actions } from './actions.ts'
 import { replyKeyAction, titleKeyAction } from './keys.ts'
-import { markdownLine, oneLine, renderMarkdownCached } from './markdown.ts'
+import { foldBody, markdownLine, oneLine, renderMarkdownCached } from './markdown.ts'
 import {
   canReply,
   emptyText,
@@ -54,7 +54,7 @@ function onMarkdownClick(e: Event, actions: Actions): void {
   if (href) void actions.openLink(href)
 }
 
-function markdownBlock(source: string, actions: Actions): VElement {
+function markdownBlock(source: string | VElement, actions: Actions): VElement {
   return h(
     'div',
     {
@@ -68,7 +68,7 @@ function markdownBlock(source: string, actions: Actions): VElement {
         }
       }
     },
-    renderMarkdownCached(source)
+    typeof source === 'string' ? renderMarkdownCached(source) : source
   )
 }
 
@@ -123,26 +123,29 @@ function renderThread(note: InboxNote, state: PanelState, actions: Actions): VEl
     'div',
     { key: 'thread', class: 'thread' },
     earlier.length > 0
-      ? disclosure('earlier', state.earlierOpen, state.earlierOpen ? 'Hide earlier replies' : `Show ${earlier.length} earlier replies`, () => actions.toggleEarlier())
+      ? disclosure('earlier', 'divider', state.earlierOpen, `${state.earlierOpen ? 'Hide ' : ''}${earlier.length} earlier replies`, () => actions.toggleEarlier())
       : null,
     (state.earlierOpen ? [...earlier, ...newest] : newest).map((r) => renderEntry(r, note, state, actions))
   )
 }
 
-function disclosure(key: string, open: boolean, label: string, onClick: () => void): VElement {
-  return h('button', { key, class: 'link', attrs: { type: 'button', 'aria-expanded': String(open) }, on: { click: () => onClick() } }, label)
+function disclosure(key: string, kind: string, open: boolean, label: string, onClick: () => void): VElement {
+  return h('button', { key, class: kind, attrs: { type: 'button', 'aria-expanded': String(open) }, on: { click: () => onClick() } }, label)
 }
 
-/** The body in full, or its start when a thread follows it, so the newest replies stay near. */
+/**
+ * The body, in full when nothing follows it: reading it is why the note was opened. Above a thread
+ * the middle of a long one folds, so the newest replies stay near.
+ */
 function renderBody(note: InboxNote, state: PanelState, actions: Actions): VElement | null {
   if (!note.body) return null
-  const long = note.body.length > 120 || note.body.split('\n').length > 4
-  if (!long || (note.replies ?? []).length === 0) return h('div', { key: 'body' }, markdownBlock(note.body, actions))
+  const fold = (note.replies ?? []).length > 0 ? foldBody(note.body) : null
+  if (!fold) return h('div', { key: 'body', class: 'body' }, markdownBlock(note.body, actions))
+  const toggle = disclosure('body-toggle', 'more', state.bodyOpen, state.bodyOpen ? 'Show less' : '⋯ Show more', () => actions.toggleBody())
   return h(
     'div',
-    { key: 'body' },
-    state.bodyOpen ? markdownBlock(note.body, actions) : h('div', { class: 'excerpt' }, markdownLine(note.body, 300)),
-    disclosure('body-toggle', state.bodyOpen, state.bodyOpen ? 'Show less' : 'Show full note', () => actions.toggleBody())
+    { key: 'body', class: 'body' },
+    state.bodyOpen ? [markdownBlock(note.body, actions), toggle] : [markdownBlock(fold.start, actions), toggle, markdownBlock(fold.end, actions)]
   )
 }
 
@@ -218,12 +221,17 @@ function renderReplyForm(note: InboxNote, state: PanelState, actions: Actions): 
         ? h('span', { class: 'muted small to', attrs: { title: target.message } }, `To: ${destination(target)}${target.verified === false ? ' (not verified)' : ''}`)
         : h('span', { class: 'muted small to', attrs: { 'aria-busy': 'true' } }, 'Checking reply destination…'),
       length > MAX_REPLY_LENGTH * 0.8 ? h('span', { class: 'muted small' }, `${length} / ${MAX_REPLY_LENGTH}`) : null,
-      button(busy ? 'Sending…' : 'Send', () => void actions.sendReply(note), {
-        key: 'send',
-        class: 'primary small',
-        disabled: busy || !target || !draft.trim(),
-        title: 'Enter'
-      })
+      h(
+        'div',
+        { key: 'reply-buttons', class: 'row' },
+        jumpButton(note, actions),
+        button(busy ? 'Sending…' : 'Send', () => void actions.sendReply(note), {
+          key: 'send',
+          class: 'primary small',
+          disabled: busy || !target || !draft.trim(),
+          title: 'Enter'
+        })
+      )
     )
   )
 }
@@ -242,18 +250,28 @@ function archiveButton(note: InboxNote, actions: Actions): VElement {
   })
 }
 
-function renderToolbar(note: InboxNote, state: PanelState, actions: Actions): VElement {
-  const canJump = Boolean(note.workspaceId || note.terminalId || note.workspacePath)
+function jumpButton(note: InboxNote, actions: Actions): VElement | null {
+  if (!note.workspaceId && !note.terminalId && !note.workspacePath) return null
+  return button('Jump', () => void actions.jump(note, false), { key: 'jump', class: 'small', title: "Go to this note's terminal or workspace" })
+}
+
+/** Whether the reply box is drawn, which then holds Jump next to Send. */
+function hasReplyBox(note: InboxNote, state: PanelState): boolean {
+  return canReply(state, note) && state.replyNoteId === note.id && state.replyTarget?.ok !== false
+}
+
+/** What can be done with the note itself, last and faint: the text comes first. */
+function renderFooter(note: InboxNote, state: PanelState, actions: Actions): VElement {
   const canOpenFile = Boolean(note.filePath && (note.workspaceId || note.workspacePath))
   return h(
     'div',
-    { key: 'toolbar', class: 'row between wrap' },
+    { key: 'footer', class: 'footer row between wrap' },
     h(
       'div',
       { class: 'row' },
-      canJump ? button('Jump', () => void actions.jump(note, false), { class: 'small' }) : null,
+      hasReplyBox(note, state) ? null : jumpButton(note, actions),
       canOpenFile ? button('Open File', () => void actions.jump(note, true), { class: 'small', title: note.filePath }) : null,
-      disclosure('details-toggle', state.detailsOpen, 'Details', () => actions.toggleDetails())
+      disclosure('details-toggle', 'btn small', state.detailsOpen, 'Details', () => actions.toggleDetails())
     ),
     h(
       'div',
@@ -337,11 +355,11 @@ function renderNote(note: InboxNote, state: PanelState, actions: Actions): VElem
       ? h(
           'div',
           { key: 'open', class: 'note-open' },
-          renderToolbar(note, state, actions),
-          state.detailsOpen ? renderDetails(note, state, actions) : null,
           renderBody(note, state, actions),
           renderThread(note, state, actions),
-          canReply(state, note) ? renderReplyForm(note, state, actions) : null
+          canReply(state, note) ? renderReplyForm(note, state, actions) : null,
+          renderFooter(note, state, actions),
+          state.detailsOpen ? renderDetails(note, state, actions) : null
         )
       : null
   )
@@ -518,7 +536,7 @@ export function view(state: PanelState, actions: Actions): VElement {
           ),
           h(
             'div',
-            { class: 'list', attrs: { role: 'tabpanel' } },
+            { class: ['list', notes.some((n) => n.id === state.openNoteId) && 'has-open'], attrs: { role: 'tabpanel' } },
             state.tab === 'archived' && notes.length > 0
               ? h('div', { class: 'row end' }, button('Clear Archived', () => void actions.clearArchived(), { class: 'danger small' }))
               : null,
