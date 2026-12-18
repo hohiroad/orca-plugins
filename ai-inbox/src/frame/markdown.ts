@@ -219,3 +219,76 @@ export function renderMarkdownCached(source: string): VElement {
   if (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value as string)
   return tree
 }
+
+const BLOCK_TAGS = new Set(['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'pre', 'blockquote', 'th', 'td', 'br', 'hr'])
+
+function collectText(node: VNode, out: string[]): void {
+  if (typeof node === 'string') {
+    out.push(node)
+    return
+  }
+  for (const child of node.children) collectText(child, out)
+  if (BLOCK_TAGS.has(node.tag)) out.push(' ')
+}
+
+/** Markdown as one line of plain text, without its marks, for a row that previews it. */
+export function markdownLine(source: string, max = 160): string {
+  const out: string[] = []
+  collectText(renderMarkdownCached(source), out)
+  return oneLine(out.join(''), max)
+}
+
+/** Text on one line, cut to `max` characters (the row clips what does not fit). */
+export function oneLine(text: string, max = 160): string {
+  const chars = [...text.replace(/\s+/g, ' ').trim()]
+  return chars.length <= max ? chars.join('') : `${chars.slice(0, max - 1).join('')}…`
+}
+
+/** Half-width characters on one line of an open note, at Orca's default sidebar width. */
+const LINE_WIDTH = 48
+const HEAD_LINES = 6
+/** Hiding fewer lines than this is not worth a control. */
+const MIN_HIDDEN_LINES = 4
+
+function plainText(node: VNode): string {
+  const out: string[] = []
+  collectText(node, out)
+  return out.join('')
+}
+
+/** Roughly how many lines a block takes; wide (CJK) characters count as two. */
+function lineCount(node: VNode): number {
+  if (typeof node !== 'string') {
+    if (node.tag === 'pre') return plainText(node).trimEnd().split('\n').length + 1
+    if (node.tag === 'ul' || node.tag === 'ol' || node.tag === 'blockquote' || node.tag === 'thead' || node.tag === 'tbody' || node.tag === 'table') {
+      return node.children.reduce((sum, child) => sum + lineCount(child), 0)
+    }
+    if (node.tag === 'tr') return 1
+  }
+  let width = 0
+  for (const char of plainText(node).trim()) width += (char.codePointAt(0) as number) >= 0x1100 ? 2 : 1
+  return Math.max(1, Math.ceil(width / LINE_WIDTH))
+}
+
+/** A heading, or a line like "Run this:", which makes no sense without the block after it. */
+function leadsIn(node: VNode): boolean {
+  return typeof node !== 'string' && (/^h[1-6]$/.test(node.tag) || (node.tag === 'p' && /[:：]\s*$/.test(plainText(node))))
+}
+
+/**
+ * Splits a long body into its start and its end, so what it asks stays readable while the middle is
+ * hidden. Only whole blocks are hidden, so a command or a list is never cut. The end starts at the
+ * last block that holds a question, or is the last block. Null when it is short enough to show.
+ */
+export function foldBody(source: string): { start: VElement; end: VElement } | null {
+  const blocks = renderMarkdownCached(source).children
+  const lines = blocks.map(lineCount)
+  const asks = blocks.map((b) => typeof b !== 'string' && b.tag !== 'pre' && /[?？]/.test(plainText(b))).lastIndexOf(true)
+  const endAt = asks < 0 ? blocks.length - 1 : asks
+  let startTo = 0
+  for (let used = 0; startTo < endAt && (startTo === 0 || used + lines[startTo] <= HEAD_LINES); startTo++) used += lines[startTo]
+  while (startTo > 1 && startTo < endAt && leadsIn(blocks[startTo - 1])) startTo--
+  const hidden = lines.slice(startTo, endAt).reduce((sum, n) => sum + n, 0)
+  if (hidden < MIN_HIDDEN_LINES) return null
+  return { start: h('div', { class: 'md' }, blocks.slice(0, startTo)), end: h('div', { class: 'md' }, blocks.slice(endAt)) }
+}

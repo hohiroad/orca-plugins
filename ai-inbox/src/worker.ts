@@ -983,7 +983,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (route.terminalId !== terminalId || currentEnvironment !== (environment ?? undefined)) {
         return {
           ok: false,
-          message: 'The destination of this note changed since you opened Reply. Open Reply again to see the new destination.'
+          message: 'The destination of this note changed since you opened it. Close the note and open it again to see the new destination.'
         }
       }
       const verified = await verifyReplyTarget(route)

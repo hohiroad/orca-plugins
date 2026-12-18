@@ -5,11 +5,11 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { MARKDOWN_TAGS, decodeEntities, renderMarkdown, renderMarkdownCached } from '../src/frame/markdown.ts'
+import { MARKDOWN_TAGS, decodeEntities, foldBody, markdownLine, oneLine, renderMarkdown, renderMarkdownCached } from '../src/frame/markdown.ts'
 import { escapeHtml, h, isAllowedAttr, isSafeHref, patch, stablePositions, toHtml } from '../src/frame/vdom.ts'
 import { replyKeyAction, titleKeyAction } from '../src/frame/keys.ts'
 import { createActions } from '../src/frame/actions.ts'
-import { createStore, emptyText, hostOptions, initialState, relativeTime, visibleNotes, EMPTY_SNAPSHOT } from '../src/frame/state.ts'
+import { createStore, emptyText, foldThread, hostOptions, initialState, relativeTime, visibleNotes, EMPTY_SNAPSHOT } from '../src/frame/state.ts'
 import { view } from '../src/frame/view.ts'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -506,7 +506,7 @@ test('dom: only children that changed order move, so a field being typed in keep
   const older = note({ id: 'note_a', title: 'A', read: true, createdAt: NOW - 3_600_000 })
   const newer = note({ id: 'note_b', title: 'B', read: true, createdAt: NOW - 60_000 })
   const target = { ok: true, terminalId: 'term_7', message: 'api · term_7 · local', verified: true }
-  const v = viewWith({ tab: 'all', snapshot: snapshot([newer, older]), replyNoteId: 'note_a', replyTarget: target, replyDraft: 'にほ' })
+  const v = viewWith({ tab: 'all', snapshot: snapshot([newer, older]), openNoteId: 'note_a', replyNoteId: 'note_a', replyTarget: target, replyDraft: 'にほ' })
   patch(doc, root, v.tree())
   const articles = () => domAll(root, (x) => x.tagName === 'ARTICLE')
   const articleA = articles().find((x) => x.attributes['data-note'] === 'note_a')
@@ -617,7 +617,7 @@ test('bridge: each action sends the request and payload the worker handles', { t
   reply.actions.setReplyDraft('  Go ahead\nline two  ')
   await reply.actions.sendReply(n)
   assert.deepEqual(reply.bridge.calls.at(-1), ['inbox.reply', { id: n.id, text: 'Go ahead\nline two', terminalId: 'term_7', environment: 'dev-box' }])
-  assert.deepEqual([reply.store.get().replyNoteId, reply.store.get().replyDraft, reply.store.get().replyBusy], [null, '', false])
+  assert.deepEqual([reply.store.get().replyNoteId, reply.store.get().replyDraft, reply.store.get().replyBusy], [n.id, '', false], 'the box stays open, empty')
 })
 
 test('bridge: replies are not sent empty, twice, to a stale note, or without a verified destination', { timeout: 10_000 }, async () => {
@@ -733,10 +733,10 @@ function viewWith(state, answers = {}) {
 test('view: Enter in the reply box sends; Shift+Enter, IME composition and empty text do not', { timeout: 10_000 }, async () => {
   const n = note()
   const target = { ok: true, terminalId: 'term_7', message: 'api · term_7 · local', verified: true }
-  const v = viewWith({ snapshot: snapshot([n]), replyNoteId: n.id, replyTarget: target }, { 'inbox.reply': { ok: true, message: 'Sent' } })
+  const v = viewWith({ snapshot: snapshot([n]), openNoteId: n.id, replyNoteId: n.id, replyTarget: target }, { 'inbox.reply': { ok: true, message: 'Sent' } })
   const box = () => find(v.tree(), byLabel('Reply'))
   assert.equal(box().tag, 'textarea')
-  assert.match(box().attrs.placeholder, /Enter to send · Shift\+Enter for a new line/)
+  assert.match(box().attrs.placeholder, /Enter sends, Shift\+Enter adds a line/)
 
   // Shift+Enter: the browser inserts the line break.
   const shift = keyEvent('Enter', { shiftKey: true, value: 'line one' })
@@ -773,28 +773,40 @@ test('view: Enter in the reply box sends; Shift+Enter, IME composition and empty
   await new Promise((r) => setImmediate(r))
   assert.deepEqual(v.bridge.calls, [['inbox.reply', { id: n.id, text: 'にほんご\n二行目', terminalId: 'term_7' }]])
 
-  // Typing updates the draft and the counter; the Send Reply button follows it.
-  const typing = viewWith({ snapshot: snapshot([n]), replyNoteId: n.id, replyTarget: target })
+  // Typing updates the draft; Send follows it, and the count shows only near the limit.
+  const typing = viewWith({ snapshot: snapshot([n]), openNoteId: n.id, replyNoteId: n.id, replyTarget: target })
   find(typing.tree(), byLabel('Reply')).on.input({ target: { value: '日本語' } })
   assert.equal(typing.store.get().replyDraft, '日本語')
-  assert.ok(find(typing.tree(), (x) => textOf(x) === '3 / 2000'))
-  assert.equal(find(typing.tree(), byText('Send Reply')).attrs.disabled, false)
+  assert.equal(find(typing.tree(), (x) => textOf(x) === '3 / 2000'), null)
+  assert.equal(find(typing.tree(), byText('Send')).attrs.disabled, false)
+  typing.store.set({ replyDraft: 'あ'.repeat(1601) })
+  assert.ok(find(typing.tree(), (x) => textOf(x) === '1601 / 2000'))
   typing.store.set({ replyDraft: '  ' })
-  assert.equal(find(typing.tree(), byText('Send Reply')).attrs.disabled, true)
+  assert.equal(find(typing.tree(), byText('Send')).attrs.disabled, true)
+  typing.store.set({ replyDraft: 'next', replyBusy: true })
+  assert.equal(find(typing.tree(), byText('Sending…')).attrs.disabled, true)
+  const busyBox = find(typing.tree(), byLabel('Reply'))
+  assert.deepEqual([busyBox.attrs.readonly, busyBox.attrs.disabled], [true, undefined], 'a disabled field would lose the focus')
 })
 
 test('view: the reply form shows its destination, its warnings and its failures', { timeout: 10_000 }, () => {
   const n = note({ source: 'agent-event' })
-  const checking = viewWith({ snapshot: snapshot([n]), replyNoteId: n.id, replyTarget: null }).tree()
+  const checking = viewWith({ snapshot: snapshot([n]), openNoteId: n.id, replyNoteId: n.id, replyTarget: null }).tree()
   assert.ok(find(checking, (x) => textOf(x) === 'Checking reply destination…'))
-  const failed = viewWith({ snapshot: snapshot([n]), replyNoteId: n.id, replyTarget: { ok: false, message: 'Terminal not found' } })
-  assert.ok(find(failed.tree(), (x) => x.attrs.role === 'alert' && textOf(x).includes('Terminal not found')))
-  find(failed.tree(), byText('Close')).on.click()
-  assert.equal(failed.store.get().replyNoteId, null)
-  const unverified = viewWith({ snapshot: snapshot([n]), replyNoteId: n.id, replyTarget: { ok: true, terminalId: 't', message: 'api · t', verified: false } }).tree()
+  const failed = viewWith({ snapshot: snapshot([n]), openNoteId: n.id, replyNoteId: n.id, replyTarget: { ok: false, message: 'Terminal not found' } })
+  assert.ok(find(failed.tree(), (x) => x.attrs.role === 'status' && textOf(x) === 'Cannot reply: Terminal not found'))
+  assert.equal(find(failed.tree(), byLabel('Reply')), null)
+  find(failed.tree(), byText('Check again')).on.click()
+  assert.deepEqual(failed.bridge.calls, [['inbox.replyTarget', { id: n.id }]])
+  const named = viewWith({ snapshot: snapshot([n]), openNoteId: n.id, replyNoteId: n.id, replyTarget: { ok: true, terminalId: 'term_7', terminalTitle: 'claude', workspaceName: 'api', environment: 'dev-box', message: 'api · claude (term_7) · dev-box' } }).tree()
+  const to = find(named, (x) => textOf(x) === 'To: api · claude · dev-box')
+  assert.equal(to.attrs.title, 'api · claude (term_7) · dev-box', 'the terminal id is in the tooltip')
+  const untitled = viewWith({ snapshot: snapshot([n]), openNoteId: n.id, replyNoteId: n.id, replyTarget: { ok: true, terminalId: 'term_7', workspaceName: 'api', message: 'm' } }).tree()
+  assert.ok(find(untitled, (x) => textOf(x) === 'To: api · term_7'), 'an unnamed terminal shows its id')
+  const unverified = viewWith({ snapshot: snapshot([n]), openNoteId: n.id, replyNoteId: n.id, replyTarget: { ok: true, terminalId: 't', message: 'api · t', verified: false } }).tree()
   assert.ok(find(unverified, (x) => textOf(x) === 'To: api · t (not verified)'))
   assert.ok(find(unverified, (x) => textOf(x).startsWith('This agent may be waiting at an approval prompt')))
-  const plain = viewWith({ snapshot: snapshot([note()]), replyNoteId: n.id, replyTarget: { ok: true, terminalId: 't', message: 'm' } }).tree()
+  const plain = viewWith({ snapshot: snapshot([note()]), openNoteId: n.id, replyNoteId: n.id, replyTarget: { ok: true, terminalId: 't', message: 'm' } }).tree()
   assert.equal(find(plain, (x) => textOf(x).startsWith('This agent may be waiting')), null)
 })
 
@@ -828,7 +840,7 @@ test('view: Enter in the new note title saves it, except while composing', { tim
 
 test('view: every control on a note calls its action', { timeout: 10_000 }, () => {
   const n = note({ filePath: 'src/app.ts', pinned: false, read: false, archived: false })
-  const v = viewWith({ snapshot: snapshot([n]) })
+  const v = viewWith({ snapshot: snapshot([n]), openNoteId: n.id })
   const press = (pred) => {
     const el = find(v.tree(), pred)
     assert.ok(el, String(pred))
@@ -836,12 +848,15 @@ test('view: every control on a note calls its action', { timeout: 10_000 }, () =
   }
   press(byText('Jump'))
   press(byText('Open File'))
-  press(byText('Reply'))
+  press(byText('Reply')) // open, but its destination was never asked for
   press(byLabel('Mark read'))
   press(byLabel('Pin'))
   press(byLabel('Archive'))
-  press((x) => x.tag === 'button' && textOf(x).includes('id …x_ab12cd'))
-  press((x) => x.tag === 'button' && textOf(x).includes('key deploy'))
+  assert.equal(find(v.tree(), (x) => textOf(x).includes('id …')), null)
+  assert.doesNotMatch(textOf(find(v.tree(), (x) => x.tag === 'article')), /x_ab12cd/, 'no ids until Details opens')
+  press(byText('Details'))
+  press((x) => x.tag === 'button' && textOf(x) === '⧉ …x_ab12cd')
+  press((x) => x.tag === 'button' && textOf(x) === '⧉ deploy')
   assert.deepEqual(v.calls, [
     ['jump', n.id, false],
     ['jump', n.id, true],
@@ -849,12 +864,13 @@ test('view: every control on a note calls its action', { timeout: 10_000 }, () =
     ['setRead', n.id, true],
     ['setPinned', n.id, true],
     ['setArchived', n.id, true],
+    ['toggleDetails'],
     ['copy', n.id, 'id'],
     ['copy', n.id, 'dedupeKey']
   ])
 
   const archived = note({ archived: true, read: true, pinned: true })
-  const va = viewWith({ snapshot: snapshot([archived]), tab: 'archived' })
+  const va = viewWith({ snapshot: snapshot([archived]), tab: 'archived', openNoteId: archived.id })
   find(va.tree(), byLabel('Restore')).on.click()
   find(va.tree(), byLabel('Delete permanently')).on.click()
   find(va.tree(), byLabel('Unpin')).on.click()
@@ -868,12 +884,13 @@ test('view: every control on a note calls its action', { timeout: 10_000 }, () =
     ['clearArchived']
   ])
 
-  // No terminal, no workspace, replies off: no Reply, Jump or Open File.
+  // No terminal, no workspace, replies off: no reply box, Jump or Open File.
   const bare = note({ terminalId: undefined, workspaceId: undefined, workspacePath: undefined, filePath: undefined })
-  const vb = viewWith({ snapshot: snapshot([bare], { replyEnabled: true }) }).tree()
+  const vb = viewWith({ snapshot: snapshot([bare], { replyEnabled: true }), openNoteId: bare.id }).tree()
   for (const label of ['Reply', 'Jump', 'Open File']) assert.equal(find(vb, byText(label)), null, label)
-  const off = viewWith({ snapshot: snapshot([note()], { replyEnabled: false }) }).tree()
-  assert.equal(find(off, byText('Reply')), null)
+  assert.equal(find(vb, byLabel('Reply')), null)
+  const off = viewWith({ snapshot: snapshot([note()], { replyEnabled: false }), openNoteId: n.id }).tree()
+  assert.equal(find(off, byText('Reply')) ?? find(off, byLabel('Reply')), null)
 })
 
 test('view: header, tabs, filters, compose and status controls call their actions', { timeout: 10_000 }, () => {
@@ -888,7 +905,7 @@ test('view: header, tabs, filters, compose and status controls call their action
   find(tree, (x) => x.attrs.role === 'tab' && textOf(x) === 'Pinned').on.click()
   find(tree, byLabel('Search notes')).on.input({ target: { value: 'deploy' } })
   find(tree, byLabel('Host')).on.change({ target: { value: 'alpha' } })
-  find(tree, (x) => x.attrs['aria-expanded'] !== undefined).on.click()
+  find(tree, (x) => x.attrs['aria-expanded'] !== undefined && textOf(x).includes('Sync & Receivers')).on.click()
   assert.deepEqual(v.calls, [['toggleCompose'], ['sync'], ['markAllRead'], ['setTab', 'pinned'], ['setSearch', 'deploy'], ['setHostFilter', 'alpha'], ['toggleStatus']])
   assert.deepEqual(
     findAll(v.tree(), (x) => x.tag === 'option' && x.key !== undefined).map((o) => o.attrs.value),
@@ -920,20 +937,21 @@ test('view: the thread shows answers as Markdown and the user\'s replies as plai
   const n = note({
     body: 'See [docs](https://docs.example) <b>raw</b>',
     replies: [
-      { id: 'u1', from: 'user', at: NOW - 120_000, text: 'Use **Postgres**', by: 'desk', target: 'api · term_7' },
+      { id: 'u1', from: 'user', at: NOW - 120_000, text: 'Use **Postgres**', by: 'desk', target: 'api · term_7 · local' },
       { id: 'a1', from: 'ai', at: NOW - 60_000, text: 'Done: `ok` <script>x</script>', by: 'claude' }
     ]
   })
-  const v = viewWith({ snapshot: snapshot([n]) })
+  const v = viewWith({ snapshot: snapshot([n]), openNoteId: n.id })
   const tree = v.tree()
   const entries = findAll(tree, (x) => x.attrs['data-from'] !== undefined)
   assert.deepEqual(entries.map((e) => [e.key, e.attrs['data-from']]), [['u1', 'user'], ['a1', 'ai']])
-  assert.equal(find(entries[0], (x) => x.tag === 'strong'), null, 'user text is not Markdown')
-  assert.ok(find(entries[0], (x) => textOf(x) === 'Use **Postgres**'))
-  assert.match(textOf(entries[0]), /desk → api · term_7 · 2m ago/)
+  assert.deepEqual(find(entries[0], (x) => x.attrs.class === 'entry-text').children, ['Use **Postgres**'], 'user text is not Markdown')
+  assert.equal(textOf(entries[0]), 'You (desk) 2m agoUse **Postgres**', 'who and when; the destination is in Details')
+  const details = find(viewWith({ snapshot: snapshot([n]), openNoteId: n.id, detailsOpen: true }).tree(), (x) => textOf(x) === 'Sent toapi · term_7 · local')
+  assert.ok(details)
   assert.ok(find(entries[1], (x) => x.tag === 'code' && textOf(x) === 'ok'))
   assertSafeTree(find(entries[1], (x) => x.attrs.class === 'md'), 'thread')
-  assert.match(textOf(entries[1]), /claude · 1m ago/)
+  assert.match(textOf(entries[1]), /^claude 1m ago/)
 
   const host = find(tree, (x) => x.attrs.class === 'md-host')
   let prevented = false
@@ -961,6 +979,210 @@ test('view: the thread shows answers as Markdown and the user\'s replies as plai
   assert.equal(otherPrevented, false)
 })
 
+const thread = (count) =>
+  Array.from({ length: count }, (_, i) => ({ id: `r${i + 1}`, from: i % 2 ? 'ai' : 'user', at: NOW - (count - i) * 60_000, text: `text ${i + 1}`, by: i % 2 ? 'claude' : 'Orca Desktop' }))
+const byHead = (x) => x.tag === 'button' && x.attrs.class === 'note-head'
+const entryKeys = (tree) => findAll(tree, (x) => x.attrs['data-from'] !== undefined).map((e) => e.key)
+
+test('view: a closed note is one row with its state, title and newest reply, and no ids, body or thread', { timeout: 10_000 }, () => {
+  const replies = [...thread(7), { id: 'r8', from: 'ai', at: NOW - 60_000, text: '# Done\n\n- moved **all** rows\n- `ok`', by: 'claude' }]
+  const v = viewWith({ snapshot: snapshot([note({ replies, pinned: true })]) })
+  const row = find(v.tree(), (x) => x.tag === 'article')
+  assert.equal(textOf(find(row, byHead)), 'Review★api · dev-box · 8 replies5m agoDeploy?claude 1m ago: Done moved all rows ok')
+  assert.deepEqual(findAll(row, (x) => x.attrs.class === 'md-host' || x.tag === 'textarea'), [])
+  assert.doesNotMatch(textOf(row), /term_7|ab12cd|text 7/)
+  assert.deepEqual(findAll(row, (x) => x.tag === 'button' && x.attrs['aria-label']).map((b) => b.attrs['aria-label']), ['Mark read', 'Archive'])
+
+  const preview = (over) => textOf(find(viewWith({ snapshot: snapshot([note(over)]), tab: 'all' }).tree(), (x) => x.attrs.class === 'preview'))
+  assert.equal(preview({ replies: [{ id: 'u', from: 'user', at: NOW, text: 'Use **it**\nnow', by: 'Orca Desktop' }] }), 'You just now: Use **it** now', 'your text is not Markdown')
+  assert.equal(preview({}), 'Body bold', 'no reply yet: the body')
+  // A read note has no unread mark.
+  const dot = (x) => x.attrs.title === 'Unread'
+  assert.ok(find(v.tree(), dot))
+  assert.equal(find(viewWith({ snapshot: snapshot([note({ read: true })]), tab: 'all' }).tree(), dot), null)
+})
+
+test('view: old replies fold behind a count; the newest two always show, also when one more arrives', { timeout: 10_000 }, () => {
+  const sizes = [0, 1, 2, 3, 4, 8].map((n) => [foldThread(thread(n)).earlier.length, foldThread(thread(n)).newest.length])
+  assert.deepEqual(sizes, [[0, 0], [0, 1], [0, 2], [0, 3], [2, 2], [6, 2]], 'a single reply is never folded')
+
+  const v = viewWith({ snapshot: snapshot([note({ replies: thread(8) })]), openNoteId: note().id })
+  assert.deepEqual(entryKeys(v.tree()), ['r7', 'r8'])
+  v.actions.received(snapshot([note({ replies: thread(9) })]))
+  assert.deepEqual(entryKeys(v.tree()), ['r8', 'r9'])
+  const more = find(v.tree(), byText('7 earlier replies'))
+  assert.equal(more.attrs['aria-expanded'], 'false')
+  more.on.click()
+  assert.deepEqual(entryKeys(v.tree()), ['r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'r7', 'r8', 'r9'])
+  find(v.tree(), byText('Hide 7 earlier replies')).on.click()
+  assert.deepEqual(entryKeys(v.tree()), ['r8', 'r9'])
+  const short = viewWith({ snapshot: snapshot([note({ replies: thread(3) })]), openNoteId: note().id }).tree()
+  assert.deepEqual(entryKeys(short), ['r1', 'r2', 'r3'])
+  assert.equal(find(short, (x) => x.attrs.class === 'divider'), null)
+})
+
+const LONG_BODY = [
+  'The certificate ends on the 24th.',
+  '### Steps',
+  '1. Run the command\n2. Wait for `OK`\n3. Answer here\n4. I check it',
+  'Run this:',
+  '```sh\ncd work\n./install --what?\n./check\n```',
+  'Can you do it today?',
+  'Thanks.'
+].join('\n\n')
+
+test('markdown: a long body folds its middle in whole blocks and keeps the question', { timeout: 10_000 }, () => {
+  const parts = (source) => {
+    const fold = foldBody(source)
+    return fold && [fold.start, fold.end].map((part) => part.children.map((b) => b.tag))
+  }
+  assert.deepEqual(parts(LONG_BODY), [['p', 'h3', 'ol'], ['p', 'p']], 'the command goes with the line that leads into it')
+  assert.match(textOf(foldBody(LONG_BODY).end), /^Can you do it today\?Thanks\.$/, 'a ? inside a command is not the question')
+
+  const lines = (n) => `\`\`\`\n${'x\n'.repeat(n)}\`\`\``
+  assert.deepEqual(parts(`one\n\n${lines(20)}\n\nlast`), [['p'], ['p']], 'no question: the last block stays')
+  assert.deepEqual(parts(`${lines(20)}\n\n${lines(20)}\n\nlast`), [['pre'], ['p']], 'the first block shows whole, however long')
+  assert.deepEqual(parts(`one\n\n## Two\n\n${lines(20)}\n\n終わりましたか？`), [['p'], ['p']], 'no heading is left without its text')
+  assert.equal(parts('one\n\ntwo\n\nthree'), null)
+  assert.equal(parts(lines(40)), null, 'a single block is never cut')
+  assert.equal(parts(''), null)
+  // Wide characters fill a line twice as fast.
+  assert.equal(foldBody(Array.from({ length: 6 }, () => 'a'.repeat(48)).join('\n\n')), null)
+  assert.deepEqual(parts(Array.from({ length: 6 }, () => 'あ'.repeat(48)).join('\n\n')), [['p', 'p', 'p'], ['p']])
+})
+
+test('view: a long body folds only when a thread follows it, and opens in full', { timeout: 10_000 }, () => {
+  const open = (over) => viewWith({ snapshot: snapshot([note({ body: LONG_BODY, ...over })]), openNoteId: note().id })
+  const command = (tree) => find(tree, (x) => x.tag === 'pre')
+  const alone = open({}).tree()
+  assert.ok(command(alone), 'nothing follows the body: all of it shows')
+  assert.equal(find(alone, byText('⋯ Show more')), null)
+
+  const v = open({ replies: thread(1) })
+  assert.equal(command(v.tree()), null)
+  assert.match(textOf(find(v.tree(), (x) => x.attrs.class === 'body')), /I check it⋯ Show moreCan you do it today\?Thanks\.$/)
+  find(v.tree(), byText('⋯ Show more')).on.click()
+  assert.ok(command(v.tree()))
+  find(v.tree(), byText('Show less')).on.click()
+  assert.equal(command(v.tree()), null)
+  assert.equal(find(open({ body: 'short', replies: thread(1) }).tree(), byText('⋯ Show more')), null)
+})
+
+test('view: an open note reads title, body, thread, reply box, and its buttons come last', { timeout: 10_000 }, () => {
+  const n = note({ replies: thread(3), filePath: 'a.ts' })
+  const target = { ok: true, terminalId: 'term_7', message: 'm' }
+  const v = viewWith({ snapshot: snapshot([n, note({ id: 'note_b' })]), openNoteId: n.id, replyNoteId: n.id, replyTarget: target, detailsOpen: true })
+  const parts = () => find(v.tree(), (x) => x.attrs.class === 'note-open').children.map((x) => x.key)
+  assert.deepEqual(parts(), ['body', 'thread', `reply-${n.id}`, 'footer', 'details'])
+  assert.ok(find(v.tree(), (x) => x.attrs.class === 'list has-open'))
+
+  // Jump sits next to Send, and moves to the last row when there is no box to send from.
+  const jumpIn = () => {
+    const jumps = findAll(v.tree(), byText('Jump')).length
+    const inReply = Boolean(find(find(v.tree(), (x) => x.key === `reply-${n.id}`), byText('Jump')))
+    return [jumps, inReply ? 'reply' : 'footer']
+  }
+  assert.deepEqual(jumpIn(), [1, 'reply'])
+  v.store.set({ replyTarget: null })
+  assert.deepEqual(jumpIn(), [1, 'reply'], 'while the destination is checked')
+  v.store.set({ replyTarget: { ok: false, message: 'gone' } })
+  assert.deepEqual(jumpIn(), [1, 'footer'])
+  v.store.set({ openNoteId: null })
+  assert.ok(find(v.tree(), (x) => x.attrs.class === 'list'))
+})
+
+test('view: opening a note asks for its destination, closes the other one and folds it again', { timeout: 10_000 }, async () => {
+  const a = note({ id: 'note_a', replies: thread(8) })
+  const b = note({ id: 'note_b' })
+  const bare = note({ id: 'note_c', terminalId: undefined })
+  const v = viewWith({ snapshot: snapshot([a, b, bare]) }, { 'inbox.replyTarget': { ok: true, terminalId: 'term_7', message: 'm' } })
+  const head = (id) => find(find(v.tree(), (x) => x.attrs['data-note'] === id), byHead)
+  const openNotes = () => findAll(v.tree(), (x) => x.tag === 'button' && x.attrs.class === 'note-head' && x.attrs['aria-expanded'] === 'true').length
+  const click = async (id) => {
+    head(id).on.click()
+    await new Promise((r) => setImmediate(r))
+  }
+  await click('note_a')
+  v.store.set({ earlierOpen: true, bodyOpen: true, detailsOpen: true })
+  await click('note_b')
+  assert.equal(openNotes(), 1)
+  const { openNoteId, earlierOpen, bodyOpen, detailsOpen } = v.store.get()
+  assert.deepEqual([openNoteId, earlierOpen, bodyOpen, detailsOpen], ['note_b', false, false, false])
+  await click('note_c')
+  assert.deepEqual(v.bridge.calls, [['inbox.replyTarget', { id: 'note_a' }], ['inbox.replyTarget', { id: 'note_b' }]], 'nothing is sent or marked read')
+  await click('note_c')
+  assert.equal(openNotes(), 0)
+})
+
+test('bridge: each note keeps its unsent reply while others are open; sending clears only its own', { timeout: 10_000 }, async () => {
+  const a = note({ id: 'note_a' })
+  const b = note({ id: 'note_b' })
+  let finish
+  const { store, actions } = setup({ snapshot: snapshot([a, b]) }, {
+    'inbox.replyTarget': { ok: true, terminalId: 'term_7', message: 'm' },
+    'inbox.reply': () => new Promise((r) => (finish = r))
+  })
+  await actions.toggleNote(a)
+  actions.setReplyDraft('for a')
+  await actions.toggleNote(b)
+  assert.equal(store.get().replyDraft, '')
+  actions.setReplyDraft('for b')
+  await actions.toggleNote(b)
+  assert.deepEqual([store.get().openNoteId, store.get().replyDraft], [null, ''])
+  await actions.toggleNote(a)
+  assert.equal(store.get().replyDraft, 'for a')
+  await actions.openReply(a)
+  assert.equal(store.get().replyDraft, 'for a', 'checking the destination again keeps the text')
+
+  // The send finishes after the person moved on to the other note.
+  const sending = actions.sendReply(a)
+  await actions.toggleNote(b)
+  finish({ ok: true, message: 'Sent' })
+  await sending
+  assert.deepEqual([store.get().replyNoteId, store.get().replyDraft], ['note_b', 'for b'])
+  await actions.toggleNote(a)
+  assert.equal(store.get().replyDraft, '', 'the sent text does not come back')
+
+  // Text deleted by hand does not come back either.
+  await actions.toggleNote(b)
+  actions.setReplyDraft(' ')
+  await actions.toggleNote(a)
+  await actions.toggleNote(b)
+  assert.equal(store.get().replyDraft, '')
+})
+
+test('dom: the reply box is the same element through a new answer, folding and details', { timeout: 10_000 }, () => {
+  const doc = fakeDocument()
+  const root = doc.createElement('div')
+  const n = note({ replies: thread(3) })
+  const v = viewWith({ snapshot: snapshot([n]), openNoteId: n.id, replyNoteId: n.id, replyTarget: { ok: true, terminalId: 'term_7', message: 'm' }, replyDraft: 'half' })
+  const box = () => domAll(root, (x) => x.tagName === 'TEXTAREA')[0]
+  patch(doc, root, v.tree())
+  const first = box()
+  assert.ok(first)
+  const steps = [
+    () => v.actions.received(snapshot([{ ...n, replies: thread(8) }])),
+    () => v.actions.toggleEarlier(),
+    () => v.actions.toggleDetails(),
+    () => v.actions.toggleEarlier(),
+    () => v.actions.toggleDetails(),
+    () => v.store.set({ replyBusy: true })
+  ]
+  for (const [i, step] of steps.entries()) {
+    step()
+    patch(doc, root, v.tree())
+    assert.equal(box(), first, `step ${i}`)
+    assert.equal(box().value, 'half')
+  }
+})
+
+test('markdown: a one-line preview drops the marks, keeps words apart and cuts by character', { timeout: 10_000 }, () => {
+  assert.equal(markdownLine('# A\n\n- b `c`\n- [d](https://x.example)\n\n| e | f |\n|---|---|\n| g | h |\n\n```\ni\n```'), 'A b c d e f g h i')
+  assert.equal(markdownLine('<b>x</b> &amp; y'), '<b>x</b> & y')
+  assert.equal(oneLine('😀😀😀😀', 3), '😀😀…')
+  assert.equal(oneLine('  a\n\tb ', 3), 'a b')
+})
+
 // ---------------------------------------------------------------------------------------------
 // The page: main.ts with a stand-in orca and document
 
@@ -970,6 +1192,13 @@ async function loadMain(tag, { shell }) {
   const doc = fakeDocument()
   const root = doc.createElement('div')
   let fallbackRemoved = false
+  // main.ts scrolls to the note, or the details, just opened.
+  const scrolled = []
+  root.querySelectorAll = (selector) =>
+    domAll(root, (x) => (selector === '.details' ? x.attributes.class?.startsWith('details') : x.tagName === 'ARTICLE')).map((x) => ({
+      getAttribute: (name) => x.attributes[name],
+      scrollIntoView: (options) => scrolled.push([x.attributes['data-note'] ?? 'details', options])
+    }))
   doc.getElementById = (id) => (id === 'root' ? root : id === 'fallback' ? { remove: () => (fallbackRemoved = true) } : null)
   const bridge = fakeBridge({ 'inbox.snapshot': snapshot([]) }, { shell: false })
   const pushes = {}
@@ -990,7 +1219,7 @@ async function loadMain(tag, { shell }) {
   }
   const settle = () => new Promise((r) => setImmediate(r))
   await settle()
-  return { root, bridge, pushes, intervals, settle, restore, fallbackRemoved: () => fallbackRemoved }
+  return { root, bridge, pushes, scrolled, intervals, settle, restore, fallbackRemoved: () => fallbackRemoved }
 }
 
 test('page: loads the inbox, shows worker pushes, and opens links through Orca only when it can', { timeout: 10_000 }, async () => {
@@ -1021,16 +1250,33 @@ async function checkDesktopPage(page) {
   const cards = domAll(page.root, (x) => x.tagName === 'ARTICLE')
   assert.deepEqual(cards.map((x) => x.attributes['data-note']), ['note_pushed'])
 
+  // Opening a note scrolls to it once; later pushes leave the scroll position alone.
+  await openFirstNote(page)
+  page.pushes['inbox.updated'](snapshot([note({ id: 'note_pushed', body: 'See [docs](https://docs.example)' })]))
+  await page.settle()
+  assert.deepEqual(page.scrolled, [['note_pushed', { block: 'nearest' }]])
+  domAll(page.root, (x) => x.tagName === 'BUTTON' && x.textContent === 'Details')[0].dispatch('click')
+  await page.settle()
+  page.pushes['inbox.updated'](snapshot([note({ id: 'note_pushed', body: 'See [docs](https://docs.example)' })]))
+  await page.settle()
+  assert.deepEqual(page.scrolled.slice(1), [['details', { block: 'nearest' }]])
+
   const host = domAll(page.root, (x) => x.attributes.class === 'md-host')[0]
   host.dispatch('click', { target: linkTarget, preventDefault() {} })
   await page.settle()
   assert.deepEqual(page.bridge.opened, ['https://docs.example'])
 }
 
+async function openFirstNote(page) {
+  domAll(page.root, (x) => x.attributes.class === 'note-head')[0].dispatch('click')
+  await page.settle()
+}
+
 /** Without Orca's shell the link stays shut and the panel says why. */
 async function checkBrowserlessLinks(bare) {
   bare.pushes['inbox.updated'](snapshot([note({ id: 'note_pushed', body: 'See [docs](https://docs.example)' })]))
   await bare.settle()
+  await openFirstNote(bare)
   domAll(bare.root, (x) => x.attributes.class === 'md-host')[0].dispatch('click', { target: linkTarget, preventDefault() {} })
   await bare.settle()
   assert.deepEqual(bare.bridge.opened, [])

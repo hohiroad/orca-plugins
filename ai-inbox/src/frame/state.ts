@@ -1,5 +1,5 @@
 /** The panel's state, and what is worked out from it. No DOM and no Orca: tested in Node. */
-import type { InboxNote, InboxSnapshot, NoteLevel, ReplyTarget } from '../protocol.ts'
+import type { InboxNote, InboxSnapshot, NoteLevel, NoteReply, ReplyTarget } from '../protocol.ts'
 
 export type Tab = 'unread' | 'all' | 'pinned' | 'archived'
 export const TABS: readonly Tab[] = ['unread', 'all', 'pinned', 'archived']
@@ -16,9 +16,17 @@ export interface PanelState {
   draftTitle: string
   draftBody: string
   draftLevel: NoteLevel
+  /** The note whose body, thread and reply box are shown; the others are one row each. */
+  openNoteId: string | null
+  /** For the open note only; each goes back to folded when another note opens. */
+  earlierOpen: boolean
+  bodyOpen: boolean
+  detailsOpen: boolean
   replyNoteId: string | null
   replyTarget: ReplyTarget | null
   replyDraft: string
+  /** Unsent reply text of notes that are not open, by note id. */
+  savedDrafts: Readonly<Record<string, string>>
   replyBusy: boolean
   /** `<note id>:<field>` of the last value copied, for the check mark. */
   copied: string | null
@@ -58,9 +66,14 @@ export function initialState(now: number): PanelState {
     draftTitle: '',
     draftBody: '',
     draftLevel: 'info',
+    openNoteId: null,
+    earlierOpen: false,
+    bodyOpen: false,
+    detailsOpen: false,
     replyNoteId: null,
     replyTarget: null,
     replyDraft: '',
+    savedDrafts: {},
     replyBusy: false,
     copied: null,
     statusOpen: false,
@@ -135,6 +148,24 @@ export function visibleNotes(state: Pick<PanelState, 'snapshot' | 'tab' | 'hostF
     }
     return true
   })
+}
+
+/** The newest replies that always show: usually a question and its answer. */
+const NEWEST_SHOWN = 2
+
+/**
+ * Splits a thread (oldest first) into the replies that fold away and the newest ones that stay. A
+ * single reply is never folded: the control would take as much room as the reply.
+ */
+export function foldThread(replies: readonly NoteReply[]): { earlier: readonly NoteReply[]; newest: readonly NoteReply[] } {
+  const hidden = replies.length - NEWEST_SHOWN
+  if (hidden < 2) return { earlier: [], newest: replies }
+  return { earlier: replies.slice(0, hidden), newest: replies.slice(hidden) }
+}
+
+/** Whether a note can be answered from the panel. */
+export function canReply(state: Pick<PanelState, 'snapshot'>, note: InboxNote): boolean {
+  return state.snapshot.replyEnabled && Boolean(note.terminalId)
 }
 
 export function emptyText(tab: Tab): { title: string; description: string } {
