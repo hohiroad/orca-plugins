@@ -855,6 +855,9 @@ test('view: a closed terminal shows its replacement, or the terminals to choose 
   await asking.actions.sendReply(n)
   // Only a pick says so to the worker, which refuses one of several that the person did not pick.
   assert.deepEqual(asking.bridge.calls, [['inbox.reply', { id: n.id, text: 'plan B', terminalId: 'term_a', environment: 'dev-box', chosen: true }]])
+  // Sent: the note now goes there, so the next reply is neither a pick nor a replacement.
+  assert.equal(asking.store.get().replyTarget.terminalId, 'term_a')
+  assert.deepEqual([asking.store.get().replyTarget.notice, asking.store.get().replyTarget.chosen], [undefined, undefined])
 
   // A choice from a list that is no longer shown changes nothing.
   asking.store.set({ replyTarget: { ok: false, message: 'x', choices: [{ terminalId: 'term_c' }] } })

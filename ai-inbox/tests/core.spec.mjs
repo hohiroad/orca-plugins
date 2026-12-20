@@ -1256,6 +1256,8 @@ test('workspace-match: only the note\'s own path makes its workspace certain', (
   assert.equal(isWorkspaceCertain({ workspacePath: '/home/dev/work/b', hostId: 'runtime:dev-box' }, [other], other), false)
   assert.equal(isWorkspaceCertain({ workspacePath: '/home/dev/work/b', hostId: 'runtime:dev-box', hostLabel: 'local' }, [other], other), false)
   assert.equal(isWorkspaceCertain({ workspacePath: '/home/dev/work/b', hostId: 'ssh:dev-box' }, [twin], twin), true)
+  // Naming its machine settles which of two same-path workspaces is the note's.
+  assert.equal(isWorkspaceCertain({ workspacePath: '/home/dev/work/b', hostId: 'runtime:dev-box' }, [other, twin], twin), true)
   assert.equal(isWorkspaceCertain({ workspacePath: '/home/dev/work/b', hostId: 'runtime:dev-box' }, [twin], twin), true)
   assert.equal(isWorkspaceCertain({ workspacePath: '/home/dev/work/b', hostId: 'local' }, [other], other), true)
   // A path that climbs out of the workspace is not in it.

@@ -87,14 +87,17 @@ export function isWorkspaceCertain(
   const notePath = note.workspacePath
   // A path that climbs out with `..` may point anywhere; matching it by prefix would be a guess.
   if (!notePath || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(notePath)) return false
-  // A note that names another machine is certain only in a workspace of that machine; the same
-  // path elsewhere is a different directory. Only the sender's host id counts: the label may have
-  // been filled in from the guessed workspace itself.
+  // A note that names another machine is certain only in a workspace of that machine, and only that
+  // machine's workspaces compete for its path; the same path elsewhere is a different directory.
+  // Only the sender's host id counts: the label may have been filled in from the guessed workspace.
+  let rivals = workspaces
   if (note.hostId && note.hostId !== 'local') {
     const machine = (id: string): string => id.toLowerCase().replace(/^(?:ssh|runtime):/, '')
     const noteMachine = machine(note.hostId)
-    const wsMachines = [matched.hostId, matched.environment].filter((v): v is string => Boolean(v)).map(machine)
-    if (!wsMachines.includes(noteMachine)) return false
+    const onNoteMachine = (w: WorkspaceEntry): boolean =>
+      [w.hostId, w.environment].filter((v): v is string => Boolean(v)).map(machine).includes(noteMachine)
+    if (!onNoteMachine(matched)) return false
+    rivals = workspaces.filter(onNoteMachine)
   }
   const depth = (w: WorkspaceEntry): number => {
     let best = -1
@@ -107,7 +110,7 @@ export function isWorkspaceCertain(
   }
   const own = depth(matched)
   if (own < 0) return false
-  return workspaces.every((w) => w === matched || depth(w) < own)
+  return rivals.every((w) => w === matched || depth(w) < own)
 }
 
 export function matchWorkspace(

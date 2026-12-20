@@ -242,9 +242,13 @@ export function createActions(bridge: Bridge, store: Store): Actions {
           // meanwhile; that note's draft is not this one's to clear.
           const savedDrafts = { ...get().savedDrafts }
           delete savedDrafts[note.id]
+          // The note now points at the terminal it was sent to, so the line about a replacement goes.
+          const sentTarget = get().replyNoteId === note.id ? get().replyTarget : null
+          const { notice: _notice, chosen: _chosen, ...settled } = sentTarget ?? { ok: false, message: '' }
           set({
             ...(res.snapshot ? { snapshot: res.snapshot } : {}),
             ...(get().replyNoteId === note.id ? { replyDraft: '' } : {}),
+            ...(sentTarget && (sentTarget.notice || sentTarget.chosen) ? { replyTarget: settled } : {}),
             savedDrafts,
             feedback: null
           })
