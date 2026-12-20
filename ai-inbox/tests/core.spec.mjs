@@ -1305,6 +1305,32 @@ test('reply route: a closed terminal is replaced without asking only when the li
   const first = ingest(line, [L])
   assert.equal(outcome(ingest({ ...line, terminalId: 'term_2', workspacePath: undefined, branch: 'dev' }, [L], first), [L]).auto, false)
 
+  // A line that names no terminal, or the same one without a path, does not lend its place to the note's terminal.
+  const B = { ...O, id: 'b', path: '/home/dev/work/b', branch: 'b' }
+  assert.equal(outcome(ingest({ title: 'Q', dedupeKey: 'q', body: 'next', workspacePath: B.path }, [L, B], first), [L, B]).auto, true)
+  assert.equal(outcome(ingest({ title: 'Q', dedupeKey: 'q', body: 'next', workspacePath: B.path }, [L, B], first), [L, B]).workspace, 'here')
+  assert.equal(outcome(ingest({ ...line, body: 'again', workspacePath: undefined, branch: 'main' }, [L], first), [L]).auto, false)
+
+  // A path too long to keep whole is not kept, so a `..` past the cut cannot vanish.
+  const long = `${L.path}/${'x/'.repeat(2100)}${'../'.repeat(2101)}b`
+  assert.equal(ingest({ ...line, workspacePath: long }, [L])[0].workspacePath, undefined)
+  assert.equal(outcome(ingest({ ...line, workspacePath: long }, [L]), [L]).auto, false)
+
+  // The sender's own name for a paired machine rules out another machine's workspace of that path.
+  const envs = ['dev-box', 'other-box'].map((environment, i) => ({ ...R, id: environment, environment, hostId: `runtime:${environment}`, path: i ? L.path : '/home/dev/work/b', worktreeSelector: `id:${environment}` }))
+  assert.equal(outcome(ingest({ ...line, hostLabel: 'dev-box' }, envs), envs).auto, false)
+  assert.equal(outcome(ingest({ ...line, hostLabel: 'other-box' }, envs), envs).auto, true)
+
+  // A marker that names another terminal than the one it was read from does not take the reader's workspace.
+  const marker = extractTerminalRecords(['[[ORCA_NOTE:{"title":"Q","terminalId":"term_old","terminalTitle":"lead"}]]'], {
+    terminalId: 'term_scan',
+    workspacePath: B.path,
+    workspaceId: 'b'
+  }).notes[0]
+  assert.deepEqual([marker.terminalId, marker.workspacePath, marker.workspaceId], ['term_old', undefined, undefined])
+  const own = extractTerminalRecords(['[[ORCA_NOTE:{"title":"Q"}]]'], { terminalId: 'term_scan', workspacePath: B.path, workspaceId: 'b' }).notes[0]
+  assert.deepEqual([own.terminalId, own.workspacePath], ['term_scan', B.path])
+
   // A moved note read again from an older line keeps the newer line's workspace.
   const older = { ...line, createdAt: 100, body: 'old' }
   const newer = { ...line, createdAt: 200, body: 'new', terminalId: 'term_2', workspacePath: O.path }

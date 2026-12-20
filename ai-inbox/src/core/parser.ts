@@ -47,6 +47,13 @@ export function parseRawNoteObject(
   const read =
     obj.read === true || defaults.read === true || (levelRaw !== undefined && normalizeLevel(levelRaw) === 'done')
 
+  // A record that names another terminal than the one it was read from speaks of that terminal; the
+  // reading terminal's workspace says nothing about where that one is.
+  const namedTerminal = toStringOrUndefined(obj.terminalId)
+  const place =
+    defaults.terminalId !== undefined && namedTerminal !== undefined && namedTerminal !== defaults.terminalId
+      ? {}
+      : defaults
   return {
     id: toStringOrUndefined(obj.id) ?? defaults.id,
     dedupeKey: toStringOrUndefined(obj.dedupeKey) ?? toStringOrUndefined(obj.key) ?? defaults.dedupeKey,
@@ -56,15 +63,15 @@ export function parseRawNoteObject(
     source: defaults.source,
     hostId: toStringOrUndefined(obj.hostId) ?? defaults.hostId,
     hostLabel: toStringOrUndefined(obj.hostLabel) ?? toStringOrUndefined(obj.host) ?? defaults.hostLabel,
-    workspaceId: toStringOrUndefined(obj.workspaceId) ?? defaults.workspaceId,
-    workspaceName: toStringOrUndefined(obj.workspaceName) ?? toStringOrUndefined(obj.workspace) ?? defaults.workspaceName,
+    workspaceId: toStringOrUndefined(obj.workspaceId) ?? place.workspaceId,
+    workspaceName: toStringOrUndefined(obj.workspaceName) ?? toStringOrUndefined(obj.workspace) ?? place.workspaceName,
     workspacePath:
       toStringOrUndefined(obj.workspacePath) ??
       toStringOrUndefined(obj.cwd) ??
       toStringOrUndefined(obj.path) ??
-      defaults.workspacePath,
-    branch: toStringOrUndefined(obj.branch) ?? defaults.branch,
-    terminalId: toStringOrUndefined(obj.terminalId) ?? defaults.terminalId,
+      place.workspacePath,
+    branch: toStringOrUndefined(obj.branch) ?? place.branch,
+    terminalId: namedTerminal ?? defaults.terminalId,
     terminalTitle: toStringOrUndefined(obj.terminalTitle),
     filePath: toStringOrUndefined(obj.filePath) ?? toStringOrUndefined(obj.file) ?? defaults.filePath,
     agent: toStringOrUndefined(obj.agent) ?? defaults.agent,

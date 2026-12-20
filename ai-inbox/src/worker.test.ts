@@ -1294,6 +1294,33 @@ test('a note from another machine is not answered in this machine\'s directory o
   assert.equal(host.callsOf('terminal.sendText').length, 0)
 })
 
+test('a closed terminal is not replaced while the workspace\'s terminal list is cut short', async () => {
+  const host = mockHost({
+    settings: REPLY_SETTINGS,
+    results: {
+      ...REPLY_RESULTS,
+      'terminal.list': { terminals: [{ id: 'term_a', title: 'lead' }], truncated: true },
+      'agents.list': { agents: [{ terminalId: 'term_a' }] }
+    }
+  })
+  worker = await mountWorker(main, { host })
+  const added = (await worker.request('inbox.add', {
+    title: 'Which plan?',
+    workspacePath: '/home/dev/work/api',
+    terminalId: 'term_old',
+    terminalTitle: 'lead'
+  })) as InboxSnapshot
+  const id = added.notes[0].id
+
+  const target = (await worker.request('inbox.replyTarget', { id })) as ReplyTarget
+  assert.notEqual(target.terminalId, 'term_a')
+  for (const chosen of [false, true]) {
+    const res = (await worker.request('inbox.reply', { id, text: 'hi', terminalId: 'term_a', chosen })) as ReplyResult
+    assert.equal(res.ok, false)
+  }
+  assert.equal(host.callsOf('terminal.sendText').length, 0)
+})
+
 test('a paired terminal that cannot be checked is not replaced by another', async () => {
   await withFakeOrca(async (logFile) => {
     process.env.FAKE_ORCA_TERMINALS = JSON.stringify([{ handle: 'term_remote_new', title: 'lead', writable: true, tabId: 't', leafId: 'l' }])

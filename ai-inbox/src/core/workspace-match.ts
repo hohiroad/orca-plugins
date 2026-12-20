@@ -94,6 +94,14 @@ export function isWorkspaceCertain(
     const wsMachines = [matched.hostId, matched.environment].filter((v): v is string => Boolean(v)).map(machineName)
     if (!wsMachines.includes(noteMachine)) return false
   }
+  // The sender's own name for its machine (`--host`) rules out a workspace of another machine it
+  // names. A label filled in from the matched workspace names that workspace's machine.
+  if (note.hostLabel) {
+    const label = machineName(note.hostLabel)
+    const own = [matched.hostId, matched.environment].filter((v): v is string => Boolean(v)).map(machineName)
+    const named = workspaces.some((w) => [w.hostId, w.environment].some((v) => v && machineName(v) === label))
+    if (named && !own.includes(label)) return false
+  }
   // Only the path exactly as written makes a workspace certain. The other forms of a path (a WSL
   // share without its distribution, a drive under /mnt) may name another directory; they still
   // count against certainty when another workspace holds them.

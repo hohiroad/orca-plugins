@@ -19,6 +19,7 @@ const MAX_BODY_LEN = 4000
 const MAX_TAGS = 8
 const MAX_TAG_LEN = 32
 const MAX_TERMINAL_TITLE_LEN = 1000
+const MAX_WORKSPACE_PATH_LEN = 4096
 /** The fields besides the terminal that decide where a note's reply goes. */
 const ROUTE_FIELDS = ['hostId', 'hostLabel', 'workspaceId', 'workspaceName', 'workspacePath', 'branch'] as const
 const TITLE_DEDUPE_WINDOW_MS = 24 * 60 * 60 * 1000
@@ -144,7 +145,9 @@ export function createNoteFromInput(input: NewNoteInput, now = Date.now()): Inbo
   if (workspaceId !== undefined) note.workspaceId = workspaceId
   const workspaceName = cleanString(input.workspaceName, 120)
   if (workspaceName !== undefined) note.workspaceName = workspaceName
-  const workspacePath = cleanString(input.workspacePath, 400)
+  // A path decides where a reply may go, so one too long to keep is dropped, never cut short.
+  const rawPath = typeof input.workspacePath === 'string' ? input.workspacePath.trim() : ''
+  const workspacePath = rawPath && rawPath.length <= MAX_WORKSPACE_PATH_LEN ? rawPath : undefined
   if (workspacePath !== undefined) note.workspacePath = workspacePath
   const branch = cleanString(input.branch, 160)
   if (branch !== undefined) note.branch = branch
@@ -365,15 +368,17 @@ export function upsertNote(
     }
     if (lastSentAt !== undefined) merged.lastSentAt = lastSentAt
     if (candidate.dedupeKey !== undefined) merged.dedupeKey = candidate.dedupeKey
-    // Where a reply goes comes from one line as a whole. A replayed line changes none of it, and a
-    // line that names a new terminal brings all of it: what that line leaves out is not kept from an
-    // older line, which spoke of another terminal.
-    if (newTerminal) {
+    // Where a reply goes comes from one line as a whole: a line that names the note's terminal (a new
+    // one, or the same again) brings all of it, and what that line leaves out is not kept from an
+    // older line. A line that names no terminal, or the closed one the note was moved from, or one
+    // replayed, says nothing about where the note's terminal is and changes none of it.
+    const namesItsTerminal = newTerminal || (candidate.terminalId !== undefined && candidate.terminalId === prev.terminalId)
+    if (!replayed && namesItsTerminal) {
       for (const key of ROUTE_FIELDS) {
         if (candidate[key] !== undefined) merged[key] = candidate[key]
         else delete merged[key]
       }
-    } else if (!replayed) {
+    } else if (!replayed && candidate.terminalId === undefined && prev.terminalId === undefined) {
       for (const key of ROUTE_FIELDS) if (candidate[key] !== undefined) merged[key] = candidate[key]
     }
     if (newTerminal) {
