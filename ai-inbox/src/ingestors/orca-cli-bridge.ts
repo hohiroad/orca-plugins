@@ -37,7 +37,9 @@ function resolveOrcaCandidates(): string[] {
 function formatExecError(err: unknown): string {
   if (!err || typeof err !== 'object') return String(err)
   const e = err as { message?: string; stderr?: string; stdout?: string; code?: string | number }
-  const detail = [e.stderr?.trim(), e.stdout?.trim()].filter(Boolean).join(' | ')
+  // The CLI's JSON error code goes first, so cutting a long message short never loses it.
+  const code = e.stdout?.match(/"code"\s*:\s*"([A-Za-z0-9_.-]{1,60})"/)?.[1]
+  const detail = [code ? `"code": "${code}"` : undefined, e.stderr?.trim(), e.stdout?.trim()].filter(Boolean).join(' | ')
   if (detail) return detail.slice(0, 300)
   return (e.message ?? String(err)).split('\n')[0]
 }
@@ -371,8 +373,9 @@ export interface PairedTerminalInfo {
   message: string
 }
 
+/** The CLI's error code says the terminal no longer exists; words in a message do not count. */
 function isGoneTerminal(raw: string): boolean {
-  return raw.includes('terminal_handle_stale') || raw.includes('terminal_not_found')
+  return /"code"\s*:\s*"(?:terminal_handle_stale|terminal_not_found)"/.test(raw)
 }
 
 function describeCliFailure(raw: string, environment: string): string {
@@ -445,9 +448,13 @@ export async function listPairedTerminals(
   if (result.truncated === true) {
     return { ok: false, message: `Too many terminals are open in this workspace on ${target.environment} to choose from.` }
   }
-  const agentResult = parseJsonSafe(agentOut)?.result as Record<string, unknown> | undefined
+  // Only a complete agent list can show that a terminal is the only agent one; otherwise no
+  // terminal counts as an agent, and the person chooses.
+  const agentParsed = parseJsonSafe(agentOut)
+  const agentResult = agentParsed?.result as Record<string, unknown> | undefined
+  const agentsComplete = agentParsed?.ok === true && Array.isArray(agentResult?.agents) && agentResult.truncated !== true
   const agentPanes = new Set(
-    (Array.isArray(agentResult?.agents) ? (agentResult.agents as Record<string, unknown>[]) : [])
+    (agentsComplete ? (agentResult!.agents as Record<string, unknown>[]) : [])
       .filter((a) => a.kind === 'terminal' && typeof a.paneKey === 'string')
       .map((a) => a.paneKey as string)
   )

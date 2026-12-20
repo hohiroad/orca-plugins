@@ -61,6 +61,11 @@ export interface InboxNote {
   terminalId?: string
   /** The title the terminal had when the note was sent; finds it again after its handle changes. */
   terminalTitle?: string
+  /**
+   * The closed terminal the sender named, once a reply moved the note to the terminal that took
+   * its place. The sender's line read again still names it and must not move the note back.
+   */
+  movedFrom?: string
   filePath?: string
   agent?: string
   tags: string[]
@@ -189,6 +194,8 @@ export interface ReplyTarget {
   notice?: string
   /** Set when the note's terminal is gone and more than one terminal could take its place. */
   choices?: ReplyChoice[]
+  /** The person picked this terminal from `choices`; only such a target may go to one of several. */
+  chosen?: boolean
 }
 
 export interface ReplyChoice {
@@ -273,7 +280,8 @@ declare module 'orca' {
     }
     'inbox.replyTarget': { input: { id: string }; output: ReplyTarget }
     'inbox.reply': {
-      input: { id: string; text: string; terminalId: string; environment?: string }
+      /** `chosen`: the person picked `terminalId` from the target's `choices`. */
+      input: { id: string; text: string; terminalId: string; environment?: string; chosen?: boolean }
       output: ReplyResult
     }
     'inbox.copy': { input: { id: string; field: 'id' | 'dedupeKey' }; output: CopyResult }

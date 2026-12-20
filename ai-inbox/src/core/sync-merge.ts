@@ -52,6 +52,7 @@ function notesEqual(a: InboxNote, b: InboxNote): boolean {
     a.workspaceId === b.workspaceId &&
     a.terminalId === b.terminalId &&
     a.terminalTitle === b.terminalTitle &&
+    a.movedFrom === b.movedFrom &&
     a.filePath === b.filePath
   )
 }

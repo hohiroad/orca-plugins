@@ -197,6 +197,9 @@ export function deserializeNotes(raw: unknown): InboxNote[] {
     if (replies.length > 0) created.replies = replies
     const dropped = normalizeDroppedReplies(obj.droppedReplies, obj.droppedReplyIds)
     if (dropped.length > 0) created.droppedReplies = dropped
+    if (created.terminalId && typeof obj.movedFrom === 'string' && obj.movedFrom.trim()) {
+      created.movedFrom = obj.movedFrom.trim().slice(0, 200)
+    }
     if (typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt)) {
       created.updatedAt = obj.updatedAt
     }
@@ -318,10 +321,11 @@ export function upsertNote(
       normalizeTextForDedupe(prev.title) === normalizeTextForDedupe(candidate.title) &&
       normalizeTextForDedupe(prev.body) === normalizeTextForDedupe(candidate.body)
     // A replied note may have been moved to a new terminal after its own closed; the old line read
-    // again must not move it back.
+    // again, with or without a send time, must not move it back.
     const newTerminal =
       !replayed &&
       candidate.terminalId !== undefined &&
+      candidate.terminalId !== prev.movedFrom &&
       (prev.terminalId !== candidate.terminalId ||
         (candidate.terminalTitle !== undefined && prev.terminalTitle !== candidate.terminalTitle))
     const contentChanged =
@@ -366,6 +370,7 @@ export function upsertNote(
       merged.terminalId = candidate.terminalId
       if (candidate.terminalTitle !== undefined) merged.terminalTitle = candidate.terminalTitle
       else if (prev.terminalId !== candidate.terminalId) delete merged.terminalTitle
+      delete merged.movedFrom
     }
     if (candidate.filePath !== undefined) merged.filePath = candidate.filePath
     if (candidate.agent !== undefined) merged.agent = candidate.agent

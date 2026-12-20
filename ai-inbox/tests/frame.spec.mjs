@@ -847,12 +847,14 @@ test('view: a closed terminal shows its replacement, or the terminals to choose 
     workspaceName: 'api',
     terminalTitle: 'lead',
     verified: true,
+    chosen: true,
     notice: "The note's own terminal is closed. The reply goes to the terminal you chose.",
     message: 'api · lead (term_a) · dev-box'
   })
   assert.ok(find(asking.tree(), (x) => textOf(x) === 'To: api · lead · dev-box'))
   await asking.actions.sendReply(n)
-  assert.deepEqual(asking.bridge.calls, [['inbox.reply', { id: n.id, text: 'plan B', terminalId: 'term_a', environment: 'dev-box' }]])
+  // Only a pick says so to the worker, which refuses one of several that the person did not pick.
+  assert.deepEqual(asking.bridge.calls, [['inbox.reply', { id: n.id, text: 'plan B', terminalId: 'term_a', environment: 'dev-box', chosen: true }]])
 
   // A choice from a list that is no longer shown changes nothing.
   asking.store.set({ replyTarget: { ok: false, message: 'x', choices: [{ terminalId: 'term_c' }] } })
@@ -939,8 +941,12 @@ test('view: every control on a note calls its action', { timeout: 10_000 }, () =
   const vb = viewWith({ snapshot: snapshot([bare], { replyEnabled: true }), openNoteId: bare.id }).tree()
   for (const label of ['Reply', 'Jump', 'Open File']) assert.equal(find(vb, byText(label)), null, label)
   assert.equal(find(vb, byLabel('Reply')), null)
+  // It says why there is nothing to reply with, unless replies are off altogether.
+  const why = (tree) => find(tree, (x) => x.attrs.role === 'status' && textOf(x) === 'This note has no terminal to reply to.')
+  assert.ok(why(vb))
   const off = viewWith({ snapshot: snapshot([note()], { replyEnabled: false }), openNoteId: n.id }).tree()
   assert.equal(find(off, byText('Reply')) ?? find(off, byLabel('Reply')), null)
+  assert.equal(why(viewWith({ snapshot: snapshot([bare], { replyEnabled: false }), openNoteId: bare.id }).tree()), null)
 })
 
 test('view: header, tabs, filters, compose and status controls call their actions', { timeout: 10_000 }, () => {

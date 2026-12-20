@@ -203,6 +203,7 @@ export function createActions(bridge: Bridge, store: Store): Actions {
           ok: true,
           ...chosen,
           verified: true,
+          chosen: true,
           notice: "The note's own terminal is closed. The reply goes to the terminal you chose.",
           message: [target.workspaceName ?? 'unknown workspace', terminal, target.environment ?? 'local'].join(' · ')
         }
@@ -219,7 +220,8 @@ export function createActions(bridge: Bridge, store: Store): Actions {
           id: note.id,
           text,
           terminalId: target.terminalId,
-          ...(target.environment ? { environment: target.environment } : {})
+          ...(target.environment ? { environment: target.environment } : {}),
+          ...(target.chosen ? { chosen: true } : {})
         })) as { ok: boolean; message: string; snapshot?: InboxSnapshot }
         if (res.ok) {
           // The box stays, empty, for the next reply. The person may have opened another note

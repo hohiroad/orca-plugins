@@ -28,7 +28,7 @@ import {
   parseRawNoteObject,
   summarizeTerminalTail
 } from '../src/core/parser.ts'
-import { enrichNoteWithWorkspace, matchWorkspace } from '../src/core/workspace-match.ts'
+import { enrichNoteWithWorkspace, isWorkspaceCertain, matchWorkspace } from '../src/core/workspace-match.ts'
 import { isLoopbackHost, MAX_SYNC_BODY_BYTES, startHttpReceiver } from '../src/ingestors/http-server.ts'
 import { readLocalJsonlFile, watchLocalInboxFile } from '../src/ingestors/local-file.ts'
 import { writeStateSnapshot } from '../src/ingestors/state-snapshot.ts'
@@ -1196,7 +1196,8 @@ test('reply: resolves local, paired, and missing-terminal destinations from the 
     route: 'local',
     terminalId: 'term_local_1',
     workspaceId: 'repo-1::/home/dev/work/api',
-    workspaceName: 'api'
+    workspaceName: 'api',
+    workspaceCertain: true
   })
 
   const paired = resolveReplyRoute(
@@ -1209,7 +1210,8 @@ test('reply: resolves local, paired, and missing-terminal destinations from the 
     terminalId: 'term_remote_1',
     environment: 'dev-box',
     worktreeSelector: 'id:repo-2::/home/dev/work/app',
-    workspaceName: 'app'
+    workspaceName: 'app',
+    workspaceCertain: true
   })
 
   // A matched workspace's default terminal is never used as a fallback destination.
@@ -1226,8 +1228,30 @@ test('reply: resolves local, paired, and missing-terminal destinations from the 
     route: 'local',
     terminalId: 'term_9',
     workspaceId: undefined,
-    workspaceName: undefined
+    workspaceName: undefined,
+    workspaceCertain: false
   })
+})
+
+test('workspace-match: only the note\'s own path makes its workspace certain', () => {
+  const ws = (id, path, extra = {}) => ({ id, kind: 'worktree', name: id, path, branch: 'main', hostId: 'local', ...extra })
+  const repo = ws('repo', '/home/dev/work/app')
+  const nested = ws('nested', '/home/dev/work/app/.claude/workspaces/app/work')
+  const other = ws('other', '/home/dev/work/b')
+  const all = [repo, nested, other]
+
+  assert.equal(isWorkspaceCertain('/home/dev/work/app/src', all, repo), true)
+  assert.equal(isWorkspaceCertain('/home/dev/work/app/.claude/workspaces/app/work/src', all, nested), true)
+  // A workspace that only contains a closer one is not the note's.
+  assert.equal(isWorkspaceCertain('/home/dev/work/app/.claude/workspaces/app/work', all, repo), false)
+  // Matched by branch alone: another machine's /home/dev/work/a is not this machine's b.
+  const byBranch = matchWorkspace({ hostId: 'dev-box', workspacePath: '/home/dev/work/a', branch: 'main' }, [other])
+  assert.equal(byBranch, other)
+  assert.equal(isWorkspaceCertain('/home/dev/work/a', [other], other), false)
+  assert.equal(isWorkspaceCertain(undefined, all, repo), false)
+  // The same path on two machines: neither is certain.
+  const twin = ws('twin', '/home/dev/work/b', { hostId: 'runtime:dev-box', environment: 'dev-box' })
+  assert.equal(isWorkspaceCertain('/home/dev/work/b', [other, twin], other), false)
 })
 
 test('orca-cli-bridge: sends a reply to a paired terminal once and reports stale handles', async () => {
@@ -1285,6 +1309,31 @@ test('orca-cli-bridge: sends a reply to a paired terminal once and reports stale
     throw new Error('connect ECONNREFUSED')
   })
   assert.deepEqual([unreachable.found, unreachable.gone], [false, false])
+  // Only the error code says the terminal is gone, not words in another error's message.
+  const offline = await showPairedTerminal({ environment: 'dev-box', terminalId: 'term_r' }, async () =>
+    JSON.stringify({ ok: false, error: { code: 'runtime_unavailable', message: 'terminal_not_found is not confirmed' } })
+  )
+  assert.deepEqual([offline.found, offline.gone], [false, false])
+})
+
+test('orca-cli-bridge: a failed CLI keeps its error code even when its output is long', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-inbox-cli-'))
+  const fake = path.join(dir, 'orca')
+  await fs.writeFile(
+    fake,
+    `#!/usr/bin/env node\nprocess.stderr.write('warning: '.repeat(80))\nprocess.stdout.write(JSON.stringify({ ok: false, error: { code: 'terminal_handle_stale', message: 'x'.repeat(400) } }))\nprocess.exit(1)\n`,
+    { mode: 0o755 }
+  )
+  const saved = process.env.ORCA_CLI_COMMAND
+  process.env.ORCA_CLI_COMMAND = fake
+  try {
+    const shown = await showPairedTerminal({ environment: 'dev-box', terminalId: 'term_gone' })
+    assert.deepEqual([shown.found, shown.gone], [false, true])
+  } finally {
+    if (saved === undefined) delete process.env.ORCA_CLI_COMMAND
+    else process.env.ORCA_CLI_COMMAND = saved
+    await fs.rm(dir, { recursive: true, force: true })
+  }
 })
 
 test('reply: a closed terminal is replaced only by one that is certain, otherwise the person chooses', () => {
@@ -1356,6 +1405,15 @@ test('orca-cli-bridge: lists a paired workspace\'s writable terminals and marks 
   })
   assert.deepEqual(noAgents, { ok: true, terminals: [{ terminalId: 'term_a', title: 'lead', agent: false }] })
 
+  // An agent list cut short cannot show that a terminal is the only agent one.
+  const cutShort = await listPairedTerminals({ environment: 'dev-box', worktreeSelector: 'w' }, async (args) =>
+    args[0] === 'agent'
+      ? JSON.stringify({ ok: true, result: { agents: [{ kind: 'terminal', paneKey: 't:a' }], truncated: true } })
+      : JSON.stringify({ ok: true, result: { terminals: ['a', 'b'].map((leafId) => ({ handle: `term_${leafId}`, tabId: 't', leafId })) } })
+  )
+  assert.deepEqual(cutShort.terminals.map((t) => t.agent), [false, false])
+  assert.equal(pickReplyTerminal(undefined, cutShort.terminals).kind, 'choose')
+
   const truncated = await listPairedTerminals({ environment: 'dev-box', worktreeSelector: 'w' }, async () =>
     JSON.stringify({ ok: true, result: { terminals: [], truncated: true } })
   )
@@ -1370,17 +1428,30 @@ test('store: a polled line read again does not move a note back to the terminal 
   const line = { dedupeKey: 'q', title: 'Which plan?', source: 'file', terminalId: 'term_old', terminalTitle: 'lead', createdAt: 100 }
   const first = upsertNote([], line, 20, 1000).notes
   assert.equal(first[0].terminalTitle, 'lead')
-  const moved = [{ ...first[0], terminalId: 'term_new', updatedAt: 2000 }]
+  const moved = [{ ...first[0], terminalId: 'term_new', movedFrom: 'term_old', updatedAt: 2000 }]
 
   const replay = upsertNote(moved, line, 20, 3000)
   assert.equal(replay.notes[0].terminalId, 'term_new')
   assert.equal(replay.notes[0].updatedAt, 2000)
+  // A line without a send time cannot be told apart by time, but it names the terminal the note
+  // was moved from, on every polled path.
+  for (const source of ['file', 'ssh', 'marker']) {
+    const timeless = upsertNote(moved, { ...line, source, createdAt: undefined }, 20, 3000)
+    assert.equal(timeless.notes[0].terminalId, 'term_new', source)
+  }
+  assert.equal(deserializeNotes(JSON.parse(JSON.stringify(moved)))[0].movedFrom, 'term_old')
+  // The other desktop takes the move, and so ignores the old line too.
+  const peer = mergePeerState({ notes: first, deleted: {} }, { notes: moved, deleted: {} }, 20, 3000)
+  assert.equal(peer.changed, true)
+  assert.deepEqual([peer.notes[0].terminalId, peer.notes[0].terminalTitle, peer.notes[0].movedFrom], ['term_new', 'lead', 'term_old'])
+  assert.equal(upsertNote(peer.notes, { ...line, createdAt: undefined }, 20, 3000).notes[0].terminalId, 'term_new')
 
   // A newer line from the sender names its terminal again and wins; a new terminal without a title
   // drops the old terminal's title.
   const newer = upsertNote(moved, { ...line, terminalId: 'term_3', terminalTitle: undefined, createdAt: 200 }, 20, 4000)
   assert.equal(newer.notes[0].terminalId, 'term_3')
   assert.equal(newer.notes[0].terminalTitle, undefined)
+  assert.equal(newer.notes[0].movedFrom, undefined)
   // The same terminal sent again without a title keeps the title it had.
   const sameTerminal = upsertNote(first, { ...line, terminalTitle: undefined, body: 'more', createdAt: 300 }, 20, 5000)
   assert.equal(sameTerminal.notes[0].terminalTitle, 'lead')

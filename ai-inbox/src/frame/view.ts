@@ -376,7 +376,11 @@ function renderNote(note: InboxNote, state: PanelState, actions: Actions): VElem
           { key: 'open', class: 'note-open' },
           renderBody(note, state, actions),
           renderThread(note, state, actions),
-          canReply(state, note) ? renderReplyForm(note, state, actions) : null,
+          canReply(state, note)
+            ? renderReplyForm(note, state, actions)
+            : state.snapshot.replyEnabled
+              ? h('div', { key: 'no-reply', class: 'small', attrs: { role: 'status' } }, 'This note has no terminal to reply to.')
+              : null,
           renderFooter(note, state, actions),
           state.detailsOpen ? renderDetails(note, state, actions) : null
         )

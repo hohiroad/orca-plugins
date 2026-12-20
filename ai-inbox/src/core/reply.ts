@@ -10,7 +10,7 @@ import {
 } from '../protocol.ts'
 
 const REPLAYED_SOURCES = new Set<NoteSource>(['file', 'ssh', 'marker'])
-import { matchWorkspace, type WorkspaceEntry } from './workspace-match.ts'
+import { isWorkspaceCertain, matchWorkspace, type WorkspaceEntry } from './workspace-match.ts'
 
 export const MAX_REPLIES_PER_NOTE = 100
 export const MAX_DROPPED_REPLY_IDS = 200
@@ -101,6 +101,8 @@ export type ReplyRoute =
       terminalId: string
       workspaceId?: string
       workspaceName?: string
+      /** The note's path places it in this workspace (`isWorkspaceCertain`); required to reply elsewhere. */
+      workspaceCertain: boolean
     }
   | {
       ok: true
@@ -109,13 +111,15 @@ export type ReplyRoute =
       environment: string
       worktreeSelector?: string
       workspaceName?: string
+      workspaceCertain: boolean
     }
   | { ok: false; reason: string }
 
 /**
  * The note's own `terminalId`, on this Orca or on the paired environment of the matched workspace.
  * When that terminal has closed, the worker may send to another terminal of the same workspace
- * instead (`pickReplyTerminal`); the default terminal of a workspace is never used.
+ * instead (`pickReplyTerminal`), but only when the note's path makes that workspace certain. The
+ * default terminal of a workspace is never used.
  */
 export function resolveReplyRoute(
   note: InboxNote,
@@ -140,7 +144,8 @@ export function resolveReplyRoute(
       terminalId: note.terminalId,
       environment: matched.environment,
       ...(matched.worktreeSelector ? { worktreeSelector: matched.worktreeSelector } : {}),
-      workspaceName
+      workspaceName,
+      workspaceCertain: isWorkspaceCertain(note.workspacePath, workspaces, matched)
     }
   }
   return {
@@ -148,7 +153,8 @@ export function resolveReplyRoute(
     route: 'local',
     terminalId: note.terminalId,
     workspaceId: matched?.id,
-    workspaceName
+    workspaceName,
+    workspaceCertain: matched ? isWorkspaceCertain(note.workspacePath, workspaces, matched) : false
   }
 }
 

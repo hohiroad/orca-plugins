@@ -74,6 +74,31 @@ function hostMatches(
   return false
 }
 
+/**
+ * Whether `matched` is the note's workspace for certain: the note's own path lies in it, and no
+ * other workspace holds that path as closely. A match made only by branch or name is a guess, and
+ * a guess must not decide which other terminal receives a reply.
+ */
+export function isWorkspaceCertain(
+  notePath: string | undefined,
+  workspaces: readonly WorkspaceEntry[],
+  matched: WorkspaceEntry
+): boolean {
+  if (!notePath) return false
+  const depth = (w: WorkspaceEntry): number => {
+    let best = -1
+    for (const tv of normalizePathVariants(notePath)) {
+      for (const wv of normalizePathVariants(w.path)) {
+        if (tv === wv || tv.startsWith(`${wv}/`)) best = Math.max(best, wv.length)
+      }
+    }
+    return best
+  }
+  const own = depth(matched)
+  if (own < 0) return false
+  return workspaces.every((w) => w === matched || depth(w) < own)
+}
+
 export function matchWorkspace(
   note: Pick<NewNoteInput, 'workspaceId' | 'workspacePath' | 'workspaceName' | 'branch' | 'hostId' | 'hostLabel'>,
   workspaces: readonly WorkspaceEntry[]
