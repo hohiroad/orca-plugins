@@ -58,7 +58,7 @@ function hostMatches(
   if (candidates.length === 0) return false
   for (const raw of candidates) {
     const lower = raw.toLowerCase()
-    if (noteHostId && lower === noteHostId.toLowerCase()) return true
+    if (noteHostId && machineName(lower) === machineName(noteHostId)) return true
     if (noteHostLabel) {
       const label = noteHostLabel.toLowerCase()
       if (
@@ -87,30 +87,35 @@ export function isWorkspaceCertain(
   const notePath = note.workspacePath
   // A path that climbs out with `..` may point anywhere; matching it by prefix would be a guess.
   if (!notePath || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(notePath)) return false
-  // A note that names another machine is certain only in a workspace of that machine, and only that
-  // machine's workspaces compete for its path; the same path elsewhere is a different directory.
-  // Only the sender's host id counts: the label may have been filled in from the guessed workspace.
-  let rivals = workspaces
+  // A host id may have been filled in from a guessed workspace, so it can only rule a workspace out:
+  // a note that names another machine is never certain in a workspace of a different one.
   if (note.hostId && note.hostId !== 'local') {
-    const machine = (id: string): string => id.toLowerCase().replace(/^(?:ssh|runtime):/, '')
-    const noteMachine = machine(note.hostId)
-    const onNoteMachine = (w: WorkspaceEntry): boolean =>
-      [w.hostId, w.environment].filter((v): v is string => Boolean(v)).map(machine).includes(noteMachine)
-    if (!onNoteMachine(matched)) return false
-    rivals = workspaces.filter(onNoteMachine)
+    const noteMachine = machineName(note.hostId)
+    const wsMachines = [matched.hostId, matched.environment].filter((v): v is string => Boolean(v)).map(machineName)
+    if (!wsMachines.includes(noteMachine)) return false
   }
-  const depth = (w: WorkspaceEntry): number => {
+  // Only the path exactly as written makes a workspace certain. The other forms of a path (a WSL
+  // share without its distribution, a drive under /mnt) may name another directory; they still
+  // count against certainty when another workspace holds them.
+  const within = (path: string, root: string): boolean => path === root || path.startsWith(`${root}/`)
+  const exact = normalizeSlashes(notePath)
+  const ownRoot = normalizeSlashes(matched.path)
+  if (!ownRoot || !within(exact, ownRoot)) return false
+  const looseDepth = (w: WorkspaceEntry): number => {
     let best = -1
     for (const tv of normalizePathVariants(notePath)) {
       for (const wv of normalizePathVariants(w.path)) {
-        if (tv === wv || tv.startsWith(`${wv}/`)) best = Math.max(best, wv.length)
+        if (within(tv, wv)) best = Math.max(best, wv.length)
       }
     }
     return best
   }
-  const own = depth(matched)
-  if (own < 0) return false
-  return rivals.every((w) => w === matched || depth(w) < own)
+  return workspaces.every((w) => w === matched || looseDepth(w) < ownRoot.length)
+}
+
+/** A machine's name without the `ssh:` / `runtime:` prefix Orca puts on paired and SSH hosts. */
+function machineName(id: string): string {
+  return id.toLowerCase().replace(/^(?:ssh|runtime):/, '')
 }
 
 export function matchWorkspace(

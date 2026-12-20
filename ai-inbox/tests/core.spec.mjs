@@ -1256,8 +1256,12 @@ test('workspace-match: only the note\'s own path makes its workspace certain', (
   assert.equal(isWorkspaceCertain({ workspacePath: '/home/dev/work/b', hostId: 'runtime:dev-box' }, [other], other), false)
   assert.equal(isWorkspaceCertain({ workspacePath: '/home/dev/work/b', hostId: 'runtime:dev-box', hostLabel: 'local' }, [other], other), false)
   assert.equal(isWorkspaceCertain({ workspacePath: '/home/dev/work/b', hostId: 'ssh:dev-box' }, [twin], twin), true)
-  // Naming its machine settles which of two same-path workspaces is the note's.
-  assert.equal(isWorkspaceCertain({ workspacePath: '/home/dev/work/b', hostId: 'runtime:dev-box' }, [other, twin], twin), true)
+  // A host id may be a guess, so naming a machine does not settle two same-path workspaces.
+  assert.equal(isWorkspaceCertain({ workspacePath: '/home/dev/work/b', hostId: 'runtime:dev-box' }, [other, twin], twin), false)
+  // Only the path as written: another WSL distribution's directory of the same name is not it.
+  const distroB = ws('wsl', '//wsl.localhost/DistroB/home/dev/work/b')
+  assert.equal(isWorkspaceCertain({ workspacePath: '//wsl.localhost/DistroA/home/dev/work/b' }, [distroB], distroB), false)
+  assert.equal(isWorkspaceCertain({ workspacePath: '//wsl.localhost/DistroB/home/dev/work/b/src' }, [distroB], distroB), true)
   assert.equal(isWorkspaceCertain({ workspacePath: '/home/dev/work/b', hostId: 'runtime:dev-box' }, [twin], twin), true)
   assert.equal(isWorkspaceCertain({ workspacePath: '/home/dev/work/b', hostId: 'local' }, [other], other), true)
   // A path that climbs out of the workspace is not in it.
@@ -1265,6 +1269,49 @@ test('workspace-match: only the note\'s own path makes its workspace certain', (
   // A path is never filled in from a guessed workspace, so it cannot later pass as the sender's.
   const enriched = enrichNoteWithWorkspace({ title: 'x', branch: 'main' }, [other])
   assert.deepEqual([enriched.workspaceId, enriched.workspacePath], ['other', undefined])
+})
+
+test('reply route: a closed terminal is replaced without asking only when the line that named it stated its exact path', async () => {
+  const L = { id: 'here', kind: 'worktree', name: 'api', path: '/home/dev/work/api', branch: 'main', hostId: 'local' }
+  const R = { ...L, id: 'there', branch: 'dev', hostId: 'runtime:dev-box', environment: 'dev-box', worktreeSelector: 'id:there' }
+  const O = { ...L, id: 'other', path: '/home/dev/work/other', branch: 'dev' }
+  const W = { ...L, id: 'wsl', path: '//wsl.localhost/DistroB/home/dev/work/api' }
+  const open = [{ terminalId: 'term_a', title: 'lead', agent: true }]
+  let now = 1000
+  const ingest = (raw, ws, prev = []) => upsertNote(prev, enrichNoteWithWorkspace(parseRawNoteObject(raw, { source: 'file' }), ws), 20, (now += 10)).notes
+  const outcome = (notes, ws) => {
+    const route = resolveReplyRoute(notes[0], ws)
+    const auto = route.ok && route.workspaceCertain && pickReplyTerminal(notes[0].terminalTitle, open).kind === 'one'
+    return { auto, route: route.ok ? route.route : 'none', workspace: !route.ok ? undefined : route.route === 'paired' ? route.worktreeSelector : route.workspaceId }
+  }
+  const line = { title: 'Q', dedupeKey: 'q', terminalId: 'term_old', terminalTitle: 'lead', workspacePath: L.path }
+
+  // The sender's exact path, on its own machine or a paired one: replaced.
+  assert.deepEqual(outcome(ingest({ ...line, workspacePath: `${L.path}/src` }, [L, O]), [L, O]), { auto: true, route: 'local', workspace: 'here' })
+  assert.deepEqual(outcome(ingest({ ...line, hostId: 'runtime:dev-box' }, [R]), [R]), { auto: true, route: 'paired', workspace: 'id:there' })
+
+  // The same path on two machines, with the machine filled in from a branch guess or named only by SSH: ask.
+  assert.equal(outcome(ingest({ ...line, branch: 'dev' }, [L, R]), [L, R]).auto, false)
+  const pulled = (await pullSshTargets([{ host: 'dev-box', remotePath: 'inbox.jsonl' }], async () => JSON.stringify(line))).notes[0]
+  const viaSsh = upsertNote([], enrichNoteWithWorkspace(pulled, [L, R]), 20, (now += 10)).notes
+  assert.deepEqual(outcome(viaSsh, [L, R]), { auto: false, route: 'paired', workspace: 'id:there' })
+
+  // A path that is not the sender's own as written: ask.
+  for (const workspacePath of [undefined, `${L.path}/../other`, '//wsl.localhost/DistroA/home/dev/work/api']) {
+    assert.equal(outcome(ingest({ ...line, workspacePath }, [L, W]), [L, W]).auto, false, String(workspacePath))
+  }
+
+  // A later line naming a new terminal without a path does not borrow the earlier line's path.
+  const first = ingest(line, [L])
+  assert.equal(outcome(ingest({ ...line, terminalId: 'term_2', workspacePath: undefined, branch: 'dev' }, [L], first), [L]).auto, false)
+
+  // A moved note read again from an older line keeps the newer line's workspace.
+  const older = { ...line, createdAt: 100, body: 'old' }
+  const newer = { ...line, createdAt: 200, body: 'new', terminalId: 'term_2', workspacePath: O.path }
+  const both = ingest(newer, [L, O], ingest(older, [L, O]))
+  const moved = [{ ...both[0], terminalId: 'term_new', movedFrom: 'term_2' }]
+  const replayed = ingest(older, [L, O], moved)
+  assert.deepEqual([replayed[0].terminalId, replayed[0].workspacePath, outcome(replayed, [L, O]).workspace], ['term_new', O.path, 'other'])
 })
 
 test('orca-cli-bridge: sends a reply to a paired terminal once and reports stale handles', async () => {
@@ -1331,6 +1378,12 @@ test('orca-cli-bridge: sends a reply to a paired terminal once and reports stale
     JSON.stringify({ ok: false, error: { code: 'runtime_unavailable', details: { code: 'terminal_not_found' } } })
   )
   assert.deepEqual([nested.found, nested.gone], [false, false])
+  for (const code of ['terminal_handle_stale', 'terminal_not_found']) {
+    const gone = await showPairedTerminal({ environment: 'dev-box', terminalId: 'term_r' }, async () =>
+      JSON.stringify({ ok: false, error: { code, message: 'gone' } })
+    )
+    assert.deepEqual([gone.found, gone.gone], [false, true], code)
+  }
 })
 
 test('orca-cli-bridge: a failed CLI keeps its error code even when its output is long', async () => {

@@ -19,6 +19,8 @@ const MAX_BODY_LEN = 4000
 const MAX_TAGS = 8
 const MAX_TAG_LEN = 32
 const MAX_TERMINAL_TITLE_LEN = 1000
+/** The fields besides the terminal that decide where a note's reply goes. */
+const ROUTE_FIELDS = ['hostId', 'hostLabel', 'workspaceId', 'workspaceName', 'workspacePath', 'branch'] as const
 const TITLE_DEDUPE_WINDOW_MS = 24 * 60 * 60 * 1000
 
 function cleanString(value: unknown, maxLen: number): string | undefined {
@@ -363,12 +365,17 @@ export function upsertNote(
     }
     if (lastSentAt !== undefined) merged.lastSentAt = lastSentAt
     if (candidate.dedupeKey !== undefined) merged.dedupeKey = candidate.dedupeKey
-    if (candidate.hostId !== undefined) merged.hostId = candidate.hostId
-    if (candidate.hostLabel !== undefined) merged.hostLabel = candidate.hostLabel
-    if (candidate.workspaceId !== undefined) merged.workspaceId = candidate.workspaceId
-    if (candidate.workspaceName !== undefined) merged.workspaceName = candidate.workspaceName
-    if (candidate.workspacePath !== undefined) merged.workspacePath = candidate.workspacePath
-    if (candidate.branch !== undefined) merged.branch = candidate.branch
+    // Where a reply goes comes from one line as a whole. A replayed line changes none of it, and a
+    // line that names a new terminal brings all of it: what that line leaves out is not kept from an
+    // older line, which spoke of another terminal.
+    if (newTerminal) {
+      for (const key of ROUTE_FIELDS) {
+        if (candidate[key] !== undefined) merged[key] = candidate[key]
+        else delete merged[key]
+      }
+    } else if (!replayed) {
+      for (const key of ROUTE_FIELDS) if (candidate[key] !== undefined) merged[key] = candidate[key]
+    }
     if (newTerminal) {
       merged.terminalId = candidate.terminalId
       if (candidate.terminalTitle !== undefined) merged.terminalTitle = candidate.terminalTitle
