@@ -145,9 +145,10 @@ export function createNoteFromInput(input: NewNoteInput, now = Date.now()): Inbo
   if (workspaceId !== undefined) note.workspaceId = workspaceId
   const workspaceName = cleanString(input.workspaceName, 120)
   if (workspaceName !== undefined) note.workspaceName = workspaceName
-  // A path decides where a reply may go, so one too long to keep is dropped, never cut short.
-  const rawPath = typeof input.workspacePath === 'string' ? input.workspacePath.trim() : ''
-  const workspacePath = rawPath && rawPath.length <= MAX_WORKSPACE_PATH_LEN ? rawPath : undefined
+  // A path decides where a reply may go, so it is kept exactly as written (spaces are part of a name on
+  // POSIX) or not at all: one too long to keep is dropped, never cut short.
+  const rawPath = typeof input.workspacePath === 'string' ? input.workspacePath : ''
+  const workspacePath = rawPath.trim() && rawPath.length <= MAX_WORKSPACE_PATH_LEN ? rawPath : undefined
   if (workspacePath !== undefined) note.workspacePath = workspacePath
   const branch = cleanString(input.branch, 160)
   if (branch !== undefined) note.branch = branch
@@ -336,6 +337,32 @@ export function upsertNote(
       candidate.terminalId !== prev.movedFrom &&
       (prev.terminalId !== candidate.terminalId ||
         (candidate.terminalTitle !== undefined && prev.terminalTitle !== candidate.terminalTitle))
+    // Where a reply goes comes from one line as a whole: a line that names the note's terminal (a new
+    // one, or the same again) brings all of it, and what that line leaves out is not kept from an
+    // older line. A line that names no terminal, or the closed one the note was moved from, or one
+    // replayed, says nothing about where the note's terminal is and changes none of it. This holds
+    // even when the line's text is the same and the note is otherwise left as it was.
+    const namesItsTerminal =
+      !replayed && (newTerminal || (candidate.terminalId !== undefined && candidate.terminalId === prev.terminalId))
+    const routeChanged = namesItsTerminal && ROUTE_FIELDS.some((key) => candidate[key] !== prev[key])
+    const withRoute = (note: InboxNote): InboxNote => {
+      const next = { ...note }
+      for (const key of ROUTE_FIELDS) {
+        if (candidate[key] !== undefined) next[key] = candidate[key]
+        else delete next[key]
+      }
+      return next
+    }
+    const kept = (outcome: IngestOutcome): UpsertResult =>
+      routeChanged
+        ? {
+            notes: replaceAt(existing, matchIdx, withRoute({ ...prev, lastSentAt, updatedAt: now })),
+            added: null,
+            updated: true,
+            outcome,
+            existingId: prev.id
+          }
+        : unchanged(outcome)
     const contentChanged =
       !sameText ||
       prev.level !== candidate.level ||
@@ -347,14 +374,15 @@ export function upsertNote(
     const applySenderRead = senderRead && (!polled || (sentAt !== undefined ? !replayed : contentChanged))
 
     if (applySenderRead && !contentChanged && !prev.read) {
-      const next = replaceAt(existing, matchIdx, { ...prev, read: true, lastSentAt, updatedAt: now })
+      const read = { ...prev, read: true, lastSentAt, updatedAt: now }
+      const next = replaceAt(existing, matchIdx, routeChanged ? withRoute(read) : read)
       return { notes: pruneNotes(next, maxItems), added: null, updated: true, outcome: 'updated', existingId: prev.id }
     }
 
-    if (!contentChanged && !reopen) return unchanged(prev.read ? 'suppressed_read' : 'deduplicated')
+    if (!contentChanged && !reopen) return kept(prev.read ? 'suppressed_read' : 'deduplicated')
 
     // If the user already read this note and only metadata/minor text arrived without reopen, keep it read
-    if (prev.read && sameText && !reopen) return unchanged('suppressed_read')
+    if (prev.read && sameText && !reopen) return kept('suppressed_read')
 
     const merged: InboxNote = {
       ...prev,
@@ -368,16 +396,9 @@ export function upsertNote(
     }
     if (lastSentAt !== undefined) merged.lastSentAt = lastSentAt
     if (candidate.dedupeKey !== undefined) merged.dedupeKey = candidate.dedupeKey
-    // Where a reply goes comes from one line as a whole: a line that names the note's terminal (a new
-    // one, or the same again) brings all of it, and what that line leaves out is not kept from an
-    // older line. A line that names no terminal, or the closed one the note was moved from, or one
-    // replayed, says nothing about where the note's terminal is and changes none of it.
-    const namesItsTerminal = newTerminal || (candidate.terminalId !== undefined && candidate.terminalId === prev.terminalId)
-    if (!replayed && namesItsTerminal) {
-      for (const key of ROUTE_FIELDS) {
-        if (candidate[key] !== undefined) merged[key] = candidate[key]
-        else delete merged[key]
-      }
+    if (namesItsTerminal) {
+      Object.assign(merged, withRoute(merged))
+      for (const key of ROUTE_FIELDS) if (candidate[key] === undefined) delete merged[key]
     } else if (!replayed && candidate.terminalId === undefined && prev.terminalId === undefined) {
       for (const key of ROUTE_FIELDS) if (candidate[key] !== undefined) merged[key] = candidate[key]
     }

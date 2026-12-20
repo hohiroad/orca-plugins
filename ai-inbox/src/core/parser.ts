@@ -8,6 +8,10 @@ function toStringOrUndefined(v: unknown): string | undefined {
   return typeof v === 'string' && v.trim() ? v.trim() : undefined
 }
 
+function rawStringOrUndefined(v: unknown): string | undefined {
+  return typeof v === 'string' && v.trim() ? v : undefined
+}
+
 function toNumberOrUndefined(v: unknown): number | undefined {
   if (typeof v === 'number' && Number.isFinite(v)) return v
   if (typeof v === 'string' && v.trim()) {
@@ -65,11 +69,8 @@ export function parseRawNoteObject(
     hostLabel: toStringOrUndefined(obj.hostLabel) ?? toStringOrUndefined(obj.host) ?? defaults.hostLabel,
     workspaceId: toStringOrUndefined(obj.workspaceId) ?? place.workspaceId,
     workspaceName: toStringOrUndefined(obj.workspaceName) ?? toStringOrUndefined(obj.workspace) ?? place.workspaceName,
-    workspacePath:
-      toStringOrUndefined(obj.workspacePath) ??
-      toStringOrUndefined(obj.cwd) ??
-      toStringOrUndefined(obj.path) ??
-      place.workspacePath,
+    // The path is kept as written (spaces included): it decides where a reply may go.
+    workspacePath: rawStringOrUndefined(obj.workspacePath) ?? rawStringOrUndefined(obj.cwd) ?? rawStringOrUndefined(obj.path) ?? place.workspacePath,
     branch: toStringOrUndefined(obj.branch) ?? place.branch,
     terminalId: namedTerminal ?? defaults.terminalId,
     terminalTitle: toStringOrUndefined(obj.terminalTitle),

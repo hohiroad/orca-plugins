@@ -106,9 +106,17 @@ export function isWorkspaceCertain(
   // share without its distribution, a drive under /mnt) may name another directory; they still
   // count against certainty when another workspace holds them.
   const within = (path: string, root: string): boolean => path === root || path.startsWith(`${root}/`)
-  const exact = normalizeSlashes(notePath)
+  // Compared as written: on POSIX a backslash or a space is part of a name. Only a trailing separator
+  // goes, and a Windows path keeps its own separator.
+  const exactWithin = (path: string, root: string): boolean => {
+    const windows = /^(?:[a-z]:\\|\\\\)/i.test(root)
+    const sep = windows ? '\\' : '/'
+    const trim = (p: string): string => (p.length > 1 && p.endsWith(sep) ? p.slice(0, -1) : p)
+    const r = trim(root)
+    return path === r || trim(path) === r || path.startsWith(`${r}${sep}`)
+  }
   const ownRoot = normalizeSlashes(matched.path)
-  if (!ownRoot || !within(exact, ownRoot)) return false
+  if (!ownRoot || !exactWithin(notePath, matched.path)) return false
   const looseDepth = (w: WorkspaceEntry): number => {
     let best = -1
     for (const tv of normalizePathVariants(notePath)) {

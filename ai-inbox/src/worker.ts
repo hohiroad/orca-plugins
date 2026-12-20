@@ -163,6 +163,8 @@ export default function activate(orca: OrcaWorkerApi): void {
   let deleted: Record<string, number> = {}
   let settings: PluginSettings = { ...DEFAULT_SETTINGS }
   let workspaces: WorkspaceEntry[] = []
+  /** Whether this machine's workspace list was read whole: a cut list may hide a workspace of the same path. */
+  let workspacesComplete = false
   let httpReceiver: HttpReceiverHandle | null = null
   let stopFileWatcher: (() => void) | null = null
   let pollTimer: ReturnType<typeof setInterval> | null = null
@@ -348,11 +350,14 @@ export default function activate(orca: OrcaWorkerApi): void {
   async function refreshWorkspaces(): Promise<void> {
     const merged: WorkspaceEntry[] = []
     const seen = new Set<string>()
+    let listedWhole = false
 
     try {
       const res = (await orca.host.call('workspace.list', { includeStatus: true })) as {
         workspaces?: WorkspaceEntry[]
+        truncated?: boolean
       }
+      listedWhole = Array.isArray(res?.workspaces) && res.truncated !== true
       for (const ws of Array.isArray(res?.workspaces) ? res.workspaces : []) {
         const key = `${ws.hostId ?? 'local'}::${ws.id}`
         if (seen.has(key)) continue
@@ -383,6 +388,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
 
     workspaces = merged
+    workspacesComplete = listedWhole
     let remoteCount = 0
     let localCount = 0
     for (const ws of workspaces) {
@@ -918,6 +924,8 @@ export default function activate(orca: OrcaWorkerApi): void {
       await refreshWorkspaces()
       route = resolveReplyRoute(note, workspaces)
     }
+    // A workspace of the same path may be among those the cut list left out.
+    if (route.ok && !workspacesComplete) route = { ...route, workspaceCertain: false }
     return route
   }
 

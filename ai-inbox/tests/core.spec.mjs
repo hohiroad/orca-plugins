@@ -1311,6 +1311,18 @@ test('reply route: a closed terminal is replaced without asking only when the li
   assert.equal(outcome(ingest({ title: 'Q', dedupeKey: 'q', body: 'next', workspacePath: B.path }, [L, B], first), [L, B]).workspace, 'here')
   assert.equal(outcome(ingest({ ...line, body: 'again', workspacePath: undefined, branch: 'main' }, [L], first), [L]).auto, false)
 
+  // The same text again from the same terminal still brings its own place: a path left out, or another machine named.
+  assert.equal(outcome(ingest({ ...line, workspacePath: undefined }, [L], first), [L]).auto, false)
+  const devBox = { ...R, id: 'dev', path: '/home/dev/work/zzz' }
+  assert.equal(outcome(ingest({ ...line, hostLabel: 'dev-box' }, [L, devBox], ingest(line, [L, devBox])), [L, devBox]).auto, false)
+
+  // A path is compared as written: on POSIX a backslash or an end space is part of a name.
+  for (const workspacePath of ['/home/dev/work\\api', '/home/dev/work/api ']) {
+    assert.equal(outcome(ingest({ ...line, workspacePath }, [L]), [L]).auto, false, JSON.stringify(workspacePath))
+  }
+  const win = { ...L, id: 'win', path: 'C:\\work\\api' }
+  assert.equal(outcome(ingest({ ...line, workspacePath: 'C:\\work\\api\\src' }, [win]), [win]).auto, true)
+
   // A path too long to keep whole is not kept, so a `..` past the cut cannot vanish.
   const long = `${L.path}/${'x/'.repeat(2100)}${'../'.repeat(2101)}b`
   assert.equal(ingest({ ...line, workspacePath: long }, [L])[0].workspacePath, undefined)
