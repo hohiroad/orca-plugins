@@ -810,6 +810,56 @@ test('view: the reply form shows its destination, its warnings and its failures'
   assert.equal(find(plain, (x) => textOf(x).startsWith('This agent may be waiting')), null)
 })
 
+test('view: a closed terminal shows its replacement, or the terminals to choose from, and a choice is what gets sent', { timeout: 10_000 }, async () => {
+  const n = note()
+  const rebound = viewWith({
+    snapshot: snapshot([n]),
+    openNoteId: n.id,
+    replyNoteId: n.id,
+    replyTarget: { ok: true, terminalId: 'term_new', terminalTitle: 'lead', workspaceName: 'api', message: 'api · lead (term_new) · local', notice: 'Terminal term_old is no longer open in api. The reply goes to the new terminal with the same title.' }
+  }).tree()
+  assert.ok(find(rebound, (x) => x.attrs.role === 'status' && textOf(x) === 'Terminal term_old is no longer open in api. The reply goes to the new terminal with the same title.'))
+  assert.ok(find(rebound, byLabel('Reply')))
+
+  const choices = [{ terminalId: 'term_a', title: 'lead' }, { terminalId: 'term_b' }]
+  const asking = viewWith(
+    {
+      snapshot: snapshot([n]),
+      openNoteId: n.id,
+      replyNoteId: n.id,
+      replyDraft: 'plan B',
+      replyTarget: { ok: false, route: 'paired', terminalId: 'term_old', environment: 'dev-box', workspaceName: 'api', message: 'Terminal term_old is no longer open on dev-box. Choose the terminal to reply to:', choices }
+    },
+    { 'inbox.reply': { ok: true, message: 'Sent' } }
+  )
+  const tree = asking.tree()
+  assert.ok(find(tree, (x) => x.attrs.role === 'status' && textOf(x) === 'Terminal term_old is no longer open on dev-box. Choose the terminal to reply to:'))
+  assert.equal(find(tree, byLabel('Reply')), null, 'no reply box until a terminal is chosen')
+  assert.ok(find(tree, byText('term_b')))
+  find(tree, byText('lead (term_a)')).on.click()
+
+  const chosen = asking.store.get().replyTarget
+  assert.deepEqual(chosen, {
+    ok: true,
+    route: 'paired',
+    terminalId: 'term_a',
+    environment: 'dev-box',
+    workspaceName: 'api',
+    terminalTitle: 'lead',
+    verified: true,
+    notice: "The note's own terminal is closed. The reply goes to the terminal you chose.",
+    message: 'api · lead (term_a) · dev-box'
+  })
+  assert.ok(find(asking.tree(), (x) => textOf(x) === 'To: api · lead · dev-box'))
+  await asking.actions.sendReply(n)
+  assert.deepEqual(asking.bridge.calls, [['inbox.reply', { id: n.id, text: 'plan B', terminalId: 'term_a', environment: 'dev-box' }]])
+
+  // A choice from a list that is no longer shown changes nothing.
+  asking.store.set({ replyTarget: { ok: false, message: 'x', choices: [{ terminalId: 'term_c' }] } })
+  asking.actions.chooseReplyTerminal(n, choices[0])
+  assert.equal(asking.store.get().replyTarget.ok, false)
+})
+
 test('view: Enter in the new note title saves it, except while composing', { timeout: 10_000 }, async () => {
   const v = viewWith({ composeOpen: true }, { 'inbox.add': snapshot([]) })
   const title = () => find(v.tree(), byLabel('Title'))

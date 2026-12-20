@@ -3,7 +3,7 @@
  * `orca.shell.openExternal`; the frame itself makes no network request. Tested in Node with a
  * stand-in bridge.
  */
-import type { InboxNote, InboxSnapshot, NoteLevel } from '../protocol.ts'
+import type { InboxNote, InboxSnapshot, NoteLevel, ReplyChoice } from '../protocol.ts'
 import { isSafeHref } from './vdom.ts'
 import { canReply, type PanelState, type Store, type Tab } from './state.ts'
 
@@ -38,6 +38,7 @@ export interface Actions {
   toggleDetails(): void
   openReply(note: InboxNote): Promise<void>
   setReplyDraft(value: string): void
+  chooseReplyTerminal(note: InboxNote, choice: ReplyChoice): void
   sendReply(note: InboxNote): Promise<void>
   copy(note: InboxNote, field: 'id' | 'dedupeKey'): Promise<void>
   setRead(note: InboxNote, read: boolean): Promise<void>
@@ -183,6 +184,29 @@ export function createActions(bridge: Bridge, store: Store): Actions {
     },
     setReplyDraft(replyDraft) {
       set({ replyDraft })
+    },
+    chooseReplyTerminal(note, choice) {
+      const state = get()
+      const target = state.replyTarget
+      if (state.replyNoteId !== note.id || !target || target.ok || !target.choices?.includes(choice)) return
+      const chosen = {
+        route: target.route,
+        terminalId: choice.terminalId,
+        environment: target.environment,
+        workspaceName: target.workspaceName,
+        terminalTitle: choice.title
+      }
+      // The worker checks again on send that this terminal is still one of the choices.
+      const terminal = choice.title ? `${choice.title} (${choice.terminalId})` : choice.terminalId
+      set({
+        replyTarget: {
+          ok: true,
+          ...chosen,
+          verified: true,
+          notice: "The note's own terminal is closed. The reply goes to the terminal you chose.",
+          message: [target.workspaceName ?? 'unknown workspace', terminal, target.environment ?? 'local'].join(' · ')
+        }
+      })
     },
     async sendReply(note) {
       const state = get()

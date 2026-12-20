@@ -47,6 +47,7 @@ import { parseSshTargets, pullSshTargets } from './ingestors/ssh-pull.ts'
 import {
   discoverPairedWorkspaces,
   jumpViaPairedCli,
+  listPairedTerminals,
   sendViaPairedCli,
   showPairedTerminal
 } from './ingestors/orca-cli-bridge.ts'
@@ -58,9 +59,12 @@ import {
   describeReplyTarget,
   nextThreadAt,
   formatReplyMessage,
+  isValidTerminalHandle,
+  pickReplyTerminal,
   resolveReplyRoute,
   sanitizeReplyText,
-  type ReplyRoute
+  type ReplyRoute,
+  type TerminalCandidate
 } from './core/reply.ts'
 import { writeClipboard } from './ingestors/clipboard.ts'
 import { writeStateSnapshot } from './ingestors/state-snapshot.ts'
@@ -71,6 +75,11 @@ interface RuntimeState {
 }
 
 const activeRuntimes = new Set<RuntimeState>()
+
+function withReplyTerminal(note: InboxNote, terminalId: string, terminalTitle: string | undefined): InboxNote {
+  const { terminalTitle: _old, ...rest } = note
+  return { ...rest, terminalId, ...(terminalTitle ? { terminalTitle } : {}) }
+}
 
 function coerceSettings(raw: Record<string, unknown> | undefined): PluginSettings {
   const s = raw ?? {}
@@ -896,7 +905,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return route
   }
 
-  async function verifyReplyTarget(route: ReplyRoute & { ok: true }): Promise<ReplyTarget> {
+  async function verifyReplyTarget(note: InboxNote, route: ReplyRoute & { ok: true }): Promise<ReplyTarget> {
     const base = {
       route: route.route,
       terminalId: route.terminalId,
@@ -909,7 +918,12 @@ export default function activate(orca: OrcaWorkerApi): void {
         environment: route.environment,
         terminalId: route.terminalId
       })
-      if (!info.found) return { ok: false, ...base, message: info.message }
+      if (!info.found) {
+        if (!info.gone) return { ok: false, ...base, message: info.message }
+        if (!route.worktreeSelector) return { ok: false, ...base, message: info.message }
+        const listed = await listPairedTerminals({ environment: route.environment, worktreeSelector: route.worktreeSelector })
+        return replaceClosedTerminal(note, base, info.message, listed)
+      }
       if (info.writable === false) {
         return { ok: false, ...base, message: `Terminal ${route.terminalId} does not accept input.` }
       }
@@ -930,17 +944,79 @@ export default function activate(orca: OrcaWorkerApi): void {
           return { ok: true, ...target, verified: true, message: describeReplyTarget(target) }
         }
         if (!res?.truncated) {
-          return {
-            ok: false,
-            ...base,
-            message: `Terminal ${route.terminalId} is no longer open in ${route.workspaceName ?? route.workspaceId}.`
-          }
+          return replaceClosedTerminal(
+            note,
+            base,
+            `Terminal ${route.terminalId} is no longer open in ${route.workspaceName ?? route.workspaceId}.`,
+            { ok: true, terminals: await markAgentTerminals(route.workspaceId, terminals) }
+          )
         }
       } catch (err) {
         orca.log(`terminal.list failed: ${err instanceof Error ? err.message : String(err)}`)
       }
     }
     return { ok: true, ...base, verified: false, message: describeReplyTarget(base) }
+  }
+
+  async function markAgentTerminals(
+    workspaceId: string,
+    terminals: readonly { id: string; title?: string }[]
+  ): Promise<TerminalCandidate[]> {
+    const agentTerminals = new Set<string>()
+    try {
+      const res = (await orca.host.call('agents.list', { workspaceId })) as {
+        agents?: { terminalId: string | null }[]
+      }
+      for (const a of res?.agents ?? []) if (a.terminalId) agentTerminals.add(a.terminalId)
+    } catch (err) {
+      orca.log(`agents.list failed: ${err instanceof Error ? err.message : String(err)}`)
+    }
+    return terminals.map((t) => ({
+      terminalId: t.id,
+      ...(t.title?.trim() ? { title: t.title.trim() } : {}),
+      agent: agentTerminals.has(t.id)
+    }))
+  }
+
+  /** The note's terminal is gone: the one terminal that takes its place, or the ones to choose from. */
+  function replaceClosedTerminal(
+    note: InboxNote,
+    base: Omit<ReplyTarget, 'ok' | 'message'>,
+    gone: string,
+    listed: { ok: true; terminals: TerminalCandidate[] } | { ok: false; message: string }
+  ): ReplyTarget {
+    if (!listed.ok) return { ok: false, ...base, message: `${gone} ${listed.message}` }
+    const pick = pickReplyTerminal(
+      note.terminalTitle,
+      listed.terminals.filter((t) => t.terminalId !== note.terminalId)
+    )
+    if (pick.kind === 'none') {
+      return { ok: false, ...base, message: `${gone} No other terminal is open there to reply to.` }
+    }
+    if (pick.kind === 'choose') {
+      return {
+        ok: false,
+        ...base,
+        message: `${gone} Choose the terminal to reply to:`,
+        choices: pick.terminals.map((t) => ({ terminalId: t.terminalId, ...(t.title ? { title: t.title } : {}) }))
+      }
+    }
+    const target = { ...base, terminalId: pick.terminal.terminalId, terminalTitle: pick.terminal.title }
+    return {
+      ok: true,
+      ...target,
+      verified: true,
+      notice:
+        pick.by === 'title'
+          ? `${gone} The reply goes to the new terminal with the same title.`
+          : `${gone} The reply goes to the only agent terminal in this workspace.`,
+      message: describeReplyTarget(target)
+    }
+  }
+
+  /** Answers without undefined fields: Orca refuses a panel answer that is not plain JSON. */
+  function plainJson<T>(value: T): T {
+    return JSON.parse(JSON.stringify(value)) as T
   }
 
   const repliesInFlight = new Set<string>()
@@ -953,10 +1029,12 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (!note) return { ok: false, message: 'Note not found.' }
     const route = await resolveRouteFor(note)
     if (!route.ok) return { ok: false, message: route.reason }
-    return verifyReplyTarget(route)
+    return plainJson(await verifyReplyTarget(note, route))
   })
 
-  orca.panels.handle('inbox.reply', async (input): Promise<ReplyResult> => {
+  orca.panels.handle('inbox.reply', async (input): Promise<ReplyResult> => plainJson(await sendReply(input)))
+
+  async function sendReply(input: unknown): Promise<ReplyResult> {
     await readyPromise
     if (!settings.replyEnabled) return { ok: false, message: 'Replies are turned off in settings.' }
     const { id, text, terminalId, environment } = input as {
@@ -980,34 +1058,37 @@ export default function activate(orca: OrcaWorkerApi): void {
       // The note can be re-ingested or merged from a peer between preview and send, so the
       // terminal the person confirmed must still be the note's destination.
       const currentEnvironment = route.route === 'paired' ? route.environment : undefined
-      if (route.terminalId !== terminalId || currentEnvironment !== (environment ?? undefined)) {
-        return {
-          ok: false,
-          message: 'The destination of this note changed since you opened it. Close the note and open it again to see the new destination.'
-        }
+      const changed = {
+        ok: false,
+        message: 'The destination of this note changed since you opened it. Close the note and open it again to see the new destination.'
       }
-      const verified = await verifyReplyTarget(route)
-      if (!verified.ok) return { ok: false, message: verified.message }
-
+      if (!isValidTerminalHandle(terminalId) || currentEnvironment !== (environment ?? undefined)) return changed
+      // The terminal the person saw: the note's own, the one that took its place, or one they chose.
+      const verified = await verifyReplyTarget(note, route)
+      const chosen = verified.ok ? undefined : verified.choices?.find((c) => c.terminalId === terminalId)
+      if (verified.ok ? verified.terminalId !== terminalId : !chosen) {
+        return verified.ok ? changed : { ok: false, message: verified.message }
+      }
+      const terminalTitle = verified.ok ? verified.terminalTitle : chosen?.title
       const message = formatReplyMessage(note, sanitized.text)
       let sent: { ok: boolean; message: string }
       if (route.route === 'paired') {
         sent = await sendViaPairedCli({
           environment: route.environment,
-          terminalId: route.terminalId,
+          terminalId,
           text: message
         })
       } else {
         try {
           const res = (await orca.host.call('terminal.sendText', {
-            terminalId: route.terminalId,
+            terminalId,
             text: message,
             enter: true
           })) as { accepted?: boolean }
           sent =
             res?.accepted === true
-              ? { ok: true, message: `Sent to ${route.terminalId}` }
-              : { ok: false, message: `Terminal ${route.terminalId} did not accept the reply.` }
+              ? { ok: true, message: `Sent to ${terminalId}` }
+              : { ok: false, message: `Terminal ${terminalId} did not accept the reply.` }
         } catch (err) {
           const detail = err instanceof Error ? err.message : String(err)
           const code = (err as { code?: string } | null)?.code
@@ -1015,8 +1096,8 @@ export default function activate(orca: OrcaWorkerApi): void {
             ok: false,
             message:
               code === 'timeout' || code === 'cancelled'
-                ? `Could not confirm delivery to ${route.terminalId} (${detail}). Check the terminal before sending again.`
-                : `Could not send to ${route.terminalId}: ${detail}`
+                ? `Could not confirm delivery to ${terminalId} (${detail}). Check the terminal before sending again.`
+                : `Could not send to ${terminalId}: ${detail}`
           }
         }
       }
@@ -1026,6 +1107,11 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
 
       const now = Date.now()
+      // Later replies go straight to the terminal that took the place of a closed one, and the
+      // title lets a later replacement be found too.
+      if (terminalId !== note.terminalId || (terminalTitle && !note.terminalTitle)) {
+        notes = notes.map((n) => (n.id === note.id ? withReplyTerminal(n, terminalId, terminalTitle) : n))
+      }
       // The note may have gained answers while the text was being delivered.
       const thread = notes.find((n) => n.id === note.id)?.replies
       notes = appendReply(notes, note.id, {
@@ -1033,10 +1119,10 @@ export default function activate(orca: OrcaWorkerApi): void {
         from: 'user',
         at: nextThreadAt(thread, now),
         text: sanitized.text,
-        terminalId: route.terminalId,
+        terminalId,
         target: describeReplyTarget({
           workspaceName: route.workspaceName,
-          terminalId: route.terminalId,
+          terminalId,
           environment: route.route === 'paired' ? route.environment : undefined
         }),
         by: settings.replyAuthorLabel.trim() || 'Orca Desktop'
@@ -1046,7 +1132,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     } finally {
       repliesInFlight.delete(note.id)
     }
-  })
+  }
 
   orca.panels.handle('inbox.copy', async (input): Promise<CopyResult> => {
     await readyPromise

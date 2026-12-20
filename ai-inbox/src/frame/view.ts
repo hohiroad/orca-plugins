@@ -164,6 +164,24 @@ function renderReplyForm(note: InboxNote, state: PanelState, actions: Actions): 
     return h('div', { key, class: 'reply' }, h('div', { class: 'row end' }, button('Reply', () => void actions.openReply(note))))
   }
   const target = state.replyTarget
+  if (target && !target.ok && target.choices?.length) {
+    return h(
+      'div',
+      { key, class: 'reply' },
+      h('div', { class: 'small', attrs: { role: 'status' } }, target.message),
+      h(
+        'div',
+        { key: 'choices', class: 'row wrap' },
+        ...target.choices.map((choice) =>
+          button(choice.title ? `${choice.title} (${choice.terminalId})` : choice.terminalId, () => actions.chooseReplyTerminal(note, choice), {
+            key: `choice-${choice.terminalId}`,
+            class: 'small'
+          })
+        ),
+        button('Check again', () => void actions.openReply(note), { key: 'check-again', class: 'small nowrap' })
+      )
+    )
+  }
   if (target && !target.ok) {
     return h(
       'div',
@@ -183,6 +201,7 @@ function renderReplyForm(note: InboxNote, state: PanelState, actions: Actions): 
   return h(
     'div',
     { key, class: 'reply' },
+    target?.ok && target.notice ? h('div', { key: 'rebound', class: 'small', attrs: { role: 'status' } }, target.notice) : null,
     note.source === 'agent-event'
       ? h('div', { key: 'prompt-warning', class: 'small warn-text' }, 'This agent may be waiting at an approval prompt; the reply and its Enter would answer that prompt.')
       : null,

@@ -107,13 +107,15 @@ export type ReplyRoute =
       route: 'paired'
       terminalId: string
       environment: string
+      worktreeSelector?: string
       workspaceName?: string
     }
   | { ok: false; reason: string }
 
 /**
- * The destination is only ever the note's own `terminalId`; the matched workspace decides
- * whether that handle belongs to this Orca or to a paired environment.
+ * The note's own `terminalId`, on this Orca or on the paired environment of the matched workspace.
+ * When that terminal has closed, the worker may send to another terminal of the same workspace
+ * instead (`pickReplyTerminal`); the default terminal of a workspace is never used.
  */
 export function resolveReplyRoute(
   note: InboxNote,
@@ -137,6 +139,7 @@ export function resolveReplyRoute(
       route: 'paired',
       terminalId: note.terminalId,
       environment: matched.environment,
+      ...(matched.worktreeSelector ? { worktreeSelector: matched.worktreeSelector } : {}),
       workspaceName
     }
   }
@@ -147,6 +150,40 @@ export function resolveReplyRoute(
     workspaceId: matched?.id,
     workspaceName
   }
+}
+
+export interface TerminalCandidate {
+  terminalId: string
+  title?: string
+  /** An agent runs in it, as Orca reports. */
+  agent: boolean
+}
+
+export type ReplyTerminalPick =
+  | { kind: 'one'; terminal: TerminalCandidate; by: 'title' | 'agent' }
+  | { kind: 'choose'; terminals: TerminalCandidate[] }
+  | { kind: 'none' }
+
+/**
+ * Where a reply goes when the note's terminal has closed, among the terminals open in the same
+ * workspace: the only one with the note's terminal title, else the only agent terminal. Anything
+ * else is the person's choice, so a reply is never sent on a guess.
+ */
+export function pickReplyTerminal(
+  noteTerminalTitle: string | undefined,
+  open: readonly TerminalCandidate[]
+): ReplyTerminalPick {
+  const usable = open.filter((t) => isValidTerminalHandle(t.terminalId))
+  const title = noteTerminalTitle?.trim()
+  if (title) {
+    const sameTitle = usable.filter((t) => t.title?.trim() === title)
+    if (sameTitle.length === 1) return { kind: 'one', terminal: sameTitle[0], by: 'title' }
+    if (sameTitle.length > 1) return { kind: 'choose', terminals: sameTitle }
+  }
+  const agents = usable.filter((t) => t.agent)
+  if (agents.length === 1) return { kind: 'one', terminal: agents[0], by: 'agent' }
+  if (agents.length > 1) return { kind: 'choose', terminals: agents }
+  return usable.length > 0 ? { kind: 'choose', terminals: usable } : { kind: 'none' }
 }
 
 export function describeReplyTarget(target: {

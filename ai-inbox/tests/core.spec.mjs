@@ -40,6 +40,7 @@ import {
 import {
   discoverPairedWorkspaces,
   jumpViaPairedCli,
+  listPairedTerminals,
   sendViaPairedCli,
   showPairedTerminal
 } from '../src/ingestors/orca-cli-bridge.ts'
@@ -52,6 +53,7 @@ import {
   nextThreadAt,
   formatReplyMessage,
   isValidEnvironmentName,
+  pickReplyTerminal,
   replyCommandHint,
   resolveReplyRoute,
   sanitizeReplyText
@@ -60,6 +62,9 @@ import { clipboardCommands, writeClipboard } from '../src/ingestors/clipboard.ts
 import { mergePeerState, recordDeletedIds } from '../src/core/sync-merge.ts'
 import { parseSyncPeers } from '../src/ingestors/peer-sync.ts'
 import activate, { deactivate } from '../src/worker.ts'
+
+// Inside an Orca terminal the send script asks the real Orca for its terminal's title.
+delete process.env.ORCA_TERMINAL_HANDLE
 
 const execFileAsync = promisify(execFile)
 
@@ -1203,6 +1208,7 @@ test('reply: resolves local, paired, and missing-terminal destinations from the 
     route: 'paired',
     terminalId: 'term_remote_1',
     environment: 'dev-box',
+    worktreeSelector: 'id:repo-2::/home/dev/work/app',
     workspaceName: 'app'
   })
 
@@ -1273,6 +1279,116 @@ test('orca-cli-bridge: sends a reply to a paired terminal once and reports stale
 
   const missing = await showPairedTerminal({ environment: 'dev-box', terminalId: 'term_gone' }, staleRunner)
   assert.equal(missing.found, false)
+  assert.equal(missing.gone, true)
+  // Failing to ask is not the same as the terminal being gone.
+  const unreachable = await showPairedTerminal({ environment: 'dev-box', terminalId: 'term_r' }, async () => {
+    throw new Error('connect ECONNREFUSED')
+  })
+  assert.deepEqual([unreachable.found, unreachable.gone], [false, false])
+})
+
+test('reply: a closed terminal is replaced only by one that is certain, otherwise the person chooses', () => {
+  const t = (terminalId, title, agent = false) => ({ terminalId, ...(title ? { title } : {}), agent })
+
+  assert.deepEqual(pickReplyTerminal('lead', [t('term_a', 'zsh', true), t('term_b', ' lead ')]), {
+    kind: 'one',
+    terminal: t('term_b', ' lead '),
+    by: 'title'
+  })
+  assert.deepEqual(pickReplyTerminal('lead', [t('term_a', 'lead'), t('term_b', 'lead'), t('term_c', 'x', true)]), {
+    kind: 'choose',
+    terminals: [t('term_a', 'lead'), t('term_b', 'lead')]
+  })
+  // No terminal of that title (or a note without one): the only agent terminal.
+  for (const title of ['lead', undefined, '  ']) {
+    assert.deepEqual(pickReplyTerminal(title, [t('term_a', 'zsh'), t('term_b', 'x', true)]), {
+      kind: 'one',
+      terminal: t('term_b', 'x', true),
+      by: 'agent'
+    }, String(title))
+  }
+  assert.deepEqual(pickReplyTerminal(undefined, [t('term_a', 'a', true), t('term_b', 'b', true), t('term_c', 'zsh')]), {
+    kind: 'choose',
+    terminals: [t('term_a', 'a', true), t('term_b', 'b', true)]
+  })
+  assert.deepEqual(pickReplyTerminal(undefined, [t('term_a', 'zsh')]), { kind: 'choose', terminals: [t('term_a', 'zsh')] })
+  assert.deepEqual(pickReplyTerminal('lead', []), { kind: 'none' })
+  // A handle that could be read as a CLI flag is never offered.
+  assert.deepEqual(pickReplyTerminal('lead', [t('--environment=x', 'lead', true)]), { kind: 'none' })
+})
+
+test('orca-cli-bridge: lists a paired workspace\'s writable terminals and marks the agent ones', async () => {
+  const calls = []
+  const runner = async (args) => {
+    calls.push(args.join(' '))
+    if (args[0] === 'terminal') {
+      return JSON.stringify({
+        ok: true,
+        result: {
+          terminals: [
+            { handle: 'term_a', title: 'lead', writable: true, tabId: 't1', leafId: 'l1' },
+            { handle: 'term_b', title: '  ', writable: true, tabId: 't1', leafId: 'l2' },
+            { handle: 'term_ro', title: 'logs', writable: false, tabId: 't2', leafId: 'l1' }
+          ],
+          truncated: false
+        }
+      })
+    }
+    return JSON.stringify({ ok: true, result: { agents: [{ kind: 'terminal', paneKey: 't1:l1' }, { kind: 'chat', paneKey: 't1:l2' }] } })
+  }
+  const listed = await listPairedTerminals({ environment: 'dev-box', worktreeSelector: 'id:repo-2::/home/dev/work/app' }, runner)
+  assert.deepEqual(listed, {
+    ok: true,
+    terminals: [
+      { terminalId: 'term_a', title: 'lead', agent: true },
+      { terminalId: 'term_b', agent: false }
+    ]
+  })
+  assert.deepEqual(calls.sort(), [
+    'agent list --environment dev-box --worktree id:repo-2::/home/dev/work/app --json',
+    'terminal list --environment dev-box --worktree id:repo-2::/home/dev/work/app --limit 50 --json'
+  ])
+
+  // Without the agent list, terminals are still offered, none of them as an agent.
+  const noAgents = await listPairedTerminals({ environment: 'dev-box', worktreeSelector: 'w' }, async (args) => {
+    if (args[0] === 'agent') throw new Error('agent list failed')
+    return JSON.stringify({ ok: true, result: { terminals: [{ handle: 'term_a', title: 'lead', tabId: 't', leafId: 'l' }] } })
+  })
+  assert.deepEqual(noAgents, { ok: true, terminals: [{ terminalId: 'term_a', title: 'lead', agent: false }] })
+
+  const truncated = await listPairedTerminals({ environment: 'dev-box', worktreeSelector: 'w' }, async () =>
+    JSON.stringify({ ok: true, result: { terminals: [], truncated: true } })
+  )
+  assert.equal(truncated.ok, false)
+  const failed = await listPairedTerminals({ environment: 'dev-box', worktreeSelector: 'w' }, async () => {
+    throw new Error('connect ECONNREFUSED')
+  })
+  assert.deepEqual(failed, { ok: false, message: 'connect ECONNREFUSED' })
+})
+
+test('store: a polled line read again does not move a note back to the terminal it was moved from', () => {
+  const line = { dedupeKey: 'q', title: 'Which plan?', source: 'file', terminalId: 'term_old', terminalTitle: 'lead', createdAt: 100 }
+  const first = upsertNote([], line, 20, 1000).notes
+  assert.equal(first[0].terminalTitle, 'lead')
+  const moved = [{ ...first[0], terminalId: 'term_new', updatedAt: 2000 }]
+
+  const replay = upsertNote(moved, line, 20, 3000)
+  assert.equal(replay.notes[0].terminalId, 'term_new')
+  assert.equal(replay.notes[0].updatedAt, 2000)
+
+  // A newer line from the sender names its terminal again and wins; a new terminal without a title
+  // drops the old terminal's title.
+  const newer = upsertNote(moved, { ...line, terminalId: 'term_3', terminalTitle: undefined, createdAt: 200 }, 20, 4000)
+  assert.equal(newer.notes[0].terminalId, 'term_3')
+  assert.equal(newer.notes[0].terminalTitle, undefined)
+  // The same terminal sent again without a title keeps the title it had.
+  const sameTerminal = upsertNote(first, { ...line, terminalTitle: undefined, body: 'more', createdAt: 300 }, 20, 5000)
+  assert.equal(sameTerminal.notes[0].terminalTitle, 'lead')
+
+  // A title only goes with a terminal, and survives storage and parsing.
+  assert.equal(upsertNote([], { title: 'x', terminalTitle: 'lead' }, 20, 1).notes[0].terminalTitle, undefined)
+  assert.equal(deserializeNotes(JSON.parse(JSON.stringify(first)))[0].terminalTitle, 'lead')
+  assert.equal(parseRawNoteObject({ title: 'x', terminalId: 'term_1', terminalTitle: 'lead' }, { source: 'http' })?.terminalTitle, 'lead')
 })
 
 test('reply: records survive storage round-trip and peer merge with a newer read change', () => {
@@ -2279,4 +2395,41 @@ test('sync: two copies of one reply that differ in any one field converge, which
   const keysBA = { by: 'y', text: 'a', at: 5, from: 'ai', id: 't' }
   assert.equal(mergeThread({ replies: [keysAB] }, { replies: [keysBA] }).replies[0].text, 'a')
   assert.equal(mergeThread({ replies: [keysBA] }, { replies: [keysAB] }).replies[0].text, 'a')
+})
+
+test('orca-inbox-send records the terminal title, given or looked up inside an Orca terminal', async () => {
+  const cliPath = fileURLToPath(new URL('../bin/orca-inbox-send', import.meta.url))
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-inbox-title-'))
+  try {
+    const fakeOrca = path.join(tmpDir, 'orca')
+    await fs.writeFile(
+      fakeOrca,
+      `#!/usr/bin/env node
+const args = process.argv.slice(2)
+if (args.join(' ') === 'terminal show --terminal term_here --json') {
+  process.stdout.write(JSON.stringify({ ok: true, result: { terminal: { handle: 'term_here', title: ' lead ' } } }))
+} else process.exit(1)
+`,
+      { mode: 0o755 }
+    )
+    const send = async (args, env) => {
+      const { stdout } = await execFileAsync(process.execPath, [cliPath, '--marker', '--json', '--title', 'Q', '--cwd', tmpDir, ...args], {
+        timeout: 5000,
+        env: { ...process.env, ORCA_CLI_COMMAND: fakeOrca, ...env }
+      })
+      return JSON.parse(stdout.trim().split('\n').pop()).note
+    }
+
+    assert.equal((await send(['--terminal', 'term_x', '--terminal-title', 'chosen'], {})).terminalTitle, 'chosen')
+    const inOrca = await send([], { ORCA_TERMINAL_HANDLE: 'term_here' })
+    assert.deepEqual([inOrca.terminalId, inOrca.terminalTitle], ['term_here', 'lead'])
+    // A failed lookup sends the note without a title.
+    const unknown = await send(['--terminal', 'term_other'], { ORCA_TERMINAL_HANDLE: 'term_here' })
+    assert.deepEqual([unknown.terminalId, unknown.terminalTitle], ['term_other', undefined])
+    // Outside an Orca terminal nothing is asked, and a title needs a terminal.
+    assert.equal((await send(['--terminal', 'term_here'], {})).terminalTitle, undefined)
+    assert.equal((await send(['--terminal-title', 'lead'], {})).terminalTitle, undefined)
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true })
+  }
 })

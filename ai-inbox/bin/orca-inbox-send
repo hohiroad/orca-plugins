@@ -25,6 +25,9 @@ Options:
   --workspace <name>    Workspace name override (default: basename of cwd)
   --cwd <path>          Workspace path override (default: process.cwd())
   --branch <name>       Git branch override (default: auto-detected)
+  --terminal <handle>   Terminal a reply goes to (default: env ORCA_TERMINAL_HANDLE)
+  --terminal-title <t>  That terminal's title, used to find it again if it is recreated
+                        (default: looked up with \`orca terminal show\` inside an Orca terminal)
   --key <dedupeKey>     Optional deduplication key
   --url <http-url>      Push via HTTP POST (or env ORCA_INBOX_URL)
   --token <secret>      Optional Bearer token (or env ORCA_INBOX_TOKEN)
@@ -74,6 +77,7 @@ function parseArgs(argv) {
     cwd: process.cwd(),
     branch: '',
     terminalId: process.env.ORCA_TERMINAL_HANDLE || '',
+    terminalTitle: '',
     dedupeKey: '',
     url: process.env.ORCA_INBOX_URL || '',
     token: process.env.ORCA_INBOX_TOKEN || '',
@@ -111,6 +115,7 @@ function parseArgs(argv) {
     else if (arg === '--cwd') opts.cwd = next()
     else if (arg === '--branch') opts.branch = next()
     else if (arg === '--terminal') opts.terminalId = next()
+    else if (arg === '--terminal-title') opts.terminalTitle = next()
     else if (arg === '--key') opts.dedupeKey = next()
     else if (arg === '--url') opts.url = next()
     else if (arg === '--token') opts.token = next()
@@ -122,6 +127,25 @@ function parseArgs(argv) {
   }
 
   return opts
+}
+
+/**
+ * The terminal's title, so the inbox can find the terminal again after Orca recreates it under a new
+ * handle. Asked only inside an Orca terminal, where \`orca\` is Orca's CLI (on Linux the bare name can
+ * be the GNOME screen reader). Any failure leaves the title out; the note is still sent.
+ */
+function lookupTerminalTitle(terminalId) {
+  if (!terminalId || !process.env.ORCA_TERMINAL_HANDLE) return undefined
+  try {
+    const out = execFileSync(process.env.ORCA_CLI_COMMAND || 'orca', ['terminal', 'show', '--terminal', terminalId, '--json'], {
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 3000
+    })
+    const title = JSON.parse(out.toString('utf8'))?.result?.terminal?.title
+    return typeof title === 'string' && title.trim() ? title.trim() : undefined
+  } catch {
+    return undefined
+  }
 }
 
 async function readStdin() {
@@ -181,6 +205,7 @@ async function main() {
     workspacePath: cwd,
     branch: opts.branch || detectGitBranch(cwd),
     terminalId: opts.terminalId || undefined,
+    terminalTitle: opts.terminalId ? opts.terminalTitle.trim() || lookupTerminalTitle(opts.terminalId) : undefined,
     filePath: opts.filePath || undefined,
     agent: opts.agent || undefined,
     tags: opts.tags.length > 0 ? opts.tags : undefined,

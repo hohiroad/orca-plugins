@@ -59,6 +59,8 @@ export interface InboxNote {
   workspacePath?: string
   branch?: string
   terminalId?: string
+  /** The title the terminal had when the note was sent; finds it again after its handle changes. */
+  terminalTitle?: string
   filePath?: string
   agent?: string
   tags: string[]
@@ -97,6 +99,7 @@ export interface NewNoteInput {
   workspacePath?: string
   branch?: string
   terminalId?: string
+  terminalTitle?: string
   filePath?: string
   agent?: string
   tags?: string[]
@@ -182,6 +185,15 @@ export interface ReplyTarget {
   terminalTitle?: string
   verified?: boolean
   message: string
+  /** Set when the note's own terminal is gone and the reply goes to a terminal found in its place. */
+  notice?: string
+  /** Set when the note's terminal is gone and more than one terminal could take its place. */
+  choices?: ReplyChoice[]
+}
+
+export interface ReplyChoice {
+  terminalId: string
+  title?: string
 }
 
 export interface ReplyResult {

@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
+import type { TerminalCandidate } from '../core/reply.ts'
 import type { WorkspaceEntry } from '../core/workspace-match.ts'
 
 const execFileAsync = promisify(execFile)
@@ -363,13 +364,19 @@ export async function jumpViaPairedCli(
 
 export interface PairedTerminalInfo {
   found: boolean
+  /** The environment answered that the terminal no longer exists (not a failure to ask). */
+  gone?: boolean
   title?: string
   writable?: boolean
   message: string
 }
 
+function isGoneTerminal(raw: string): boolean {
+  return raw.includes('terminal_handle_stale') || raw.includes('terminal_not_found')
+}
+
 function describeCliFailure(raw: string, environment: string): string {
-  if (raw.includes('terminal_handle_stale') || raw.includes('terminal_not_found')) {
+  if (isGoneTerminal(raw)) {
     return `Terminal not found on ${environment} (it may have been closed).`
   }
   // The CLI prints its error as JSON on stdout; a failed exec folds that into the message.
@@ -393,7 +400,7 @@ export async function showPairedTerminal(
       | Record<string, unknown>
       | undefined
     if (parsed?.ok !== true || !terminal) {
-      return { found: false, message: describeCliFailure(stdout, target.environment) }
+      return { found: false, gone: isGoneTerminal(stdout), message: describeCliFailure(stdout, target.environment) }
     }
     return {
       found: true,
@@ -403,8 +410,58 @@ export async function showPairedTerminal(
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
-    return { found: false, message: describeCliFailure(msg, target.environment) }
+    return { found: false, gone: isGoneTerminal(msg), message: describeCliFailure(msg, target.environment) }
   }
+}
+
+/**
+ * The writable terminals open in one workspace of a paired environment, each marked when an agent
+ * runs in it. `orca agent list` names an agent's pane as `<tabId>:<leafId>`, which is how the two
+ * lists are joined.
+ */
+export async function listPairedTerminals(
+  target: { environment: string; worktreeSelector: string },
+  runner: OrcaCliRunner = defaultOrcaCliRunner,
+  timeoutMs = 8000
+): Promise<{ ok: true; terminals: TerminalCandidate[] } | { ok: false; message: string }> {
+  const scope = ['--environment', target.environment, '--worktree', target.worktreeSelector]
+  let terminalOut: string
+  let agentOut: string
+  try {
+    ;[terminalOut, agentOut] = await Promise.all([
+      runner(['terminal', 'list', ...scope, '--limit', '50', '--json'], timeoutMs),
+      runner(['agent', 'list', ...scope, '--json'], timeoutMs).catch(() => '')
+    ])
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    return { ok: false, message: describeCliFailure(msg, target.environment) }
+  }
+  const listed = parseJsonSafe(terminalOut)
+  const result = listed?.result as Record<string, unknown> | undefined
+  if (listed?.ok !== true) return { ok: false, message: describeCliFailure(terminalOut, target.environment) }
+  if (!Array.isArray(result?.terminals)) {
+    return { ok: false, message: `Could not list the terminals of this workspace on ${target.environment}.` }
+  }
+  if (result.truncated === true) {
+    return { ok: false, message: `Too many terminals are open in this workspace on ${target.environment} to choose from.` }
+  }
+  const agentResult = parseJsonSafe(agentOut)?.result as Record<string, unknown> | undefined
+  const agentPanes = new Set(
+    (Array.isArray(agentResult?.agents) ? (agentResult.agents as Record<string, unknown>[]) : [])
+      .filter((a) => a.kind === 'terminal' && typeof a.paneKey === 'string')
+      .map((a) => a.paneKey as string)
+  )
+  const terminals: TerminalCandidate[] = []
+  for (const t of result.terminals as Record<string, unknown>[]) {
+    if (typeof t.handle !== 'string' || t.writable === false) continue
+    const title = typeof t.title === 'string' && t.title.trim() ? t.title.trim() : undefined
+    terminals.push({
+      terminalId: t.handle,
+      ...(title ? { title } : {}),
+      agent: agentPanes.has(`${String(t.tabId)}:${String(t.leafId)}`)
+    })
+  }
+  return { ok: true, terminals }
 }
 
 /**

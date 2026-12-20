@@ -147,6 +147,8 @@ export function createNoteFromInput(input: NewNoteInput, now = Date.now()): Inbo
   if (branch !== undefined) note.branch = branch
   const terminalId = cleanString(input.terminalId, 160)
   if (terminalId !== undefined) note.terminalId = terminalId
+  const terminalTitle = terminalId !== undefined ? cleanString(input.terminalTitle, 200) : undefined
+  if (terminalTitle !== undefined) note.terminalTitle = terminalTitle
   const filePath = cleanString(input.filePath, 400)
   if (filePath !== undefined) note.filePath = filePath
   const agent = cleanString(input.agent, 64)
@@ -176,6 +178,7 @@ export function deserializeNotes(raw: unknown): InboxNote[] {
         workspacePath: typeof obj.workspacePath === 'string' ? obj.workspacePath : undefined,
         branch: typeof obj.branch === 'string' ? obj.branch : undefined,
         terminalId: typeof obj.terminalId === 'string' ? obj.terminalId : undefined,
+        terminalTitle: typeof obj.terminalTitle === 'string' ? obj.terminalTitle : undefined,
         filePath: typeof obj.filePath === 'string' ? obj.filePath : undefined,
         agent: typeof obj.agent === 'string' ? obj.agent : undefined,
         tags: Array.isArray(obj.tags) ? (obj.tags as string[]) : [],
@@ -314,11 +317,18 @@ export function upsertNote(
     const sameText =
       normalizeTextForDedupe(prev.title) === normalizeTextForDedupe(candidate.title) &&
       normalizeTextForDedupe(prev.body) === normalizeTextForDedupe(candidate.body)
+    // A replied note may have been moved to a new terminal after its own closed; the old line read
+    // again must not move it back.
+    const newTerminal =
+      !replayed &&
+      candidate.terminalId !== undefined &&
+      (prev.terminalId !== candidate.terminalId ||
+        (candidate.terminalTitle !== undefined && prev.terminalTitle !== candidate.terminalTitle))
     const contentChanged =
       !sameText ||
       prev.level !== candidate.level ||
       (candidate.workspaceId !== undefined && prev.workspaceId !== candidate.workspaceId) ||
-      (candidate.terminalId !== undefined && prev.terminalId !== candidate.terminalId) ||
+      newTerminal ||
       (candidate.filePath !== undefined && prev.filePath !== candidate.filePath)
 
     // Without a send time, a polled read flag applies only when its content is new to the note.
@@ -352,7 +362,11 @@ export function upsertNote(
     if (candidate.workspaceName !== undefined) merged.workspaceName = candidate.workspaceName
     if (candidate.workspacePath !== undefined) merged.workspacePath = candidate.workspacePath
     if (candidate.branch !== undefined) merged.branch = candidate.branch
-    if (candidate.terminalId !== undefined) merged.terminalId = candidate.terminalId
+    if (newTerminal) {
+      merged.terminalId = candidate.terminalId
+      if (candidate.terminalTitle !== undefined) merged.terminalTitle = candidate.terminalTitle
+      else if (prev.terminalId !== candidate.terminalId) delete merged.terminalTitle
+    }
     if (candidate.filePath !== undefined) merged.filePath = candidate.filePath
     if (candidate.agent !== undefined) merged.agent = candidate.agent
 
