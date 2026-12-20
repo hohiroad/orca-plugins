@@ -862,6 +862,27 @@ test('view: a closed terminal shows its replacement, or the terminals to choose 
   assert.equal(asking.store.get().replyTarget.ok, false)
 })
 
+test('bridge: a refused reply shows where it can go now, and keeps the draft', { timeout: 10_000 }, async () => {
+  const n = note()
+  const choices = [{ terminalId: 'term_a', title: 'lead' }, { terminalId: 'term_b', title: 'lead' }]
+  const now = { ok: false, terminalId: 'term_old', workspaceName: 'api', message: 'Terminal term_old is no longer open in api. Choose the terminal to reply to:', choices }
+  const v = viewWith(
+    {
+      snapshot: snapshot([n]),
+      openNoteId: n.id,
+      replyNoteId: n.id,
+      replyDraft: 'plan B',
+      replyTarget: { ok: true, terminalId: 'term_a', terminalTitle: 'lead', workspaceName: 'api', message: 'api · lead (term_a) · local', notice: 'The reply goes to the new terminal with the same title.' }
+    },
+    { 'inbox.reply': { ok: false, message: now.message }, 'inbox.replyTarget': now }
+  )
+  await v.actions.sendReply(n)
+  assert.deepEqual(v.bridge.calls.map((c) => c[0]), ['inbox.reply', 'inbox.replyTarget'])
+  assert.deepEqual(v.store.get().replyTarget, now)
+  assert.equal(v.store.get().replyDraft, 'plan B')
+  assert.ok(find(v.tree(), byText('lead (term_b)')))
+})
+
 test('view: Enter in the new note title saves it, except while composing', { timeout: 10_000 }, async () => {
   const v = viewWith({ composeOpen: true }, { 'inbox.add': snapshot([]) })
   const title = () => find(v.tree(), byLabel('Title'))

@@ -58,6 +58,20 @@ export function createActions(bridge: Bridge, store: Store): Actions {
   const get = (): PanelState => store.get()
   const set = (patch: Partial<PanelState>): void => store.set(patch)
 
+  /**
+   * After a refused reply, where it would go now: the terminals to choose from when several could
+   * take the closed one's place, or the note's new destination. The draft stays.
+   */
+  async function refreshReplyTarget(note: InboxNote): Promise<void> {
+    if (get().replyNoteId !== note.id) return
+    try {
+      const target = (await bridge.request('inbox.replyTarget', { id: note.id })) as PanelState['replyTarget']
+      if (get().replyNoteId === note.id) set({ replyTarget: target })
+    } catch {
+      // The refusal is already shown; the old target stays until the note is opened again.
+    }
+  }
+
   /** A request that answers with the new snapshot; a failure is shown as the notice. */
   async function run(name: string, input?: unknown): Promise<void> {
     try {
@@ -236,6 +250,7 @@ export function createActions(bridge: Bridge, store: Store): Actions {
           })
         } else {
           set({ feedback: res.message })
+          await refreshReplyTarget(note)
         }
       } catch (err) {
         set({ feedback: message(err) })
