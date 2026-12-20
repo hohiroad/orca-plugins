@@ -38,8 +38,9 @@ function formatExecError(err: unknown): string {
   if (!err || typeof err !== 'object') return String(err)
   const e = err as { message?: string; stderr?: string; stdout?: string; code?: string | number }
   // The CLI's JSON error code goes first, so cutting a long message short never loses it.
-  const code = e.stdout?.match(/"code"\s*:\s*"([A-Za-z0-9_.-]{1,60})"/)?.[1]
-  const detail = [code ? `"code": "${code}"` : undefined, e.stderr?.trim(), e.stdout?.trim()].filter(Boolean).join(' | ')
+  const code = e.stdout ? cliErrorCode(e.stdout) : undefined
+  const lead = code ? JSON.stringify({ ok: false, error: { code } }) : undefined
+  const detail = [lead, e.stderr?.trim(), e.stdout?.trim()].filter(Boolean).join(' | ')
   if (detail) return detail.slice(0, 300)
   return (e.message ?? String(err)).split('\n')[0]
 }
@@ -373,9 +374,21 @@ export interface PairedTerminalInfo {
   message: string
 }
 
-/** The CLI's error code says the terminal no longer exists; words in a message do not count. */
+/** The CLI's own error code (`error.code` of its JSON answer), never a code nested deeper. */
+function cliErrorCode(raw: string): string | undefined {
+  const parsed = parseJsonSafe(raw.trim())
+  if (parsed) {
+    const error = parsed.error as Record<string, unknown> | undefined
+    return typeof error?.code === 'string' ? error.code : undefined
+  }
+  // A failed exec folds the answer into its message (`formatExecError` puts the code first).
+  return raw.trimStart().match(/^\{\s*"ok"\s*:\s*false\s*,\s*"error"\s*:\s*\{\s*"code"\s*:\s*"([A-Za-z0-9_.-]{1,60})"/)?.[1]
+}
+
+/** The CLI answered that the terminal no longer exists; words in a message do not count. */
 function isGoneTerminal(raw: string): boolean {
-  return /"code"\s*:\s*"(?:terminal_handle_stale|terminal_not_found)"/.test(raw)
+  const code = cliErrorCode(raw)
+  return code === 'terminal_handle_stale' || code === 'terminal_not_found'
 }
 
 function describeCliFailure(raw: string, environment: string): string {

@@ -1240,18 +1240,27 @@ test('workspace-match: only the note\'s own path makes its workspace certain', (
   const other = ws('other', '/home/dev/work/b')
   const all = [repo, nested, other]
 
-  assert.equal(isWorkspaceCertain('/home/dev/work/app/src', all, repo), true)
-  assert.equal(isWorkspaceCertain('/home/dev/work/app/.claude/workspaces/app/work/src', all, nested), true)
+  assert.equal(isWorkspaceCertain({ workspacePath: '/home/dev/work/app/src' }, all, repo), true)
+  assert.equal(isWorkspaceCertain({ workspacePath: '/home/dev/work/app/.claude/workspaces/app/work/src' }, all, nested), true)
   // A workspace that only contains a closer one is not the note's.
-  assert.equal(isWorkspaceCertain('/home/dev/work/app/.claude/workspaces/app/work', all, repo), false)
+  assert.equal(isWorkspaceCertain({ workspacePath: '/home/dev/work/app/.claude/workspaces/app/work' }, all, repo), false)
   // Matched by branch alone: another machine's /home/dev/work/a is not this machine's b.
   const byBranch = matchWorkspace({ hostId: 'dev-box', workspacePath: '/home/dev/work/a', branch: 'main' }, [other])
   assert.equal(byBranch, other)
-  assert.equal(isWorkspaceCertain('/home/dev/work/a', [other], other), false)
-  assert.equal(isWorkspaceCertain(undefined, all, repo), false)
+  assert.equal(isWorkspaceCertain({ workspacePath: '/home/dev/work/a' }, [other], other), false)
+  assert.equal(isWorkspaceCertain({ workspacePath: undefined }, all, repo), false)
   // The same path on two machines: neither is certain.
   const twin = ws('twin', '/home/dev/work/b', { hostId: 'runtime:dev-box', environment: 'dev-box' })
-  assert.equal(isWorkspaceCertain('/home/dev/work/b', [other, twin], other), false)
+  assert.equal(isWorkspaceCertain({ workspacePath: '/home/dev/work/b' }, [other, twin], other), false)
+  // A note that names another machine is not certain in this machine's directory of the same path.
+  assert.equal(isWorkspaceCertain({ workspacePath: '/home/dev/work/b', hostId: 'runtime:dev-box' }, [other], other), false)
+  assert.equal(isWorkspaceCertain({ workspacePath: '/home/dev/work/b', hostId: 'runtime:dev-box', hostLabel: 'local' }, [other], other), false)
+  assert.equal(isWorkspaceCertain({ workspacePath: '/home/dev/work/b', hostId: 'ssh:dev-box' }, [twin], twin), true)
+  assert.equal(isWorkspaceCertain({ workspacePath: '/home/dev/work/b', hostId: 'runtime:dev-box' }, [twin], twin), true)
+  assert.equal(isWorkspaceCertain({ workspacePath: '/home/dev/work/b', hostId: 'local' }, [other], other), true)
+  // A path is never filled in from a guessed workspace, so it cannot later pass as the sender's.
+  const enriched = enrichNoteWithWorkspace({ title: 'x', branch: 'main' }, [other])
+  assert.deepEqual([enriched.workspaceId, enriched.workspacePath], ['other', undefined])
 })
 
 test('orca-cli-bridge: sends a reply to a paired terminal once and reports stale handles', async () => {
@@ -1314,6 +1323,10 @@ test('orca-cli-bridge: sends a reply to a paired terminal once and reports stale
     JSON.stringify({ ok: false, error: { code: 'runtime_unavailable', message: 'terminal_not_found is not confirmed' } })
   )
   assert.deepEqual([offline.found, offline.gone], [false, false])
+  const nested = await showPairedTerminal({ environment: 'dev-box', terminalId: 'term_r' }, async () =>
+    JSON.stringify({ ok: false, error: { code: 'runtime_unavailable', details: { code: 'terminal_not_found' } } })
+  )
+  assert.deepEqual([nested.found, nested.gone], [false, false])
 })
 
 test('orca-cli-bridge: a failed CLI keeps its error code even when its output is long', async () => {
@@ -1440,6 +1453,10 @@ test('store: a polled line read again does not move a note back to the terminal 
     assert.equal(timeless.notes[0].terminalId, 'term_new', source)
   }
   assert.equal(deserializeNotes(JSON.parse(JSON.stringify(moved)))[0].movedFrom, 'term_old')
+  // The new terminal renamed: the note keeps what it was moved from.
+  const renamed = upsertNote(moved, { ...line, terminalId: 'term_new', terminalTitle: 'lead2', createdAt: 150 }, 20, 3000).notes
+  assert.deepEqual([renamed[0].terminalTitle, renamed[0].movedFrom], ['lead2', 'term_old'])
+  assert.equal(upsertNote(renamed, { ...line, createdAt: undefined }, 20, 3000).notes[0].terminalId, 'term_new')
   // The other desktop takes the move, and so ignores the old line too.
   const peer = mergePeerState({ notes: first, deleted: {} }, { notes: moved, deleted: {} }, 20, 3000)
   assert.equal(peer.changed, true)

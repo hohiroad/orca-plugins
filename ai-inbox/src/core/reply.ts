@@ -145,7 +145,7 @@ export function resolveReplyRoute(
       environment: matched.environment,
       ...(matched.worktreeSelector ? { worktreeSelector: matched.worktreeSelector } : {}),
       workspaceName,
-      workspaceCertain: isWorkspaceCertain(note.workspacePath, workspaces, matched)
+      workspaceCertain: isWorkspaceCertain(note, workspaces, matched)
     }
   }
   return {
@@ -154,7 +154,7 @@ export function resolveReplyRoute(
     terminalId: note.terminalId,
     workspaceId: matched?.id,
     workspaceName,
-    workspaceCertain: matched ? isWorkspaceCertain(note.workspacePath, workspaces, matched) : false
+    workspaceCertain: matched ? isWorkspaceCertain(note, workspaces, matched) : false
   }
 }
 

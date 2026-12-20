@@ -75,16 +75,26 @@ function hostMatches(
 }
 
 /**
- * Whether `matched` is the note's workspace for certain: the note's own path lies in it, and no
- * other workspace holds that path as closely. A match made only by branch or name is a guess, and
+ * Whether `matched` is the note's workspace for certain: the note's own path lies in it, no other
+ * workspace holds that path as closely, and it is on the machine the note names (if it names one). A match made only by branch or name is a guess, and
  * a guess must not decide which other terminal receives a reply.
  */
 export function isWorkspaceCertain(
-  notePath: string | undefined,
+  note: Pick<NewNoteInput, 'workspacePath' | 'hostId' | 'hostLabel'>,
   workspaces: readonly WorkspaceEntry[],
   matched: WorkspaceEntry
 ): boolean {
+  const notePath = note.workspacePath
   if (!notePath) return false
+  // A note that names another machine is certain only in a workspace of that machine; the same
+  // path elsewhere is a different directory. Only the sender's host id counts: the label may have
+  // been filled in from the guessed workspace itself.
+  if (note.hostId && note.hostId !== 'local') {
+    const machine = (id: string): string => id.toLowerCase().replace(/^(?:ssh|runtime):/, '')
+    const noteMachine = machine(note.hostId)
+    const wsMachines = [matched.hostId, matched.environment].filter((v): v is string => Boolean(v)).map(machine)
+    if (!wsMachines.includes(noteMachine)) return false
+  }
   const depth = (w: WorkspaceEntry): number => {
     let best = -1
     for (const tv of normalizePathVariants(notePath)) {
@@ -195,7 +205,8 @@ export function enrichNoteWithWorkspace(
     ...note,
     workspaceId: note.workspaceId ?? matched.id,
     workspaceName: note.workspaceName ?? matched.name,
-    workspacePath: note.workspacePath ?? matched.path,
+    // The path stays the sender's own: a path taken from a guessed workspace would later read as
+    // proof of where the note came from (`isWorkspaceCertain`).
     branch: note.branch ?? matched.branch ?? undefined,
     hostId: note.hostId ?? matched.hostId ?? undefined,
     hostLabel: note.hostLabel ?? formatHostLabel(matched.hostId)

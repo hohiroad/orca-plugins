@@ -370,7 +370,7 @@ export function upsertNote(
       merged.terminalId = candidate.terminalId
       if (candidate.terminalTitle !== undefined) merged.terminalTitle = candidate.terminalTitle
       else if (prev.terminalId !== candidate.terminalId) delete merged.terminalTitle
-      delete merged.movedFrom
+      if (prev.terminalId !== candidate.terminalId) delete merged.movedFrom
     }
     if (candidate.filePath !== undefined) merged.filePath = candidate.filePath
     if (candidate.agent !== undefined) merged.agent = candidate.agent

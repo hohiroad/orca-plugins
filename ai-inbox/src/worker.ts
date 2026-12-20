@@ -1082,6 +1082,9 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (verified.ok ? verified.terminalId !== terminalId : !chosen) {
         return verified.ok ? changed : { ok: false, message: verified.message }
       }
+      // The note may have been re-pointed while it was checked; then the check no longer holds.
+      const current = notes.find((n) => n.id === note.id)
+      if (!current || current.terminalId !== note.terminalId) return changed
       const terminalTitle = verified.ok ? verified.terminalTitle : chosen?.title
       const message = formatReplyMessage(note, sanitized.text)
       let sent: { ok: boolean; message: string }
