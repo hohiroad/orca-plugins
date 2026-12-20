@@ -52,7 +52,7 @@ export function parseRawNoteObject(
   const namedTerminal = toStringOrUndefined(obj.terminalId)
   const place =
     defaults.terminalId !== undefined && namedTerminal !== undefined && namedTerminal !== defaults.terminalId
-      ? {}
+      ? ({} as Partial<typeof defaults>)
       : defaults
   return {
     id: toStringOrUndefined(obj.id) ?? defaults.id,
