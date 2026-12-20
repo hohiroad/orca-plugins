@@ -1258,6 +1258,8 @@ test('workspace-match: only the note\'s own path makes its workspace certain', (
   assert.equal(isWorkspaceCertain({ workspacePath: '/home/dev/work/b', hostId: 'ssh:dev-box' }, [twin], twin), true)
   assert.equal(isWorkspaceCertain({ workspacePath: '/home/dev/work/b', hostId: 'runtime:dev-box' }, [twin], twin), true)
   assert.equal(isWorkspaceCertain({ workspacePath: '/home/dev/work/b', hostId: 'local' }, [other], other), true)
+  // A path that climbs out of the workspace is not in it.
+  assert.equal(isWorkspaceCertain({ workspacePath: '/home/dev/work/b/../a' }, [other], other), false)
   // A path is never filled in from a guessed workspace, so it cannot later pass as the sender's.
   const enriched = enrichNoteWithWorkspace({ title: 'x', branch: 'main' }, [other])
   assert.deepEqual([enriched.workspaceId, enriched.workspacePath], ['other', undefined])
@@ -1473,6 +1475,10 @@ test('store: a polled line read again does not move a note back to the terminal 
   const sameTerminal = upsertNote(first, { ...line, terminalTitle: undefined, body: 'more', createdAt: 300 }, 20, 5000)
   assert.equal(sameTerminal.notes[0].terminalTitle, 'lead')
 
+  // A long title is kept whole, so it still matches exactly; one too long to keep is dropped, never cut.
+  const long = 'a'.repeat(400)
+  assert.equal(upsertNote([], { title: 'x', terminalId: 'term_1', terminalTitle: long }, 20, 1).notes[0].terminalTitle, long)
+  assert.equal(upsertNote([], { title: 'x', terminalId: 'term_1', terminalTitle: 'a'.repeat(1001) }, 20, 1).notes[0].terminalTitle, undefined)
   // A title only goes with a terminal, and survives storage and parsing.
   assert.equal(upsertNote([], { title: 'x', terminalTitle: 'lead' }, 20, 1).notes[0].terminalTitle, undefined)
   assert.equal(deserializeNotes(JSON.parse(JSON.stringify(first)))[0].terminalTitle, 'lead')

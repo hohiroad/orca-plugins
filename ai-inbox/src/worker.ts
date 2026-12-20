@@ -77,6 +77,20 @@ interface RuntimeState {
 
 const activeRuntimes = new Set<RuntimeState>()
 
+/** What decides where a note's reply goes; a note that changed any of it must be checked again. */
+function replyRouteKey(note: InboxNote): string {
+  return JSON.stringify([
+    note.terminalId,
+    note.terminalTitle,
+    note.workspaceId,
+    note.workspacePath,
+    note.workspaceName,
+    note.branch,
+    note.hostId,
+    note.hostLabel
+  ])
+}
+
 function withReplyTerminal(note: InboxNote, terminalId: string, terminalTitle: string | undefined): InboxNote {
   const { terminalTitle: _old, movedFrom: _from, ...rest } = note
   const movedFrom = terminalId === note.terminalId ? note.movedFrom : (note.movedFrom ?? note.terminalId)
@@ -1084,7 +1098,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
       // The note may have been re-pointed while it was checked; then the check no longer holds.
       const current = notes.find((n) => n.id === note.id)
-      if (!current || current.terminalId !== note.terminalId) return changed
+      if (!current || replyRouteKey(current) !== replyRouteKey(note)) return changed
       const terminalTitle = verified.ok ? verified.terminalTitle : chosen?.title
       const message = formatReplyMessage(note, sanitized.text)
       let sent: { ok: boolean; message: string }
@@ -1129,7 +1143,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       // that one stays.
       if (terminalId !== note.terminalId || (terminalTitle && !note.terminalTitle)) {
         notes = notes.map((n) =>
-          n.id === note.id && n.terminalId === note.terminalId ? withReplyTerminal(n, terminalId, terminalTitle) : n
+          n.id === note.id && replyRouteKey(n) === replyRouteKey(note) ? withReplyTerminal(n, terminalId, terminalTitle) : n
         )
       }
       // The note may have gained answers while the text was being delivered.

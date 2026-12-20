@@ -85,7 +85,8 @@ export function isWorkspaceCertain(
   matched: WorkspaceEntry
 ): boolean {
   const notePath = note.workspacePath
-  if (!notePath) return false
+  // A path that climbs out with `..` may point anywhere; matching it by prefix would be a guess.
+  if (!notePath || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(notePath)) return false
   // A note that names another machine is certain only in a workspace of that machine; the same
   // path elsewhere is a different directory. Only the sender's host id counts: the label may have
   // been filled in from the guessed workspace itself.

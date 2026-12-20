@@ -1223,7 +1223,11 @@ test('a newer line naming another terminal while a reply is sent keeps that term
   assert.equal(res.snapshot?.notes.find((n) => n.id === note.id)?.terminalId, 'term_3')
 })
 
-test('a note re-pointed while its terminal is being checked is not sent to the terminal checked before', async () => {
+for (const [change, moved] of [
+  ['another terminal', { terminalId: 'term_3' }],
+  ['another title for the same terminal', { terminalTitle: 'ops' }]
+] as const) {
+test(`a note re-pointed to ${change} while its terminal is being checked is not sent to the terminal checked before`, async () => {
   const line = { dedupeKey: 'q', title: 'Which plan?', workspacePath: '/home/dev/work/api', terminalId: 'term_old', terminalTitle: 'lead' }
   let lists = 0
   let checking!: () => void
@@ -1256,7 +1260,7 @@ test('a note re-pointed while its terminal is being checked is not sent to the t
   const synced = await fetch(`http://127.0.0.1:${port}/sync`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: 'Bearer s3cret' },
-    body: JSON.stringify({ notes: [{ ...note, body: 'new', terminalId: 'term_3', updatedAt: note.updatedAt + 1000 }], deleted: {} })
+    body: JSON.stringify({ notes: [{ ...note, ...moved, updatedAt: note.updatedAt + 1000 }], deleted: {} })
   })
   assert.equal(synced.status, 200)
   answer()
@@ -1265,6 +1269,7 @@ test('a note re-pointed while its terminal is being checked is not sent to the t
   assert.match(res.message, /destination of this note changed/)
   assert.equal(host.callsOf('terminal.sendText').length, 0)
 })
+}
 
 test('a note from another machine is not answered in this machine\'s directory of the same path', async () => {
   const host = mockHost({

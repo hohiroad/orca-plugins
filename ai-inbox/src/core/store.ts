@@ -18,6 +18,7 @@ const MAX_TITLE_LEN = 200
 const MAX_BODY_LEN = 4000
 const MAX_TAGS = 8
 const MAX_TAG_LEN = 32
+const MAX_TERMINAL_TITLE_LEN = 1000
 const TITLE_DEDUPE_WINDOW_MS = 24 * 60 * 60 * 1000
 
 function cleanString(value: unknown, maxLen: number): string | undefined {
@@ -147,8 +148,10 @@ export function createNoteFromInput(input: NewNoteInput, now = Date.now()): Inbo
   if (branch !== undefined) note.branch = branch
   const terminalId = cleanString(input.terminalId, 160)
   if (terminalId !== undefined) note.terminalId = terminalId
-  const terminalTitle = terminalId !== undefined ? cleanString(input.terminalTitle, 200) : undefined
-  if (terminalTitle !== undefined) note.terminalTitle = terminalTitle
+  // A title is matched whole against the open terminals, so one too long to keep is not kept at all
+  // rather than cut short.
+  const rawTitle = terminalId !== undefined && typeof input.terminalTitle === 'string' ? input.terminalTitle.trim() : ''
+  if (rawTitle && rawTitle.length <= MAX_TERMINAL_TITLE_LEN) note.terminalTitle = rawTitle
   const filePath = cleanString(input.filePath, 400)
   if (filePath !== undefined) note.filePath = filePath
   const agent = cleanString(input.agent, 64)
