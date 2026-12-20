@@ -86,7 +86,7 @@ export function isWorkspaceCertain(
 ): boolean {
   const notePath = note.workspacePath
   // A path that climbs out with `..` may point anywhere; matching it by prefix would be a guess.
-  if (!notePath || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(notePath)) return false
+  if (!notePath || !isPlainPath(notePath)) return false
   // A host id may have been filled in from a guessed workspace, so it can only rule a workspace out:
   // a note that names another machine is never certain in a workspace of a different one.
   if (note.hostId && note.hostId !== 'local') {
@@ -127,6 +127,17 @@ export function isWorkspaceCertain(
     return best
   }
   return workspaces.every((w) => w === matched || looseDepth(w) < ownRoot.length)
+}
+
+/**
+ * A path written the one plain way: no `.` or `..` part and no doubled separator (bar a leading `//`
+ * share, or a trailing one). Another spelling of a directory could hide a closer workspace from the
+ * prefix comparison, or climb out of the one it seems to be in.
+ */
+function isPlainPath(path: string): boolean {
+  const body = path.replace(/^(?:\/\/|\\\\)/, '/').replace(/[\\/]$/, '')
+  const parts = body.split(/[\\/]/)
+  return parts.every((part, i) => (i === 0 ? true : part !== '' && part !== '.' && part !== '..'))
 }
 
 /** A machine's name without the `ssh:` / `runtime:` prefix Orca puts on paired and SSH hosts. */

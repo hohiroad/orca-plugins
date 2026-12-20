@@ -41,6 +41,7 @@ import {
   discoverPairedWorkspaces,
   jumpViaPairedCli,
   listPairedTerminals,
+  parseWorktreePsEntries,
   sendViaPairedCli,
   showPairedTerminal
 } from '../src/ingestors/orca-cli-bridge.ts'
@@ -1322,6 +1323,24 @@ test('reply route: a closed terminal is replaced without asking only when the li
   }
   const win = { ...L, id: 'win', path: 'C:\\work\\api' }
   assert.equal(outcome(ingest({ ...line, workspacePath: 'C:\\work\\api\\src' }, [win]), [win]).auto, true)
+
+  // Another spelling of a nested workspace's path is not certain in the outer one.
+  const sub = { ...L, id: 'sub', path: `${L.path}/sub` }
+  assert.equal(outcome(ingest({ ...line, workspacePath: `${L.path}/sub` }, [L, sub]), [L, sub]).workspace, 'sub')
+  for (const workspacePath of [`${L.path}/./sub`, `${L.path}//sub`]) {
+    assert.equal(outcome(ingest({ ...line, workspacePath }, [L, sub]), [L, sub]).auto, false, workspacePath)
+  }
+
+  // A note already read follows a line with the same text to that line's terminal and place.
+  const readFirst = ingest({ ...line, read: true, createdAt: 100 }, [L, B])
+  const followed = ingest({ ...line, createdAt: 101, terminalId: 'term_live', terminalTitle: 'ops', workspacePath: B.path }, [L, B], readFirst)
+  assert.deepEqual([followed[0].read, followed[0].terminalId, followed[0].terminalTitle, followed[0].workspacePath], [true, 'term_live', 'ops', B.path])
+
+  // A paired workspace's path is kept as written too.
+  for (const [path, auto] of [[`${L.path} `, false], [L.path, true]]) {
+    const paired = parseWorktreePsEntries({ result: { worktrees: [{ worktreeId: 'w', path, address: { worktree: 'id:w' } }] } }, { hostId: 'runtime:dev-box', environment: 'dev-box' })
+    assert.equal(outcome(ingest({ ...line, hostId: 'runtime:dev-box' }, paired), paired).auto, auto, JSON.stringify(path))
+  }
 
   // A path too long to keep whole is not kept, so a `..` past the cut cannot vanish.
   const long = `${L.path}/${'x/'.repeat(2100)}${'../'.repeat(2101)}b`

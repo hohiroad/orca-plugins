@@ -344,19 +344,28 @@ export function upsertNote(
     // even when the line's text is the same and the note is otherwise left as it was.
     const namesItsTerminal =
       !replayed && (newTerminal || (candidate.terminalId !== undefined && candidate.terminalId === prev.terminalId))
-    const routeChanged = namesItsTerminal && ROUTE_FIELDS.some((key) => candidate[key] !== prev[key])
-    const withRoute = (note: InboxNote): InboxNote => {
+    const destinationChanged = newTerminal || (namesItsTerminal && ROUTE_FIELDS.some((key) => candidate[key] !== prev[key]))
+    /** The note pointed where the line says: its terminal (if new) and that terminal's place. */
+    const withDestination = (note: InboxNote): InboxNote => {
+      if (!namesItsTerminal) return note
       const next = { ...note }
       for (const key of ROUTE_FIELDS) {
         if (candidate[key] !== undefined) next[key] = candidate[key]
         else delete next[key]
       }
+      if (newTerminal) {
+        next.terminalId = candidate.terminalId
+        if (candidate.terminalTitle !== undefined) next.terminalTitle = candidate.terminalTitle
+        else if (prev.terminalId !== candidate.terminalId) delete next.terminalTitle
+        if (prev.terminalId !== candidate.terminalId) delete next.movedFrom
+      }
       return next
     }
+    // A note left as it was (same text, or already read) still follows the line to its terminal.
     const kept = (outcome: IngestOutcome): UpsertResult =>
-      routeChanged
+      destinationChanged
         ? {
-            notes: replaceAt(existing, matchIdx, withRoute({ ...prev, lastSentAt, updatedAt: now })),
+            notes: replaceAt(existing, matchIdx, withDestination({ ...prev, lastSentAt, updatedAt: now })),
             added: null,
             updated: true,
             outcome,
@@ -375,7 +384,7 @@ export function upsertNote(
 
     if (applySenderRead && !contentChanged && !prev.read) {
       const read = { ...prev, read: true, lastSentAt, updatedAt: now }
-      const next = replaceAt(existing, matchIdx, routeChanged ? withRoute(read) : read)
+      const next = replaceAt(existing, matchIdx, withDestination(read))
       return { notes: pruneNotes(next, maxItems), added: null, updated: true, outcome: 'updated', existingId: prev.id }
     }
 
@@ -396,23 +405,14 @@ export function upsertNote(
     }
     if (lastSentAt !== undefined) merged.lastSentAt = lastSentAt
     if (candidate.dedupeKey !== undefined) merged.dedupeKey = candidate.dedupeKey
-    if (namesItsTerminal) {
-      Object.assign(merged, withRoute(merged))
-      for (const key of ROUTE_FIELDS) if (candidate[key] === undefined) delete merged[key]
-    } else if (!replayed && candidate.terminalId === undefined && prev.terminalId === undefined) {
+    if (!replayed && candidate.terminalId === undefined && prev.terminalId === undefined) {
       for (const key of ROUTE_FIELDS) if (candidate[key] !== undefined) merged[key] = candidate[key]
-    }
-    if (newTerminal) {
-      merged.terminalId = candidate.terminalId
-      if (candidate.terminalTitle !== undefined) merged.terminalTitle = candidate.terminalTitle
-      else if (prev.terminalId !== candidate.terminalId) delete merged.terminalTitle
-      if (prev.terminalId !== candidate.terminalId) delete merged.movedFrom
     }
     if (candidate.filePath !== undefined) merged.filePath = candidate.filePath
     if (candidate.agent !== undefined) merged.agent = candidate.agent
 
     const next = [...existing]
-    next[matchIdx] = merged
+    next[matchIdx] = withDestination(merged)
     return {
       notes: pruneNotes(next, maxItems),
       added: null,
