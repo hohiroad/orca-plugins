@@ -1,0 +1,5 @@
+{
+  "extends": "./.orca/types/tsconfig.json",
+  "compilerOptions": { "strict": true },
+  "include": ["src/**/*.ts"]
+}

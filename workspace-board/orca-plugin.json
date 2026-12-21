@@ -1,0 +1,136 @@
+{
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "workspace-board",
+  "name": "Workspace Board",
+  "version": "0.1.0",
+  "description": "あなた待ちのワークスペースを先に出し、ほかは原因ごとの件数にまとめて確認します。",
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.291"
+  },
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "terminal:read"
+    },
+    {
+      "kind": "settings:own"
+    }
+  ],
+  "contributes": {
+    "panels": [
+      {
+        "id": "board",
+        "title": "ワークスペース一覧",
+        "icon": "layers",
+        "ui": "html",
+        "entry": "src/panel.ts"
+      }
+    ],
+    "commands": [
+      {
+        "id": "workspace-board.refresh",
+        "title": "Workspace Board を更新",
+        "when": "global"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "counts",
+        "text": "あなた待ち 0",
+        "command": "workspace-board.refresh",
+        "icon": "layers"
+      }
+    ],
+    "events": [
+      {
+        "on": "agent.status.changed"
+      }
+    ],
+    "settings": [
+      {
+        "key": "environments",
+        "title": "ペア環境（JSON 配列）",
+        "default": "[]",
+        "type": "string",
+        "placeholder": "[\"dev-box\"]"
+      },
+      {
+        "key": "sshHosts",
+        "title": "台帳の SSH 接続先（JSON オブジェクト）",
+        "default": "{}",
+        "type": "string",
+        "placeholder": "{\"dev-box\":\"dev-ssh\"}"
+      },
+      {
+        "key": "ledgerPath",
+        "title": "台帳パスのテンプレート",
+        "default": "",
+        "type": "string",
+        "placeholder": "~/notes/<name>/ledger.md"
+      },
+      {
+        "key": "ledgerName",
+        "title": "フォルダ名の抽出条件",
+        "default": "^(.+)$",
+        "type": "string",
+        "placeholder": "^(.+)-coord$"
+      },
+      {
+        "key": "ledgerClosed",
+        "title": "台帳の終了条件",
+        "default": "",
+        "type": "string",
+        "placeholder": "^Closed$"
+      },
+      {
+        "key": "freshHours",
+        "title": "台帳を新しいとみなす時間",
+        "default": 2,
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 8760
+      },
+      {
+        "key": "patterns",
+        "title": "画面の追加条件（JSON 配列）",
+        "default": "[]",
+        "type": "string"
+      },
+      {
+        "key": "cleanup",
+        "title": "片付けコマンドの候補",
+        "default": "",
+        "type": "string",
+        "placeholder": "tidy <name>"
+      },
+      {
+        "key": "interval",
+        "title": "更新間隔（秒）",
+        "default": 300,
+        "type": "integer",
+        "minimum": 30,
+        "maximum": 86400
+      },
+      {
+        "key": "limit",
+        "title": "機械ごとのワークスペース上限",
+        "default": 100,
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1000
+      }
+    ]
+  }
+}
