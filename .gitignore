@@ -1,5 +1,68 @@
+# ---------------------------------------------------------------------------
+# Orca plugin development
+# ---------------------------------------------------------------------------
+# Typings and local state written by `orca plugin create` / `orca plugin types` /
+# `orca plugin dev load`. Regenerated on demand, so never commit them.
 .orca/
 node_modules/
-.DS_Store
-*.log
+
+# TypeScript incremental build info (`npx tsc -p <plugin-id>`)
+*.tsbuildinfo
+
+# Test coverage output
+coverage/
+.nyc_output/
+
+# Packaged plugin archives / build output
+*.tgz
+dist/
+
+# ---------------------------------------------------------------------------
+# AI coding agents (local state only; shared rules like AGENTS.md stay tracked)
+# ---------------------------------------------------------------------------
+# Claude Code: personal settings, memory, and worktrees / Orca workspaces
+# created inside the repository
+.claude/settings.local.json
+.claude/worktrees/
+.claude/workspaces/
+CLAUDE.local.md
+
+# OpenAI Codex CLI
 .codex/
+
+# Gemini CLI
+.gemini/
+
+# Aider
+.aider*
+
+# Serena MCP server cache
+.serena/
+
+# SpecStory chat history exports
+.specstory/
+
+# Scratch space for agents and humans
+.tmp/
+tmp/
+
+# ---------------------------------------------------------------------------
+# Secrets (public repository)
+# ---------------------------------------------------------------------------
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# ---------------------------------------------------------------------------
+# OS / editors / logs
+# ---------------------------------------------------------------------------
+.DS_Store
+Thumbs.db
+*.swp
+*~
+.idea/
+.vscode/
+*.log
+npm-debug.log*

@@ -107,13 +107,16 @@ export type ReplyRoute =
       route: 'paired'
       terminalId: string
       environment: string
+      worktreeSelector?: string
       workspaceName?: string
     }
   | { ok: false; reason: string }
 
 /**
- * The destination is only ever the note's own `terminalId`; the matched workspace decides
- * whether that handle belongs to this Orca or to a paired environment.
+ * The note's own `terminalId`, on this Orca or on the paired environment of the matched workspace.
+ * When that terminal has closed, a reply goes only to another terminal of that workspace the person
+ * picks (`suggestReplyTerminal` names the one to offer first). The default terminal of a workspace is
+ * never used.
  */
 export function resolveReplyRoute(
   note: InboxNote,
@@ -137,6 +140,7 @@ export function resolveReplyRoute(
       route: 'paired',
       terminalId: note.terminalId,
       environment: matched.environment,
+      ...(matched.worktreeSelector ? { worktreeSelector: matched.worktreeSelector } : {}),
       workspaceName
     }
   }
@@ -147,6 +151,31 @@ export function resolveReplyRoute(
     workspaceId: matched?.id,
     workspaceName
   }
+}
+
+export interface TerminalCandidate {
+  terminalId: string
+  title?: string
+  /** An agent runs in it, as Orca reports. */
+  agent: boolean
+}
+
+/**
+ * The terminal to offer first when the note's terminal has closed, among those open in the same
+ * workspace: the only one with the note's terminal title, else the only agent terminal. It is only
+ * offered; the reply goes where the person picks.
+ */
+export function suggestReplyTerminal(
+  noteTerminalTitle: string | undefined,
+  open: readonly TerminalCandidate[]
+): TerminalCandidate | undefined {
+  const title = noteTerminalTitle?.trim()
+  if (title) {
+    const sameTitle = open.filter((t) => t.title?.trim() === title)
+    if (sameTitle.length > 0) return sameTitle.length === 1 ? sameTitle[0] : undefined
+  }
+  const agents = open.filter((t) => t.agent)
+  return agents.length === 1 ? agents[0] : undefined
 }
 
 export function describeReplyTarget(target: {

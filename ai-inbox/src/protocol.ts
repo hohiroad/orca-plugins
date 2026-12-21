@@ -59,6 +59,13 @@ export interface InboxNote {
   workspacePath?: string
   branch?: string
   terminalId?: string
+  /** The title the terminal had when the note was sent; finds it again after its handle changes. */
+  terminalTitle?: string
+  /**
+   * The closed terminal the sender named, once a reply moved the note to the terminal that took
+   * its place. The sender's line read again still names it and must not move the note back.
+   */
+  movedFrom?: string
   filePath?: string
   agent?: string
   tags: string[]
@@ -97,6 +104,7 @@ export interface NewNoteInput {
   workspacePath?: string
   branch?: string
   terminalId?: string
+  terminalTitle?: string
   filePath?: string
   agent?: string
   tags?: string[]
@@ -182,6 +190,19 @@ export interface ReplyTarget {
   terminalTitle?: string
   verified?: boolean
   message: string
+  /** Set when the note's own terminal is gone and the reply goes to a terminal the person picked. */
+  notice?: string
+  /** Set when the note's terminal is gone: the terminals open in its workspace, to pick one from. */
+  choices?: ReplyChoice[]
+  /** The choice offered first: the only one with the note's terminal title, else the only agent terminal. */
+  suggested?: string
+  /** The person picked this terminal from `choices`; only such a target may go to one of several. */
+  chosen?: boolean
+}
+
+export interface ReplyChoice {
+  terminalId: string
+  title?: string
 }
 
 export interface ReplyResult {
@@ -261,7 +282,8 @@ declare module 'orca' {
     }
     'inbox.replyTarget': { input: { id: string }; output: ReplyTarget }
     'inbox.reply': {
-      input: { id: string; text: string; terminalId: string; environment?: string }
+      /** `chosen`: the person picked `terminalId` from the target's `choices`. */
+      input: { id: string; text: string; terminalId: string; environment?: string; chosen?: boolean }
       output: ReplyResult
     }
     'inbox.copy': { input: { id: string; field: 'id' | 'dedupeKey' }; output: CopyResult }

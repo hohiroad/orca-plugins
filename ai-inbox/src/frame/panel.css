@@ -1,5 +1,13 @@
 /* Colours, radius and fonts come from Orca's theme variables, so light and dark follow Orca. */
-:root { color-scheme: light dark; }
+:root {
+  color-scheme: light dark;
+  --note-area: light-dark(#f5f5f5, #1a1a1a);
+  --note-agent: light-dark(#fff, #292929);
+  --note-you: light-dark(#dbe9fd, #1d3a5f);
+  --note-code: light-dark(rgb(0 0 0 / 0.06), rgb(255 255 255 / 0.09));
+  --tone-warning: light-dark(#9a5b00, #e0a030);
+  --tone-success: light-dark(#1f7a43, #4cc07c);
+}
 html.light { color-scheme: light; }
 html.dark { color-scheme: dark; }
 * { box-sizing: border-box; }
@@ -14,6 +22,7 @@ h2 { font-size: 15px; margin: 0; }
 .row { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .row.wrap { flex-wrap: wrap; }
 .row.between { justify-content: space-between; }
+.row.tight { gap: 2px; }
 .row.end { justify-content: flex-end; }
 .grow { flex: 1 1 auto; min-width: 0; }
 .muted { color: var(--orca-muted-foreground); }
@@ -27,7 +36,7 @@ h2 { font-size: 15px; margin: 0; }
   padding: 3px 9px; line-height: 1.4;
 }
 .btn:hover:not(:disabled) { background: var(--orca-accent); color: var(--orca-accent-foreground); }
-.btn:focus-visible, .field:focus-visible, .tab:focus-visible { outline: 2px solid var(--orca-ring); outline-offset: 1px; }
+.btn:focus-visible, .field:focus-visible, .tab:focus-visible, .note-head:focus-visible, .more:focus-visible, .divider:focus-visible { outline: 2px solid var(--orca-ring); outline-offset: 1px; }
 .btn:disabled { opacity: 0.5; cursor: default; }
 .btn.primary { background: var(--orca-primary); color: var(--orca-primary-foreground); border-color: transparent; }
 .btn.ghost { background: transparent; border-color: transparent; }
@@ -41,7 +50,7 @@ h2 { font-size: 15px; margin: 0; }
   font: inherit; color: var(--orca-foreground); background: var(--orca-background);
   border: 1px solid var(--orca-input); border-radius: var(--orca-radius, 6px); padding: 4px 7px;
 }
-textarea.field { width: 100%; resize: vertical; min-height: 56px; }
+textarea.field { width: 100%; resize: vertical; min-height: 44px; }
 .compose input.field { width: 100%; }
 
 .badge {
@@ -49,18 +58,14 @@ textarea.field { width: 100%; resize: vertical; min-height: 56px; }
   border-radius: 999px; border: 1px solid var(--orca-border); color: var(--orca-muted-foreground);
 }
 .badge[data-tone='danger'] { color: var(--orca-destructive); border-color: var(--orca-destructive); }
-.badge[data-tone='warning'] { color: #c27c0e; border-color: #c27c0e; }
-.badge[data-tone='success'] { color: #2f9e5b; border-color: #2f9e5b; }
+.badge[data-tone='warning'] { color: var(--tone-warning); border-color: var(--tone-warning); }
+.badge[data-tone='success'] { color: var(--tone-success); border-color: var(--tone-success); }
 .badge[data-tone='accent'] { color: var(--orca-primary); border-color: var(--orca-primary); }
-.dot[data-tone='danger'] { color: var(--orca-destructive); }
-.dot[data-tone='warning'] { color: #c27c0e; }
-.dot[data-tone='success'] { color: #2f9e5b; }
-.dot[data-tone='accent'] { color: var(--orca-primary); }
 code, pre { font-family: var(--orca-font-mono, ui-monospace, monospace); font-size: 12px; }
-code.host { background: var(--orca-muted); padding: 0 4px; border-radius: 4px; }
 
 .callout { border: 1px solid var(--orca-border); border-left-width: 3px; border-radius: var(--orca-radius, 6px); padding: 6px 8px; display: flex; flex-direction: column; gap: 4px; }
-.callout[data-tone='warning'] { border-left-color: #c27c0e; }
+.callout[data-tone='warning'] { border-left-color: var(--tone-warning); }
+.callout.notice { position: sticky; top: 0; z-index: 1; background: var(--orca-background); }
 .callout[data-tone='danger'] { border-left-color: var(--orca-destructive); }
 
 .card {
@@ -68,13 +73,69 @@ code.host { background: var(--orca-muted); padding: 0 4px; border-radius: 4px; }
   background: var(--orca-card); color: var(--orca-card-foreground);
   border: 1px solid var(--orca-border); border-radius: calc(var(--orca-radius, 6px) + 2px);
 }
-.card.unread[data-tone='danger'] { border-color: var(--orca-destructive); }
-.card.unread[data-tone='warning'] { border-color: #c27c0e; }
-.card.unread[data-tone='success'] { border-color: #2f9e5b; }
-.card.unread[data-tone='accent'] { border-color: var(--orca-primary); }
-.title { font-weight: 600; overflow-wrap: anywhere; }
-.meta { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.list { display: flex; flex-direction: column; gap: 8px; padding-top: 8px; }
+.list { display: flex; flex-direction: column; padding-top: 4px; }
+
+/* A note is a row between two lines, not a box: the open one holds messages and a reply box. */
+.note { position: relative; border-bottom: 1px solid var(--orca-border); }
+.note-head {
+  display: flex; flex-direction: column; gap: 2px; width: 100%; padding: 9px 4px;
+  font: inherit; color: inherit; text-align: left; background: transparent; border: 0; cursor: pointer;
+}
+.note-head:hover { background: var(--orca-muted); }
+.note-line { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--orca-muted-foreground); }
+.where { flex: 1 1 auto; min-width: 0; }
+.where, .preview { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.note-line time { flex: none; }
+.title { color: var(--orca-muted-foreground); overflow-wrap: anywhere; }
+.unread .title, .open .title { color: inherit; font-weight: 600; }
+.note:not(.open) .title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.preview { font-size: 12px; color: var(--orca-muted-foreground); }
+.preview strong { font-weight: 600; }
+.dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--orca-primary); }
+.dot[data-tone='danger'] { background: var(--orca-destructive); }
+.dot[data-tone='warning'] { background: var(--tone-warning); }
+.dot[data-tone='success'] { background: var(--tone-success); }
+.level { font-weight: 600; }
+.level[data-tone='danger'] { color: var(--orca-destructive); }
+.level[data-tone='warning'] { color: var(--tone-warning); }
+.level[data-tone='success'] { color: var(--tone-success); }
+.pin { color: #d4a017; }
+
+/* In place of the time, only while the row is pointed at or has the keyboard focus. */
+.quick { position: absolute; top: 5px; right: 4px; opacity: 0; }
+.note:hover .quick, .note:focus-within .quick { opacity: 1; }
+@media (hover: hover) { .note:not(.open):hover .note-line time, .note:not(.open):focus-within .note-line time { visibility: hidden; } }
+@media (hover: none) { .quick { opacity: 1; } .note:not(.open) .note-line { padding-right: 62px; } }
+
+/* The open note is one area from its title to its last button; the rows around it step back. */
+.note.open { margin: 10px 0; border: 0; border-radius: calc(var(--orca-radius, 6px) + 2px); background: var(--note-area); }
+.note.open .note-head { padding: 12px 12px 4px; border-radius: inherit; }
+.note.open .note-head:hover { background: transparent; }
+.note.open .title { font-size: 14px; line-height: 1.4; }
+.note:has(+ .open) { border-bottom-color: transparent; }
+.has-open .note:not(.open) .title { color: var(--orca-muted-foreground); }
+.note-open { display: flex; flex-direction: column; gap: 14px; padding: 4px 12px 8px; }
+.body { display: flex; flex-direction: column; gap: 6px; }
+.body .md p, .body .md ul, .body .md ol, .body .md blockquote, .body .md pre, .body .md table { margin: 8px 0; }
+.body .md li + li { margin-top: 2px; }
+.body .md h1, .body .md h2, .body .md h3, .body .md h4, .body .md h5, .body .md h6 { margin: 14px 0 4px; }
+.body .md > :first-child { margin-top: 0; }
+.body .md > :last-child { margin-bottom: 0; }
+.more, .divider { font: inherit; font-size: 11.5px; color: var(--orca-muted-foreground); background: transparent; border: 0; padding: 2px 0; cursor: pointer; }
+.more { align-self: flex-start; }
+.more:hover, .divider:hover { color: var(--orca-foreground); }
+.divider { display: flex; align-items: center; gap: 8px; }
+.divider::before, .divider::after { content: ''; flex: 1 1 0; border-top: 1px solid var(--orca-border); }
+/* Faint until pointed at, so the buttons do not compete with the text. */
+.footer .btn { color: var(--orca-muted-foreground); background: transparent; border-color: transparent; }
+/* Their labels line up with the text above. */
+.footer { margin: 0 -7px; }
+.footer .btn:hover:not(:disabled) { color: var(--orca-foreground); background: var(--note-code); }
+.footer .btn.icon.on { color: #d4a017; }
+.footer .btn.danger { color: var(--orca-destructive); }
+.details { display: flex; flex-direction: column; gap: 3px; }
+.detail { display: grid; grid-template-columns: 56px minmax(0, 1fr); gap: 8px; overflow-wrap: anywhere; }
+.btn.copy { font-size: inherit; background: transparent; border: 0; padding: 0; text-align: left; }
 .empty { text-align: center; padding: 18px 8px; display: flex; flex-direction: column; gap: 4px; }
 
 .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--orca-border); }
@@ -84,13 +145,18 @@ code.host { background: var(--orca-muted); padding: 0 4px; border-radius: 4px; }
 }
 .tab.selected { color: var(--orca-foreground); border-bottom-color: var(--orca-primary); }
 
-.thread { display: flex; flex-direction: column; gap: 4px; }
-.entry { display: flex; flex-direction: column; gap: 3px; border-radius: var(--orca-radius, 6px); padding: 5px 8px; }
-.entry-ai { border: 1px solid var(--orca-primary); background: var(--orca-card); }
-.entry-user { background: var(--orca-muted); }
-.entry-meta { font-size: 11px; color: var(--orca-muted-foreground); }
+/* The agent speaks from the left on the page's own colour, you from the right on a tint. */
+.thread { display: flex; flex-direction: column; gap: 12px; }
+.entry { display: flex; flex-direction: column; gap: 2px; max-width: calc(100% - 28px); min-width: 0; border-radius: calc(var(--orca-radius, 6px) + 2px); padding: 8px 10px; }
+.entry-ai { align-self: flex-start; background: var(--note-agent); }
+.entry-user { align-self: flex-end; background: var(--note-you); }
+.entry-meta { font-size: 11.5px; color: var(--orca-muted-foreground); }
+.entry-meta strong { color: var(--orca-foreground); }
 .entry-text { white-space: pre-wrap; overflow-wrap: anywhere; }
-.reply { display: flex; flex-direction: column; gap: 4px; }
+/* Stays at the bottom of the panel while any part of its note is on screen. */
+.reply { position: sticky; bottom: 0; display: flex; flex-direction: column; gap: 4px; padding: 8px 0 4px; background: var(--note-area); }
+.to { min-width: 0; overflow-wrap: anywhere; }
+.nowrap { flex: none; white-space: nowrap; }
 
 .md { overflow-wrap: anywhere; }
 .md > :first-child { margin-top: 0; }
@@ -98,8 +164,8 @@ code.host { background: var(--orca-muted); padding: 0 4px; border-radius: 4px; }
 .md p, .md ul, .md ol, .md blockquote, .md pre, .md table { margin: 4px 0; }
 .md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { font-size: 13.5px; margin: 6px 0 2px; }
 .md ul, .md ol { padding-left: 18px; }
-.md pre { background: var(--orca-muted); padding: 6px 8px; border-radius: var(--orca-radius, 6px); overflow-x: auto; white-space: pre; }
-.md code { background: var(--orca-muted); padding: 0 3px; border-radius: 3px; }
+.md pre { background: var(--note-code); padding: 6px 8px; border-radius: var(--orca-radius, 6px); overflow-x: auto; white-space: pre; }
+.md code { background: var(--note-code); padding: 0 3px; border-radius: 3px; }
 .md pre code { background: transparent; padding: 0; }
 .md blockquote { border-left: 3px solid var(--orca-border); padding-left: 8px; color: var(--orca-muted-foreground); }
 .md a { color: var(--orca-primary); text-decoration: underline; cursor: pointer; }

@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
+import type { TerminalCandidate } from '../core/reply.ts'
 import type { WorkspaceEntry } from '../core/workspace-match.ts'
 
 const execFileAsync = promisify(execFile)
@@ -38,7 +39,10 @@ function formatExecError(err: unknown): string {
   const e = err as { message?: string; stderr?: string; stdout?: string; code?: string | number }
   const detail = [e.stderr?.trim(), e.stdout?.trim()].filter(Boolean).join(' | ')
   if (detail) return detail.slice(0, 300)
-  return (e.message ?? String(err)).split('\n')[0]
+  // Node's message repeats the command line, which holds the reply text; it is never shown or logged.
+  const signal = (err as { signal?: unknown }).signal
+  if (typeof signal === 'string' && signal) return `orca CLI stopped by ${signal}`
+  return e.code !== undefined ? `orca CLI failed (${String(e.code)})` : 'orca CLI failed'
 }
 
 export const defaultOrcaCliRunner: OrcaCliRunner = async (args, timeoutMs) => {
@@ -57,10 +61,17 @@ export const defaultOrcaCliRunner: OrcaCliRunner = async (args, timeoutMs) => {
       lastErr = err
       const code = (err as NodeJS.ErrnoException)?.code
       if (code === 'ENOENT') continue
-      throw new Error(formatExecError(err))
+      throw execFailure(err)
     }
   }
-  throw new Error(formatExecError(lastErr ?? 'orca CLI not found'))
+  throw execFailure(lastErr ?? 'orca CLI not found')
+}
+
+/** A failed CLI run; `cliCode` is the CLI's own error code, read from its JSON answer on stdout only. */
+function execFailure(err: unknown): Error & { cliCode?: string } {
+  const stdout = (err as { stdout?: unknown } | null)?.stdout
+  const cliCode = typeof stdout === 'string' ? cliErrorCode(stdout) : undefined
+  return Object.assign(new Error(formatExecError(err)), cliCode ? { cliCode } : {})
 }
 
 function parseJsonSafe(stdout: string): Record<string, unknown> | null {
@@ -363,13 +374,32 @@ export async function jumpViaPairedCli(
 
 export interface PairedTerminalInfo {
   found: boolean
+  /** The environment answered that the terminal no longer exists (not a failure to ask). */
+  gone?: boolean
   title?: string
   writable?: boolean
   message: string
 }
 
-function describeCliFailure(raw: string, environment: string): string {
-  if (raw.includes('terminal_handle_stale') || raw.includes('terminal_not_found')) {
+/**
+ * The CLI's own error code: `error.code` of a whole JSON answer, never a code nested deeper or read
+ * from an answer cut short.
+ */
+function cliErrorCode(raw: string): string | undefined {
+  const parsed = parseJsonSafe(raw.trim())
+  if (parsed?.ok !== false) return undefined
+  const error = parsed.error as Record<string, unknown> | undefined
+  return typeof error?.code === 'string' ? error.code : undefined
+}
+
+/** The CLI answered that the terminal no longer exists; words in a message do not count. */
+function isGoneCode(code: unknown): boolean {
+  return code === 'terminal_handle_stale' || code === 'terminal_not_found'
+}
+
+/** `code`: the CLI's own error code, from its answer (`cliErrorCode`) or a failed run (`cliCode`). */
+function describeCliFailure(raw: string, environment: string, code: unknown): string {
+  if (isGoneCode(code)) {
     return `Terminal not found on ${environment} (it may have been closed).`
   }
   // The CLI prints its error as JSON on stdout; a failed exec folds that into the message.
@@ -393,7 +423,7 @@ export async function showPairedTerminal(
       | Record<string, unknown>
       | undefined
     if (parsed?.ok !== true || !terminal) {
-      return { found: false, message: describeCliFailure(stdout, target.environment) }
+      return { found: false, gone: isGoneCode(cliErrorCode(stdout)), message: describeCliFailure(stdout, target.environment, cliErrorCode(stdout)) }
     }
     return {
       found: true,
@@ -403,8 +433,65 @@ export async function showPairedTerminal(
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
-    return { found: false, message: describeCliFailure(msg, target.environment) }
+    // Only the CLI's own answer says the terminal is gone; words in an error message (stderr
+    // included) do not.
+    const cliCode = (err as { cliCode?: unknown } | null)?.cliCode
+    return { found: false, gone: isGoneCode(cliCode), message: describeCliFailure(msg, target.environment, cliCode) }
   }
+}
+
+/**
+ * The writable terminals open in one workspace of a paired environment, each marked when an agent
+ * runs in it. `orca agent list` names an agent's pane as `<tabId>:<leafId>`, which is how the two
+ * lists are joined.
+ */
+export async function listPairedTerminals(
+  target: { environment: string; worktreeSelector: string },
+  runner: OrcaCliRunner = defaultOrcaCliRunner,
+  timeoutMs = 8000
+): Promise<{ ok: true; terminals: TerminalCandidate[] } | { ok: false; message: string }> {
+  const scope = ['--environment', target.environment, '--worktree', target.worktreeSelector]
+  let terminalOut: string
+  let agentOut: string
+  try {
+    ;[terminalOut, agentOut] = await Promise.all([
+      runner(['terminal', 'list', ...scope, '--limit', '50', '--json'], timeoutMs),
+      runner(['agent', 'list', ...scope, '--json'], timeoutMs).catch(() => '')
+    ])
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    return { ok: false, message: describeCliFailure(msg, target.environment, (err as { cliCode?: unknown } | null)?.cliCode) }
+  }
+  const listed = parseJsonSafe(terminalOut)
+  const result = listed?.result as Record<string, unknown> | undefined
+  if (listed?.ok !== true) return { ok: false, message: describeCliFailure(terminalOut, target.environment, cliErrorCode(terminalOut)) }
+  if (!Array.isArray(result?.terminals)) {
+    return { ok: false, message: `Could not list the terminals of this workspace on ${target.environment}.` }
+  }
+  if (result.truncated === true) {
+    return { ok: false, message: `Too many terminals are open in this workspace on ${target.environment} to choose from.` }
+  }
+  // Only a complete agent list can show that a terminal is the only agent one; otherwise no
+  // terminal counts as an agent, and the person chooses.
+  const agentParsed = parseJsonSafe(agentOut)
+  const agentResult = agentParsed?.result as Record<string, unknown> | undefined
+  const agentsComplete = agentParsed?.ok === true && Array.isArray(agentResult?.agents) && agentResult.truncated !== true
+  const agentPanes = new Set(
+    (agentsComplete ? (agentResult!.agents as Record<string, unknown>[]) : [])
+      .filter((a) => a !== null && typeof a === 'object' && a.kind === 'terminal' && typeof a.paneKey === 'string')
+      .map((a) => a.paneKey as string)
+  )
+  const terminals: TerminalCandidate[] = []
+  for (const t of result.terminals as (Record<string, unknown> | null)[]) {
+    if (!t || typeof t !== 'object' || typeof t.handle !== 'string' || t.writable === false) continue
+    const title = typeof t.title === 'string' && t.title.trim() ? t.title.trim() : undefined
+    terminals.push({
+      terminalId: t.handle,
+      ...(title ? { title } : {}),
+      agent: agentPanes.has(`${String(t.tabId)}:${String(t.leafId)}`)
+    })
+  }
+  return { ok: true, terminals }
 }
 
 /**
@@ -439,11 +526,13 @@ export async function sendViaPairedCli(
     if (parsed?.ok === true && send?.accepted === true) {
       return { ok: true, message: `Sent to ${target.terminalId} on ${target.environment}` }
     }
-    return { ok: false, message: describeCliFailure(stdout, target.environment) }
+    return { ok: false, message: describeCliFailure(stdout, target.environment, cliErrorCode(stdout)) }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
-    if (msg.includes('"ok": false') || msg.includes('terminal_handle_stale')) {
-      return { ok: false, message: describeCliFailure(msg, target.environment) }
+    const cliCode = (err as { cliCode?: unknown } | null)?.cliCode
+    // The CLI answered that it refused, so nothing was typed.
+    if (cliCode !== undefined || msg.includes('"ok": false') || msg.includes('terminal_handle_stale')) {
+      return { ok: false, message: describeCliFailure(msg, target.environment, cliCode) }
     }
     // A timeout or a lost reply does not tell us whether the text was typed.
     return {
