@@ -90,5 +90,5 @@ The answer marks the note unread and notifies the user; it does not change the n
 ## Notes
 
 - `cwd`, Git `branch`, `workspace`, `host`, and `ORCA_TERMINAL_HANDLE` are auto-detected so clicking **Jump** in Orca switches directly to the local, WSL, or remote workspace/terminal.
-- Inside an Orca terminal, `orca-inbox-send` also records the terminal's title (or pass `--terminal-title`). If Orca recreates your terminal under a new handle, a reply still reaches the new terminal with that title in the same workspace, so you do not need to resend the note.
+- Inside an Orca terminal, `orca-inbox-send` also records the terminal's title (or pass `--terminal-title`). If Orca recreates your terminal under a new handle, the user can still reply: the panel suggests the new terminal with that title in the same workspace, and the user picks it before sending, so you do not need to resend the note.
 - If the plugin suppresses a duplicate or already-read note, `POST /notes` returns `suppressed_read`, `suppressed_archived`, or `deduplicated`—treat that as confirmation not to repeat the reminder.

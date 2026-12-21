@@ -190,10 +190,12 @@ export interface ReplyTarget {
   terminalTitle?: string
   verified?: boolean
   message: string
-  /** Set when the note's own terminal is gone and the reply goes to a terminal found in its place. */
+  /** Set when the note's own terminal is gone and the reply goes to a terminal the person picked. */
   notice?: string
-  /** Set when the note's terminal is gone and more than one terminal could take its place. */
+  /** Set when the note's terminal is gone: the terminals open in its workspace, to pick one from. */
   choices?: ReplyChoice[]
+  /** The choice offered first: the only one with the note's terminal title, else the only agent terminal. */
+  suggested?: string
   /** The person picked this terminal from `choices`; only such a target may go to one of several. */
   chosen?: boolean
 }

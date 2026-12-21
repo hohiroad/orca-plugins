@@ -1008,7 +1008,7 @@ async function closedTerminalNote(
   return { host, note: added.notes[0] }
 }
 
-test('a reply to a closed terminal goes to the one terminal with the same title, and the note moves to it', async () => {
+test('a reply to a closed terminal waits for the person to pick one, offers the same title first, and moves the note there', async () => {
   const { host, note } = await closedTerminalNote(
     [{ id: 'term_shell', title: 'zsh' }, { id: 'term_new', title: 'lead' }],
     ['term_shell'],
@@ -1017,31 +1017,35 @@ test('a reply to a closed terminal goes to the one terminal with the same title,
 
   const target = (await worker!.request('inbox.replyTarget', { id: note.id })) as ReplyTarget
   assert.deepEqual(target, {
-    ok: true,
+    ok: false,
     route: 'local',
-    terminalId: 'term_new',
+    terminalId: 'term_old',
     workspaceName: 'api',
-    terminalTitle: 'lead',
-    verified: true,
-    notice: 'Terminal term_old is no longer open in api. The reply goes to the new terminal with the same title.',
-    message: 'api · lead (term_new) · local'
+    message: 'Terminal term_old is no longer open in api. Choose the terminal in api · local to reply to:',
+    choices: [{ terminalId: 'term_new', title: 'lead' }, { terminalId: 'term_shell', title: 'zsh' }],
+    suggested: 'term_new'
   })
 
-  const res = (await worker!.request('inbox.reply', { id: note.id, text: 'plan B', terminalId: 'term_new' })) as ReplyResult
+  // The suggestion is not sent to until the person picks it.
+  for (const terminalId of ['term_new', 'term_old']) {
+    const unpicked = (await worker!.request('inbox.reply', { id: note.id, text: 'plan B', terminalId })) as ReplyResult
+    assert.equal(unpicked.ok, false, terminalId)
+    assert.match(unpicked.message, /Choose the terminal/)
+  }
+  assert.equal(host.callsOf('terminal.sendText').length, 0)
+
+  const res = (await worker!.request('inbox.reply', { id: note.id, text: 'plan B', terminalId: 'term_new', chosen: true })) as ReplyResult
   assert.equal(res.ok, true)
   assert.deepEqual(sentTo(host), ['term_new'])
   const moved = res.snapshot?.notes.find((n) => n.id === note.id)
-  assert.equal(moved?.terminalId, 'term_new')
-  assert.equal(moved?.terminalTitle, 'lead')
+  assert.deepEqual([moved?.terminalId, moved?.terminalTitle, moved?.movedFrom], ['term_new', 'lead', 'term_old'])
 
-  // From now on the note's own terminal is the new one, so nothing is said about a replacement.
+  // From now on the note's own terminal is the new one, so nothing is asked.
   const again = (await worker!.request('inbox.replyTarget', { id: note.id })) as ReplyTarget
-  assert.equal(again.ok, true)
-  assert.equal(again.terminalId, 'term_new')
-  assert.equal(again.notice, undefined)
+  assert.deepEqual([again.ok, again.terminalId, again.choices, again.notice], [true, 'term_new', undefined, undefined])
 })
 
-test('a closed terminal with two terminals of its title asks which one, and sends only to one of them', async () => {
+test('a closed terminal with two terminals of its title suggests none, and sends only to a terminal picked from those open', async () => {
   const { host, note } = await closedTerminalNote(
     [{ id: 'term_a', title: 'lead' }, { id: 'term_b', title: 'lead' }, { id: 'term_c', title: 'other' }],
     ['term_a', 'term_b', 'term_c'],
@@ -1050,18 +1054,12 @@ test('a closed terminal with two terminals of its title asks which one, and send
 
   const target = (await worker!.request('inbox.replyTarget', { id: note.id })) as ReplyTarget
   assert.equal(target.ok, false)
-  assert.equal(target.message, 'Terminal term_old is no longer open in api. Choose the terminal to reply to:')
-  assert.deepEqual(target.choices, [{ terminalId: 'term_a', title: 'lead' }, { terminalId: 'term_b', title: 'lead' }])
+  assert.equal(target.suggested, undefined)
+  assert.deepEqual(target.choices?.map((c) => c.terminalId), ['term_a', 'term_b', 'term_c'])
 
-  for (const terminalId of ['term_old', 'term_c']) {
-    const refused = (await worker!.request('inbox.reply', { id: note.id, text: 'hi', terminalId })) as ReplyResult
-    assert.equal(refused.ok, false, terminalId)
-    assert.match(refused.message, /Choose the terminal/)
-  }
-  // A pick that is not one of them is refused too.
-  const outside = (await worker!.request('inbox.reply', { id: note.id, text: 'hi', terminalId: 'term_c', chosen: true })) as ReplyResult
+  // A pick that is not open there is refused.
+  const outside = (await worker!.request('inbox.reply', { id: note.id, text: 'hi', terminalId: 'term_zzz', chosen: true })) as ReplyResult
   assert.equal(outside.ok, false)
-  // One of them, but not picked by the person, is not sent to either.
   const unpicked = (await worker!.request('inbox.reply', { id: note.id, text: 'hi', terminalId: 'term_b' })) as ReplyResult
   assert.equal(unpicked.ok, false)
   assert.equal(host.callsOf('terminal.sendText').length, 0)
@@ -1088,18 +1086,18 @@ test('a closed terminal with nothing else open says so and sends nothing', async
   assert.equal(host.callsOf('terminal.sendText').length, 0)
 })
 
-test('a note sent before titles were kept goes to the only agent terminal of its workspace', async () => {
+test('a note sent before titles were kept suggests the only agent terminal of its workspace', async () => {
   const { host, note } = await closedTerminalNote(
     [{ id: 'term_shell', title: 'zsh' }, { id: 'term_agent', title: 'lead' }],
     ['term_agent']
   )
 
   const target = (await worker!.request('inbox.replyTarget', { id: note.id })) as ReplyTarget
-  assert.equal(target.ok, true)
-  assert.equal(target.terminalId, 'term_agent')
-  assert.equal(target.notice, 'Terminal term_old is no longer open in api. The reply goes to the only agent terminal in this workspace.')
+  assert.equal(target.ok, false)
+  assert.equal(target.suggested, 'term_agent')
+  assert.deepEqual(target.choices?.map((c) => c.terminalId), ['term_agent', 'term_shell'])
 
-  const res = (await worker!.request('inbox.reply', { id: note.id, text: 'go', terminalId: 'term_agent' })) as ReplyResult
+  const res = (await worker!.request('inbox.reply', { id: note.id, text: 'go', terminalId: 'term_agent', chosen: true })) as ReplyResult
   assert.equal(res.ok, true)
   assert.deepEqual(sentTo(host), ['term_agent'])
   const moved = res.snapshot?.notes.find((n) => n.id === note.id)
@@ -1107,7 +1105,7 @@ test('a note sent before titles were kept goes to the only agent terminal of its
   assert.equal(moved?.terminalTitle, 'lead', 'the title is kept for the next replacement')
 })
 
-test('a terminal found in place of a closed one is not sent to once a second one of its title opens', async () => {
+test('a picked terminal that closed before the reply was sent is not sent to', async () => {
   const open = [{ id: 'term_a', title: 'lead' }]
   const host = mockHost({
     settings: REPLY_SETTINGS,
@@ -1122,16 +1120,16 @@ test('a terminal found in place of a closed one is not sent to once a second one
   })) as InboxSnapshot
   const id = added.notes[0].id
   const seen = (await worker.request('inbox.replyTarget', { id })) as ReplyTarget
-  assert.equal(seen.terminalId, 'term_a')
+  assert.equal(seen.suggested, 'term_a')
 
-  open.push({ id: 'term_b', title: 'lead' })
-  const res = (await worker.request('inbox.reply', { id, text: 'hi', terminalId: 'term_a' })) as ReplyResult
+  open.splice(0, 1, { id: 'term_b', title: 'lead' })
+  const res = (await worker.request('inbox.reply', { id, text: 'hi', terminalId: 'term_a', chosen: true })) as ReplyResult
   assert.equal(res.ok, false)
   assert.match(res.message, /Choose the terminal/)
   assert.equal(host.callsOf('terminal.sendText').length, 0)
 })
 
-test('a note whose workspace is only a guess from its branch offers terminals and picks none', async () => {
+test('a note whose workspace is only a guess from its branch names that workspace and machine, and waits for a pick', async () => {
   const host = mockHost({
     settings: REPLY_SETTINGS,
     results: {
@@ -1154,7 +1152,7 @@ test('a note whose workspace is only a guess from its branch offers terminals an
 
   const target = (await worker.request('inbox.replyTarget', { id })) as ReplyTarget
   assert.equal(target.ok, false)
-  assert.match(target.message, /a guess from its branch or name/)
+  assert.match(target.message, /in api · local to reply to:$/)
   assert.deepEqual(target.choices, [{ terminalId: 'term_a', title: 'lead' }])
   const unpicked = (await worker.request('inbox.reply', { id, text: 'hi', terminalId: 'term_a' })) as ReplyResult
   assert.equal(unpicked.ok, false)
@@ -1181,6 +1179,7 @@ test('without the agent list, the person chooses instead of the worker guessing 
 
   const target = (await worker.request('inbox.replyTarget', { id: added.notes[0].id })) as ReplyTarget
   assert.equal(target.ok, false)
+  assert.equal(target.suggested, undefined)
   assert.deepEqual(target.choices?.map((c) => c.terminalId), ['term_a', 'term_b'])
 })
 
@@ -1208,7 +1207,7 @@ test('a newer line naming another terminal while a reply is sent keeps that term
   const added = (await worker.request('inbox.add', line)) as InboxSnapshot
   const note = added.notes[0]
 
-  const replying = worker.request('inbox.reply', { id: note.id, text: 'hi', terminalId: 'term_a' }) as Promise<ReplyResult>
+  const replying = worker.request('inbox.reply', { id: note.id, text: 'hi', terminalId: 'term_a', chosen: true }) as Promise<ReplyResult>
   await sending
   // The other desktop learns the sender's new terminal while this one is still delivering.
   const synced = await fetch(`http://127.0.0.1:${port}/sync`, {
@@ -1253,9 +1252,9 @@ test(`a note re-pointed to ${change} while its terminal is being checked is not 
   worker = await mountWorker(main, { host })
   const note = ((await worker.request('inbox.add', line)) as InboxSnapshot).notes[0]
   const seen = (await worker.request('inbox.replyTarget', { id: note.id })) as ReplyTarget
-  assert.equal(seen.terminalId, 'term_a')
+  assert.equal(seen.suggested, 'term_a')
 
-  const replying = worker.request('inbox.reply', { id: note.id, text: 'hi', terminalId: 'term_a' }) as Promise<ReplyResult>
+  const replying = worker.request('inbox.reply', { id: note.id, text: 'hi', terminalId: 'term_a', chosen: true }) as Promise<ReplyResult>
   await checked
   const synced = await fetch(`http://127.0.0.1:${port}/sync`, {
     method: 'POST',
@@ -1321,33 +1320,6 @@ test('a closed terminal is not replaced while the workspace\'s terminal list is 
   assert.equal(host.callsOf('terminal.sendText').length, 0)
 })
 
-test('a closed terminal is not replaced while the workspace list is cut short', async () => {
-  const host = mockHost({
-    settings: REPLY_SETTINGS,
-    results: {
-      ...REPLY_RESULTS,
-      'workspace.list': { ...(REPLY_RESULTS['workspace.list'] as object), truncated: true },
-      'terminal.list': { terminals: [{ id: 'term_a', title: 'lead' }], truncated: false },
-      'agents.list': { agents: [{ terminalId: 'term_a' }] }
-    }
-  })
-  worker = await mountWorker(main, { host })
-  const added = (await worker.request('inbox.add', {
-    title: 'Which plan?',
-    workspacePath: '/home/dev/work/api',
-    terminalId: 'term_old',
-    terminalTitle: 'lead'
-  })) as InboxSnapshot
-  const id = added.notes[0].id
-
-  const target = (await worker.request('inbox.replyTarget', { id })) as ReplyTarget
-  assert.equal(target.ok, false)
-  assert.deepEqual(target.choices, [{ terminalId: 'term_a', title: 'lead' }])
-  const res = (await worker.request('inbox.reply', { id, text: 'hi', terminalId: 'term_a' })) as ReplyResult
-  assert.equal(res.ok, false)
-  assert.equal(host.callsOf('terminal.sendText').length, 0)
-})
-
 test('a paired terminal that cannot be checked is not replaced by another', async () => {
   await withFakeOrca(async (logFile) => {
     process.env.FAKE_ORCA_TERMINALS = JSON.stringify([{ handle: 'term_remote_new', title: 'lead', writable: true, tabId: 't', leafId: 'l' }])
@@ -1390,7 +1362,7 @@ test('a note whose terminal cannot be checked answers in plain JSON, with no und
   assert.deepEqual(undefinedFields(res), [])
 })
 
-test('a paired note whose terminal closed goes to the terminal with the same title on that environment', async () => {
+test('a paired note whose terminal closed suggests the terminal with the same title there, and sends only once it is picked', async () => {
   await withFakeOrca(async (logFile) => {
     process.env.FAKE_ORCA_TERMINALS = JSON.stringify([
       { handle: 'term_shell', title: 'zsh', writable: true, tabId: 't1', leafId: 'l1' },
@@ -1412,17 +1384,16 @@ test('a paired note whose terminal closed goes to the terminal with the same tit
       const note = added.notes[0]
 
       const target = (await worker.request('inbox.replyTarget', { id: note.id })) as ReplyTarget
-      assert.equal(target.ok, true)
-      assert.equal(target.terminalId, 'term_remote_new')
+      assert.equal(target.ok, false)
       assert.equal(target.environment, 'dev-box')
-      assert.match(target.notice ?? '', /^Terminal not found on dev-box .* same title\.$/)
+      assert.equal(target.suggested, 'term_remote_new')
+      assert.match(target.message, /^Terminal not found on dev-box .* Choose the terminal in app · dev-box to reply to:$/)
 
-      const res = (await worker.request('inbox.reply', {
-        id: note.id,
-        text: 'ok',
-        terminalId: 'term_remote_new',
-        environment: 'dev-box'
-      })) as ReplyResult
+      const send = { id: note.id, text: 'ok', terminalId: 'term_remote_new', environment: 'dev-box' }
+      const unpicked = (await worker.request('inbox.reply', send)) as ReplyResult
+      assert.equal(unpicked.ok, false)
+      assert.equal((await readCalls(logFile)).filter((a) => a[0] === 'terminal' && a[1] === 'send').length, 0)
+      const res = (await worker.request('inbox.reply', { ...send, chosen: true })) as ReplyResult
       assert.equal(res.ok, true)
       const calls = await readCalls(logFile)
       assert.ok(calls.some((a) => a.join(' ') === 'terminal list --environment dev-box --worktree id:repo-2::/home/dev/work/app --limit 50 --json'))

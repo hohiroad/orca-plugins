@@ -810,17 +810,8 @@ test('view: the reply form shows its destination, its warnings and its failures'
   assert.equal(find(plain, (x) => textOf(x).startsWith('This agent may be waiting')), null)
 })
 
-test('view: a closed terminal shows its replacement, or the terminals to choose from, and a choice is what gets sent', { timeout: 10_000 }, async () => {
+test('view: a closed terminal lists the terminals to choose from, the suggested one first, and only a choice is sent', { timeout: 10_000 }, async () => {
   const n = note()
-  const rebound = viewWith({
-    snapshot: snapshot([n]),
-    openNoteId: n.id,
-    replyNoteId: n.id,
-    replyTarget: { ok: true, terminalId: 'term_new', terminalTitle: 'lead', workspaceName: 'api', message: 'api · lead (term_new) · local', notice: 'Terminal term_old is no longer open in api. The reply goes to the new terminal with the same title.' }
-  }).tree()
-  assert.ok(find(rebound, (x) => x.attrs.role === 'status' && textOf(x) === 'Terminal term_old is no longer open in api. The reply goes to the new terminal with the same title.'))
-  assert.ok(find(rebound, byLabel('Reply')))
-
   const choices = [{ terminalId: 'term_a', title: 'lead' }, { terminalId: 'term_b' }]
   const asking = viewWith(
     {
@@ -828,7 +819,7 @@ test('view: a closed terminal shows its replacement, or the terminals to choose 
       openNoteId: n.id,
       replyNoteId: n.id,
       replyDraft: 'plan B',
-      replyTarget: { ok: false, route: 'paired', terminalId: 'term_old', environment: 'dev-box', workspaceName: 'api', message: 'Terminal term_old is no longer open on dev-box. Choose the terminal to reply to:', choices }
+      replyTarget: { ok: false, route: 'paired', terminalId: 'term_old', environment: 'dev-box', workspaceName: 'api', message: 'Terminal term_old is no longer open on dev-box. Choose the terminal to reply to:', choices, suggested: 'term_a' }
     },
     { 'inbox.reply': { ok: true, message: 'Sent' } }
   )
@@ -836,7 +827,11 @@ test('view: a closed terminal shows its replacement, or the terminals to choose 
   assert.ok(find(tree, (x) => x.attrs.role === 'status' && textOf(x) === 'Terminal term_old is no longer open on dev-box. Choose the terminal to reply to:'))
   assert.equal(find(tree, byLabel('Reply')), null, 'no reply box until a terminal is chosen')
   assert.ok(find(tree, byText('term_b')))
-  find(tree, byText('lead (term_a)')).on.click()
+  // The suggestion stands out, but nothing is chosen until the person presses it.
+  assert.match(find(tree, byText('lead (term_a) — suggested')).attrs.class, /\bprimary\b/)
+  assert.doesNotMatch(find(tree, byText('term_b')).attrs.class, /\bprimary\b/)
+  assert.equal(asking.store.get().replyTarget.ok, false)
+  find(tree, byText('lead (term_a) — suggested')).on.click()
 
   const chosen = asking.store.get().replyTarget
   assert.deepEqual(chosen, {
@@ -875,7 +870,7 @@ test('bridge: a refused reply shows where it can go now, and keeps the draft', {
       openNoteId: n.id,
       replyNoteId: n.id,
       replyDraft: 'plan B',
-      replyTarget: { ok: true, terminalId: 'term_a', terminalTitle: 'lead', workspaceName: 'api', message: 'api · lead (term_a) · local', notice: 'The reply goes to the new terminal with the same title.' }
+      replyTarget: { ok: true, terminalId: 'term_a', terminalTitle: 'lead', workspaceName: 'api', verified: true, chosen: true, message: 'api · lead (term_a) · local', notice: "The note's own terminal is closed. The reply goes to the terminal you chose." }
     },
     { 'inbox.reply': { ok: false, message: now.message }, 'inbox.replyTarget': now }
   )

@@ -19,9 +19,6 @@ const MAX_BODY_LEN = 4000
 const MAX_TAGS = 8
 const MAX_TAG_LEN = 32
 const MAX_TERMINAL_TITLE_LEN = 1000
-const MAX_WORKSPACE_PATH_LEN = 4096
-/** The fields besides the terminal that decide where a note's reply goes. */
-const ROUTE_FIELDS = ['hostId', 'hostLabel', 'workspaceId', 'workspaceName', 'workspacePath', 'branch'] as const
 const TITLE_DEDUPE_WINDOW_MS = 24 * 60 * 60 * 1000
 
 function cleanString(value: unknown, maxLen: number): string | undefined {
@@ -145,10 +142,7 @@ export function createNoteFromInput(input: NewNoteInput, now = Date.now()): Inbo
   if (workspaceId !== undefined) note.workspaceId = workspaceId
   const workspaceName = cleanString(input.workspaceName, 120)
   if (workspaceName !== undefined) note.workspaceName = workspaceName
-  // A path decides where a reply may go, so it is kept exactly as written (spaces are part of a name on
-  // POSIX) or not at all: one too long to keep is dropped, never cut short.
-  const rawPath = typeof input.workspacePath === 'string' ? input.workspacePath : ''
-  const workspacePath = rawPath.trim() && rawPath.length <= MAX_WORKSPACE_PATH_LEN ? rawPath : undefined
+  const workspacePath = cleanString(input.workspacePath, 400)
   if (workspacePath !== undefined) note.workspacePath = workspacePath
   const branch = cleanString(input.branch, 160)
   if (branch !== undefined) note.branch = branch
@@ -329,49 +323,24 @@ export function upsertNote(
     const sameText =
       normalizeTextForDedupe(prev.title) === normalizeTextForDedupe(candidate.title) &&
       normalizeTextForDedupe(prev.body) === normalizeTextForDedupe(candidate.body)
-    // A replied note may have been moved to a new terminal after its own closed; the old line read
-    // again, with or without a send time, must not move it back.
+    // A replied note may have been moved to the terminal that took the place of its closed one; the
+    // sender's line naming the closed terminal, read again, must not move it back.
     const newTerminal =
       !replayed &&
       candidate.terminalId !== undefined &&
       candidate.terminalId !== prev.movedFrom &&
       (prev.terminalId !== candidate.terminalId ||
         (candidate.terminalTitle !== undefined && prev.terminalTitle !== candidate.terminalTitle))
-    // Where a reply goes comes from one line as a whole: a line that names the note's terminal (a new
-    // one, or the same again) brings all of it, and what that line leaves out is not kept from an
-    // older line. A line that names no terminal, or the closed one the note was moved from, or one
-    // replayed, says nothing about where the note's terminal is and changes none of it. This holds
-    // even when the line's text is the same and the note is otherwise left as it was.
-    const namesItsTerminal =
-      !replayed && (newTerminal || (candidate.terminalId !== undefined && candidate.terminalId === prev.terminalId))
-    const destinationChanged = newTerminal || (namesItsTerminal && ROUTE_FIELDS.some((key) => candidate[key] !== prev[key]))
-    /** The note pointed where the line says: its terminal (if new) and that terminal's place. */
-    const withDestination = (note: InboxNote): InboxNote => {
-      if (!namesItsTerminal) return note
-      const next = { ...note }
-      for (const key of ROUTE_FIELDS) {
-        if (candidate[key] !== undefined) next[key] = candidate[key]
-        else delete next[key]
+    const withTerminal = (note: InboxNote): InboxNote => {
+      if (!newTerminal) return note
+      const next = { ...note, terminalId: candidate.terminalId }
+      if (prev.terminalId !== candidate.terminalId) {
+        delete next.terminalTitle
+        delete next.movedFrom
       }
-      if (newTerminal) {
-        next.terminalId = candidate.terminalId
-        if (candidate.terminalTitle !== undefined) next.terminalTitle = candidate.terminalTitle
-        else if (prev.terminalId !== candidate.terminalId) delete next.terminalTitle
-        if (prev.terminalId !== candidate.terminalId) delete next.movedFrom
-      }
+      if (candidate.terminalTitle !== undefined) next.terminalTitle = candidate.terminalTitle
       return next
     }
-    // A note left as it was (same text, or already read) still follows the line to its terminal.
-    const kept = (outcome: IngestOutcome): UpsertResult =>
-      destinationChanged
-        ? {
-            notes: replaceAt(existing, matchIdx, withDestination({ ...prev, lastSentAt, updatedAt: now })),
-            added: null,
-            updated: true,
-            outcome,
-            existingId: prev.id
-          }
-        : unchanged(outcome)
     const contentChanged =
       !sameText ||
       prev.level !== candidate.level ||
@@ -383,15 +352,19 @@ export function upsertNote(
     const applySenderRead = senderRead && (!polled || (sentAt !== undefined ? !replayed : contentChanged))
 
     if (applySenderRead && !contentChanged && !prev.read) {
-      const read = { ...prev, read: true, lastSentAt, updatedAt: now }
-      const next = replaceAt(existing, matchIdx, withDestination(read))
+      const next = replaceAt(existing, matchIdx, { ...prev, read: true, lastSentAt, updatedAt: now })
       return { notes: pruneNotes(next, maxItems), added: null, updated: true, outcome: 'updated', existingId: prev.id }
     }
 
-    if (!contentChanged && !reopen) return kept(prev.read ? 'suppressed_read' : 'deduplicated')
+    if (!contentChanged && !reopen) return unchanged(prev.read ? 'suppressed_read' : 'deduplicated')
 
-    // If the user already read this note and only metadata/minor text arrived without reopen, keep it read
-    if (prev.read && sameText && !reopen) return kept('suppressed_read')
+    // If the user already read this note and only metadata/minor text arrived without reopen, keep it
+    // read; a reply still goes to the terminal the sender's line now names.
+    if (prev.read && sameText && !reopen) {
+      if (!newTerminal) return unchanged('suppressed_read')
+      const next = replaceAt(existing, matchIdx, withTerminal({ ...prev, lastSentAt, updatedAt: now }))
+      return { notes: next, added: null, updated: true, outcome: 'suppressed_read', existingId: prev.id }
+    }
 
     const merged: InboxNote = {
       ...prev,
@@ -405,14 +378,17 @@ export function upsertNote(
     }
     if (lastSentAt !== undefined) merged.lastSentAt = lastSentAt
     if (candidate.dedupeKey !== undefined) merged.dedupeKey = candidate.dedupeKey
-    if (!replayed && candidate.terminalId === undefined && prev.terminalId === undefined) {
-      for (const key of ROUTE_FIELDS) if (candidate[key] !== undefined) merged[key] = candidate[key]
-    }
+    if (candidate.hostId !== undefined) merged.hostId = candidate.hostId
+    if (candidate.hostLabel !== undefined) merged.hostLabel = candidate.hostLabel
+    if (candidate.workspaceId !== undefined) merged.workspaceId = candidate.workspaceId
+    if (candidate.workspaceName !== undefined) merged.workspaceName = candidate.workspaceName
+    if (candidate.workspacePath !== undefined) merged.workspacePath = candidate.workspacePath
+    if (candidate.branch !== undefined) merged.branch = candidate.branch
     if (candidate.filePath !== undefined) merged.filePath = candidate.filePath
     if (candidate.agent !== undefined) merged.agent = candidate.agent
 
     const next = [...existing]
-    next[matchIdx] = withDestination(merged)
+    next[matchIdx] = withTerminal(merged)
     return {
       notes: pruneNotes(next, maxItems),
       added: null,

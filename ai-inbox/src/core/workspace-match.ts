@@ -58,7 +58,7 @@ function hostMatches(
   if (candidates.length === 0) return false
   for (const raw of candidates) {
     const lower = raw.toLowerCase()
-    if (noteHostId && machineName(lower) === machineName(noteHostId)) return true
+    if (noteHostId && lower === noteHostId.toLowerCase()) return true
     if (noteHostLabel) {
       const label = noteHostLabel.toLowerCase()
       if (
@@ -72,77 +72,6 @@ function hostMatches(
     }
   }
   return false
-}
-
-/**
- * Whether `matched` is the note's workspace for certain: the note's own path lies in it, no other
- * workspace holds that path as closely, and it is on the machine the note names (if it names one). A match made only by branch or name is a guess, and
- * a guess must not decide which other terminal receives a reply.
- */
-export function isWorkspaceCertain(
-  note: Pick<NewNoteInput, 'workspacePath' | 'hostId' | 'hostLabel'>,
-  workspaces: readonly WorkspaceEntry[],
-  matched: WorkspaceEntry
-): boolean {
-  const notePath = note.workspacePath
-  // A path that climbs out with `..` may point anywhere; matching it by prefix would be a guess.
-  if (!notePath || !isPlainPath(notePath)) return false
-  // A host id may have been filled in from a guessed workspace, so it can only rule a workspace out:
-  // a note that names another machine is never certain in a workspace of a different one.
-  if (note.hostId && note.hostId !== 'local') {
-    const noteMachine = machineName(note.hostId)
-    const wsMachines = [matched.hostId, matched.environment].filter((v): v is string => Boolean(v)).map(machineName)
-    if (!wsMachines.includes(noteMachine)) return false
-  }
-  // The sender's own name for its machine (`--host`) rules out a workspace of another machine it
-  // names. A label filled in from the matched workspace names that workspace's machine.
-  if (note.hostLabel) {
-    const label = machineName(note.hostLabel)
-    const own = [matched.hostId, matched.environment].filter((v): v is string => Boolean(v)).map(machineName)
-    const named = workspaces.some((w) => [w.hostId, w.environment].some((v) => v && machineName(v) === label))
-    if (named && !own.includes(label)) return false
-  }
-  // Only the path exactly as written makes a workspace certain. The other forms of a path (a WSL
-  // share without its distribution, a drive under /mnt) may name another directory; they still
-  // count against certainty when another workspace holds them.
-  const within = (path: string, root: string): boolean => path === root || path.startsWith(`${root}/`)
-  // Compared as written: on POSIX a backslash or a space is part of a name. Only a trailing separator
-  // goes, and a Windows path keeps its own separator.
-  const exactWithin = (path: string, root: string): boolean => {
-    const windows = /^(?:[a-z]:\\|\\\\)/i.test(root)
-    const sep = windows ? '\\' : '/'
-    const trim = (p: string): string => (p.length > 1 && p.endsWith(sep) ? p.slice(0, -1) : p)
-    const r = trim(root)
-    return path === r || trim(path) === r || path.startsWith(`${r}${sep}`)
-  }
-  const ownRoot = normalizeSlashes(matched.path)
-  if (!ownRoot || !exactWithin(notePath, matched.path)) return false
-  const looseDepth = (w: WorkspaceEntry): number => {
-    let best = -1
-    for (const tv of normalizePathVariants(notePath)) {
-      for (const wv of normalizePathVariants(w.path)) {
-        if (within(tv, wv)) best = Math.max(best, wv.length)
-      }
-    }
-    return best
-  }
-  return workspaces.every((w) => w === matched || looseDepth(w) < ownRoot.length)
-}
-
-/**
- * A path written the one plain way: no `.` or `..` part and no doubled separator (bar a leading `//`
- * share, or a trailing one). Another spelling of a directory could hide a closer workspace from the
- * prefix comparison, or climb out of the one it seems to be in.
- */
-function isPlainPath(path: string): boolean {
-  const body = path.replace(/^(?:\/\/|\\\\)/, '/').replace(/[\\/]$/, '')
-  const parts = body.split(/[\\/]/)
-  return parts.every((part, i) => (i === 0 ? true : part !== '' && part !== '.' && part !== '..'))
-}
-
-/** A machine's name without the `ssh:` / `runtime:` prefix Orca puts on paired and SSH hosts. */
-function machineName(id: string): string {
-  return id.toLowerCase().replace(/^(?:ssh|runtime):/, '')
 }
 
 export function matchWorkspace(
@@ -241,8 +170,7 @@ export function enrichNoteWithWorkspace(
     ...note,
     workspaceId: note.workspaceId ?? matched.id,
     workspaceName: note.workspaceName ?? matched.name,
-    // The path stays the sender's own: a path taken from a guessed workspace would later read as
-    // proof of where the note came from (`isWorkspaceCertain`).
+    workspacePath: note.workspacePath ?? matched.path,
     branch: note.branch ?? matched.branch ?? undefined,
     hostId: note.hostId ?? matched.hostId ?? undefined,
     hostLabel: note.hostLabel ?? formatHostLabel(matched.hostId)

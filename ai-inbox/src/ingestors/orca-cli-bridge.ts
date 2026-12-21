@@ -109,8 +109,7 @@ export function parseWorktreePsEntries(
 
   for (const row of rows) {
     const id = typeof row.worktreeId === 'string' ? row.worktreeId.trim() : ''
-    // Kept as written: the path is compared exactly to decide where a reply may go.
-    const wsPath = typeof row.path === 'string' && row.path.trim() ? row.path : ''
+    const wsPath = typeof row.path === 'string' ? row.path.trim() : ''
     if (!id || !wsPath) continue
 
     const addr = row.address as Record<string, unknown> | undefined

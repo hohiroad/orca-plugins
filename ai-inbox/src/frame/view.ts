@@ -172,12 +172,16 @@ function renderReplyForm(note: InboxNote, state: PanelState, actions: Actions): 
       h(
         'div',
         { key: 'choices', class: 'row wrap' },
-        ...target.choices.map((choice) =>
-          button(choice.title ? `${choice.title} (${choice.terminalId})` : choice.terminalId, () => actions.chooseReplyTerminal(note, choice), {
+        // The suggested terminal (same title, else the only agent one) comes first and stands out,
+        // but the reply waits until the person picks one.
+        ...target.choices.map((choice) => {
+          const label = choice.title ? `${choice.title} (${choice.terminalId})` : choice.terminalId
+          const suggested = choice.terminalId === target.suggested
+          return button(suggested ? `${label} — suggested` : label, () => actions.chooseReplyTerminal(note, choice), {
             key: `choice-${choice.terminalId}`,
-            class: 'small'
+            class: suggested ? 'primary small' : 'small'
           })
-        ),
+        }),
         button('Check again', () => void actions.openReply(note), { key: 'check-again', class: 'small nowrap' })
       )
     )

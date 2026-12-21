@@ -10,7 +10,7 @@ import {
 } from '../protocol.ts'
 
 const REPLAYED_SOURCES = new Set<NoteSource>(['file', 'ssh', 'marker'])
-import { isWorkspaceCertain, matchWorkspace, type WorkspaceEntry } from './workspace-match.ts'
+import { matchWorkspace, type WorkspaceEntry } from './workspace-match.ts'
 
 export const MAX_REPLIES_PER_NOTE = 100
 export const MAX_DROPPED_REPLY_IDS = 200
@@ -101,8 +101,6 @@ export type ReplyRoute =
       terminalId: string
       workspaceId?: string
       workspaceName?: string
-      /** The note's path places it in this workspace (`isWorkspaceCertain`); required to reply elsewhere. */
-      workspaceCertain: boolean
     }
   | {
       ok: true
@@ -111,15 +109,14 @@ export type ReplyRoute =
       environment: string
       worktreeSelector?: string
       workspaceName?: string
-      workspaceCertain: boolean
     }
   | { ok: false; reason: string }
 
 /**
  * The note's own `terminalId`, on this Orca or on the paired environment of the matched workspace.
- * When that terminal has closed, the worker may send to another terminal of the same workspace
- * instead (`pickReplyTerminal`), but only when the note's path makes that workspace certain. The
- * default terminal of a workspace is never used.
+ * When that terminal has closed, a reply goes only to another terminal of that workspace the person
+ * picks (`suggestReplyTerminal` names the one to offer first). The default terminal of a workspace is
+ * never used.
  */
 export function resolveReplyRoute(
   note: InboxNote,
@@ -144,8 +141,7 @@ export function resolveReplyRoute(
       terminalId: note.terminalId,
       environment: matched.environment,
       ...(matched.worktreeSelector ? { worktreeSelector: matched.worktreeSelector } : {}),
-      workspaceName,
-      workspaceCertain: isWorkspaceCertain(note, workspaces, matched)
+      workspaceName
     }
   }
   return {
@@ -153,8 +149,7 @@ export function resolveReplyRoute(
     route: 'local',
     terminalId: note.terminalId,
     workspaceId: matched?.id,
-    workspaceName,
-    workspaceCertain: matched ? isWorkspaceCertain(note, workspaces, matched) : false
+    workspaceName
   }
 }
 
@@ -165,31 +160,22 @@ export interface TerminalCandidate {
   agent: boolean
 }
 
-export type ReplyTerminalPick =
-  | { kind: 'one'; terminal: TerminalCandidate; by: 'title' | 'agent' }
-  | { kind: 'choose'; terminals: TerminalCandidate[] }
-  | { kind: 'none' }
-
 /**
- * Where a reply goes when the note's terminal has closed, among the terminals open in the same
- * workspace: the only one with the note's terminal title, else the only agent terminal. Anything
- * else is the person's choice, so a reply is never sent on a guess.
+ * The terminal to offer first when the note's terminal has closed, among those open in the same
+ * workspace: the only one with the note's terminal title, else the only agent terminal. It is only
+ * offered; the reply goes where the person picks.
  */
-export function pickReplyTerminal(
+export function suggestReplyTerminal(
   noteTerminalTitle: string | undefined,
   open: readonly TerminalCandidate[]
-): ReplyTerminalPick {
-  const usable = open.filter((t) => isValidTerminalHandle(t.terminalId))
+): TerminalCandidate | undefined {
   const title = noteTerminalTitle?.trim()
   if (title) {
-    const sameTitle = usable.filter((t) => t.title?.trim() === title)
-    if (sameTitle.length === 1) return { kind: 'one', terminal: sameTitle[0], by: 'title' }
-    if (sameTitle.length > 1) return { kind: 'choose', terminals: sameTitle }
+    const sameTitle = open.filter((t) => t.title?.trim() === title)
+    if (sameTitle.length > 0) return sameTitle.length === 1 ? sameTitle[0] : undefined
   }
-  const agents = usable.filter((t) => t.agent)
-  if (agents.length === 1) return { kind: 'one', terminal: agents[0], by: 'agent' }
-  if (agents.length > 1) return { kind: 'choose', terminals: agents }
-  return usable.length > 0 ? { kind: 'choose', terminals: usable } : { kind: 'none' }
+  const agents = open.filter((t) => t.agent)
+  return agents.length === 1 ? agents[0] : undefined
 }
 
 export function describeReplyTarget(target: {
