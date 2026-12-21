@@ -69,15 +69,18 @@ function dateText(v: unknown) {
     return NaN
   return Date.parse(v as string)
 }
-const optional = (v: unknown, type: string) => v == null || typeof v === type
+// Orca sends null only for the fields that can be empty (parentWorktreeId, lastAssistantMessage, lastOutputAt).
+const optional = (v: unknown, type: string) => v === undefined || typeof v === type
+const nullable = (v: unknown, type: string) => v === null || optional(v, type)
 const validAgent = (a: any) =>
   a != null &&
   typeof a === 'object' &&
   !Array.isArray(a) &&
   optional(a.hasLivePty, 'boolean') &&
-  ['address', 'state', 'lastAssistantMessage'].every((k) => optional(a[k], 'string')) &&
-  (a.programStatus == null ||
-    (typeof a.programStatus === 'object' && !Array.isArray(a.programStatus) && optional(a.programStatus.state, 'string')))
+  ['address', 'state'].every((k) => optional(a[k], 'string')) &&
+  nullable(a.lastAssistantMessage, 'string') &&
+  (a.programStatus === undefined ||
+    (a.programStatus !== null && typeof a.programStatus === 'object' && !Array.isArray(a.programStatus) && optional(a.programStatus.state, 'string')))
 const validSlug = (s: any) =>
   typeof s === 'string' && /^[\w-]+\/[\w.-]+$/.test(s) && !['.', '..'].includes(s.split('/')[1])
 function omittedEnvironment(selector: unknown) {
@@ -265,7 +268,7 @@ export async function collect(config: Config, options: Options = {}) {
       if (!env && config.auto) {
         const scope = data.hostScope
         requireData(scope === undefined || (scope !== null && typeof scope === 'object' && !Array.isArray(scope)))
-        const omitted = scope?.omittedHostSelectors ?? []
+        const omitted = scope?.omittedHostSelectors === undefined ? [] : scope.omittedHostSelectors
         requireData(Array.isArray(omitted))
         for (const item of omitted) {
           const name = omittedEnvironment(item?.selector)
@@ -283,7 +286,8 @@ export async function collect(config: Config, options: Options = {}) {
           typeof w.path !== 'string' ||
           !isAbsolute(w.path) ||
           (w.agents != null && !(Array.isArray(w.agents) && w.agents.every(validAgent))) ||
-          !['branch', 'repo', 'repoId', 'displayName', 'parentWorktreeId'].every((k) => optional(w[k], 'string')) ||
+          !['branch', 'repo', 'repoId', 'displayName'].every((k) => optional(w[k], 'string')) ||
+          !nullable(w.parentWorktreeId, 'string') ||
           !optional(w.isMainWorktree, 'boolean')
         ) {
           board.failures.push(machine + ' · ワークスペースの解析失敗')

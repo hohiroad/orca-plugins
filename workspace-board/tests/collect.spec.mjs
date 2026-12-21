@@ -92,6 +92,7 @@ test('受け取った値が崩れていたら、その段の取得失敗とし�
     ['ps scope text', { 'worktree ps': ok({ worktrees: [work], hostScope: 'bad' }) }, 'local · 一覧 解析失敗'],
     ['ps scope list', { 'worktree ps': ok({ worktrees: [work], hostScope: [] }) }, 'local · 一覧 解析失敗'],
     ['ps scope null', { 'worktree ps': ok({ worktrees: [work], hostScope: null }) }, 'local · 一覧 解析失敗'],
+    ['ps omitted null', { 'worktree ps': ok({ worktrees: [work], hostScope: { omittedHostSelectors: null } }) }, 'local · 一覧 解析失敗'],
     ['ps denied', { 'worktree ps': { ok: false } }, 'local · 一覧 アクセス拒否'],
     ['omitted selector', { 'worktree ps': ok({ worktrees: [work], hostScope: { omittedHostSelectors: [{ selector: 7 }] } }) }, 'local · 環境指定が無効です'],
     ['terminal ok', { 'worktree ps': ok({ worktrees: [{ ...work, agents: [agent] }] }), 'terminal read': { ok: false, result: { terminal: { status: 'running', tail: [] } } } }, 'local · topic-coord · 画面 解析失敗'],
@@ -555,14 +556,20 @@ test('読めないワークスペースは失敗として出し、移動先に�
     { ...work, worktreeId: '' },
     { ...work, worktreeId: 'path', path: 7 },
     ...['branch', 'repo', 'repoId', 'displayName', 'parentWorktreeId'].map((k) => ({ ...work, worktreeId: k, [k]: ['x'] })),
+    ...['branch', 'repo', 'repoId', 'displayName'].map((k) => ({ ...work, worktreeId: k + '-null', [k]: null })),
     { ...work, worktreeId: 'main', isMainWorktree: 'true' },
+    { ...work, worktreeId: 'main-null', isMainWorktree: null },
     ...[null, 'term_a', [], { hasLivePty: 'true' }, { address: 7 }, { state: ['waiting'] }, { lastAssistantMessage: 7 },
-      { programStatus: 'working' }, { programStatus: [] }, { programStatus: { state: ['working'] } }]
+      { programStatus: 'working' }, { programStatus: [] }, { programStatus: { state: ['working'] } },
+      { hasLivePty: null }, { address: null }, { state: null }, { programStatus: null }, { programStatus: { state: null } }]
       .map((a, i) => ({ ...work, worktreeId: 'agent' + i, agents: [agent, a && typeof a === 'object' && !Array.isArray(a) ? { ...agent, ...a } : a, agent] }))
   ]
   const f = fixture({ 'worktree ps': ok({ worktrees: [...bad, work] }) })
   const board = await f.get()
   assert.equal(board.rows.length, 1)
+  const empty = { ...work, parentWorktreeId: null, agents: [{ ...agent, lastAssistantMessage: null }] }
+  const kept = await fixture({ 'worktree ps': ok({ worktrees: [empty] }) }).get()
+  assert.deepEqual([kept.rows.length, kept.failures], [1, []])
   assert.equal(board.failures.filter((x) => x === 'local · ワークスペースの解析失敗').length, bad.length)
   for (const [worktree, selector] of [
     ['topic-alias', 'topic-alias'],
