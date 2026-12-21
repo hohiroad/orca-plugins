@@ -1216,17 +1216,10 @@ test('最終出力の時刻が読めないときは、行の失敗として出�
       assert.deepEqual([bad.rows[0].cause, bad.rows[0].copyText], ['fetch-failed', undefined], state + ' ' + JSON.stringify(value))
       assert.ok(bad.failures.includes('local · topic-coord · 最終出力 解析失敗'), state + ' ' + JSON.stringify(value))
     }
-    for (const value of [Date.parse('2025-12-01T00:00Z'), '2025-12-01T00:00Z', '2025-12-01T09:00:00.5+09:00', '2024-02-29T23:59:59Z']) {
+    for (const value of [undefined, null, Date.parse('2025-12-01T00:00Z'), '2025-12-01T00:00Z', '2025-12-01T09:00:00.5+09:00', '2024-02-29T23:59:59Z']) {
       const good = await scan(value)
       assert.deepEqual([good.rows[0].cause, good.failures], [state === 'MERGED' ? 'merged' : 'closed', []], JSON.stringify(value))
     }
-  }
-  const scan = (lastOutputAt) => fixture({ 'worktree ps': ok({ worktrees: [{ ...work, lastOutputAt }] }), 'pr list': [{ ...pr, state: 'MERGED' }] })
-    .get({ cleanup: 'tidy <name>' })
-  for (const value of [undefined, null]) {
-    const none = await scan(value)
-    assert.equal(none.rows[0].cause, 'merged')
-    assert.deepEqual(none.failures, [])
   }
 })
 
@@ -1260,6 +1253,9 @@ test('台帳の読み取り範囲の先頭で切れた行は、終わりの判�
     ['Closed\n' + '\uFEFF\n'.repeat(8), 'ledger-closed'],
     ['Closed\n' + (' '.repeat(500) + 'working\n').repeat(8), 'ledger-fresh', /…/],
     ['Closed\rpending\r\n', 'ledger-fresh'],
+    ['Clo\tsed\n', 'ledger-fresh'],
+    ['Clo\u0000sed\n', 'ledger-fresh'],
+    ['\tClosed\u0007\n', 'ledger-closed'],
     ['x\r\nClosed\r\n', 'ledger-closed'],
     ['Closed' + ' '.repeat(494) + '\r\n', 'ledger-closed']
   ]) {

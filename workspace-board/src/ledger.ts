@@ -3,7 +3,7 @@ import { lstat, open, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { Buffer } from 'node:buffer'
-import { clean, lineLimit, type Ledger } from './model.ts'
+import { clean, controls, lineLimit, type Ledger } from './model.ts'
 import type { Config } from './settings.ts'
 import type { Runner } from './io.ts'
 
@@ -124,6 +124,7 @@ export async function ledger(
     return {
       mtime: data.mtime,
       last: lines.at(-1) ?? '（長い行）',
-      closed: !unsure && config.closed?.test(lines.join('\n'))
+      // Control characters become spaces for the match: removing them, as the display does, joins "Clo\tsed" into "Closed".
+      closed: !unsure && config.closed?.test(recent.map((s: string) => s.replace(controls, ' ').trim()).join('\n'))
     }
 }
