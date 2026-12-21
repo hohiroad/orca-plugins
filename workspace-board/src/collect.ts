@@ -57,6 +57,8 @@ function workTitle(w: any, rawName: string) {
   }
 }
 const validNumber = (n: any) => Number.isSafeInteger(n) && n > 0
+// Date.parse turns any value into text first, so an array such as [2027] would read as a year.
+const dateText = (v: unknown) => (typeof v === 'string' ? Date.parse(v) : NaN)
 const validSlug = (s: any) =>
   typeof s === 'string' && /^[\w-]+\/[\w.-]+$/.test(s) && !['.', '..'].includes(s.split('/')[1])
 function omittedEnvironment(selector: unknown) {
@@ -113,14 +115,14 @@ function github(run: Runner, slugCache?: Map<string, string>) {
             validNumber(p?.number) &&
             ['OPEN', 'MERGED', 'CLOSED'].includes(p.state) &&
             typeof p.headRefName === 'string' &&
-            Number.isFinite(Date.parse(p.updatedAt))
+            Number.isFinite(dateText(p.updatedAt))
         )
     )
     const order = ['OPEN', 'MERGED', 'CLOSED']
     return data.sort(
       (a, b) =>
         order.indexOf(a.state) - order.indexOf(b.state) ||
-        Date.parse(b.updatedAt) - Date.parse(a.updatedAt) ||
+        dateText(b.updatedAt) - dateText(a.updatedAt) ||
         b.number - a.number
     )
   })
@@ -178,7 +180,7 @@ function github(run: Runner, slugCache?: Map<string, string>) {
     requireData(same.every((item) => validSlug(item.headRepository?.nameWithOwner)))
     const match = same.find((item) => item.headRepository.nameWithOwner.toLowerCase() === repo.toLowerCase())
     if (!match) return
-    const end = Date.parse(match.state === 'MERGED' ? match.mergedAt : match.closedAt)
+    const end = dateText(match.state === 'MERGED' ? match.mergedAt : match.closedAt)
     requireData(match.state === 'OPEN' || Number.isFinite(end))
     repo = match.headRepository.nameWithOwner
     s.pr = { slug: repo, number: match.number, state: match.state }
@@ -267,7 +269,7 @@ export async function collect(config: Config, options: Options = {}) {
         if (seen.has(id)) continue
         seen.add(id)
         const reported = w.lastOutputAt
-        const at = typeof reported === 'number' ? reported : typeof reported === 'string' ? Date.parse(reported) : NaN
+        const at = typeof reported === 'number' ? reported : dateText(reported)
         const last = Number.isFinite(new Date(at).getTime()) ? at : NaN
         const address = w.address?.worktree
         const selector =

@@ -1175,6 +1175,22 @@ test('追加の待機条件は、200 字と 20 件までを使い、超えた分
     [20, ['設定 · patterns が無効です']])
 })
 
+test('PR の時刻が文字列の日時でなければ、PR を読めなかったとして片付けを勧めない', async () => {
+  const worktrees = [{ ...work, lastOutputAt: '2026-02-01T00:00Z' }]
+  for (const state of ['MERGED', 'CLOSED'])
+    for (const end of [[2027], 2027, 'invalid']) {
+      const p = { ...pr, state, mergedAt: null, closedAt: null, [state === 'MERGED' ? 'mergedAt' : 'closedAt']: end }
+      const board = await fixture({ 'worktree ps': ok({ worktrees }), 'pr list': [p] }).get({ cleanup: 'tidy <name>' })
+      assert.deepEqual([board.rows[0].cause, board.rows[0].copyText], ['fetch-failed', undefined], state + ' ' + JSON.stringify(end))
+      assert.ok(board.failures.includes('local · topic-coord · PR 解析失敗'))
+    }
+  for (const updatedAt of [[2027], 2027]) {
+    const board = await fixture({ 'worktree ps': ok({ worktrees }), 'pr list': [{ ...pr, state: 'MERGED', updatedAt }, { ...pr, state: 'MERGED', number: 8 }] })
+      .get({ cleanup: 'tidy <name>' })
+    assert.deepEqual([board.rows[0].pr, board.rows[0].copyText], ['取得失敗', undefined], JSON.stringify(updatedAt))
+  }
+})
+
 test('最終出力の時刻が読めないときは、行の失敗として出し、片付けを勧めない', async () => {
   for (const state of ['MERGED', 'CLOSED']) {
     const scan = (lastOutputAt) => fixture({ 'worktree ps': ok({ worktrees: [{ ...work, lastOutputAt }] }), 'pr list': [{ ...pr, state }] })
@@ -1236,7 +1252,7 @@ test('台帳の読み取り範囲の先頭で切れた行は、終わりの判�
     for (const row of board.rows) assert.match(row.reason, reason, label)
   }
   for (const bad of [{ cut: 'yes' }, { text: 'not base64!' }, { text: sshLedger('x'.repeat(65538)).text }, { text: undefined },
-    { text: 'Q2xvc2VkA' }, { text: 'Q2xvc2Vk==' }, { text: 'A' }, { text: undefined, bytes: 'Closed' }, { mtime: 'x' }, { mtime: '2026-01-01' }]) {
+    { text: 'Q2xvc2VkA' }, { text: 'Q2xvc2Vk==' }, { text: 'A' }, { text: undefined, bytes: 'Closed' }, { mtime: 'x' }, { mtime: '2026-01-01' }, { mtime: -1e20 }, { mtime: 1e20 }, { ...sshLedger('Closed'), mtime: 1e20 }]) {
     f.responses.ssh = { ...sshLedger('ready', 1000), ...bad }
     const board = await f.get({ ...raw, cleanup: 'tidy <name>' })
     assert.match(board.failures.join(), /台帳 解析失敗/, JSON.stringify(bad))
