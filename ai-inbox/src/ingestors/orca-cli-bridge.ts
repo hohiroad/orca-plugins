@@ -42,7 +42,10 @@ function formatExecError(err: unknown): string {
   const lead = code ? JSON.stringify({ ok: false, error: { code } }) : undefined
   const detail = [lead, e.stderr?.trim(), e.stdout?.trim()].filter(Boolean).join(' | ')
   if (detail) return detail.slice(0, 300)
-  return (e.message ?? String(err)).split('\n')[0]
+  // Node's message repeats the command line, which holds the reply text; it is never shown or logged.
+  const signal = (err as { signal?: unknown }).signal
+  if (typeof signal === 'string' && signal) return `orca CLI stopped by ${signal}`
+  return e.code !== undefined ? `orca CLI failed (${String(e.code)})` : 'orca CLI failed'
 }
 
 export const defaultOrcaCliRunner: OrcaCliRunner = async (args, timeoutMs) => {
@@ -381,25 +384,28 @@ export interface PairedTerminalInfo {
   message: string
 }
 
-/** The CLI's own error code (`error.code` of its JSON answer), never a code nested deeper. */
+/**
+ * The CLI's own error code: `error.code` of a whole JSON answer, never a code nested deeper or read
+ * from an answer cut short.
+ */
 function cliErrorCode(raw: string): string | undefined {
   const parsed = parseJsonSafe(raw.trim())
-  if (parsed) {
-    const error = parsed.error as Record<string, unknown> | undefined
-    return typeof error?.code === 'string' ? error.code : undefined
-  }
-  // A failed exec folds the answer into its message (`formatExecError` puts the code first).
-  return raw.trimStart().match(/^\{\s*"ok"\s*:\s*false\s*,\s*"error"\s*:\s*\{\s*"code"\s*:\s*"([A-Za-z0-9_.-]{1,60})"/)?.[1]
+  const error = parsed?.error as Record<string, unknown> | undefined
+  return typeof error?.code === 'string' ? error.code : undefined
 }
 
 /** The CLI answered that the terminal no longer exists; words in a message do not count. */
-function isGoneTerminal(raw: string): boolean {
-  const code = cliErrorCode(raw)
+function isGoneCode(code: unknown): boolean {
   return code === 'terminal_handle_stale' || code === 'terminal_not_found'
 }
 
+/** For the message shown only: a code that leads the text, as `formatExecError` puts it. */
+function shownErrorCode(raw: string): string | undefined {
+  return cliErrorCode(raw) ?? raw.trimStart().match(/^\{\s*"ok"\s*:\s*false\s*,\s*"error"\s*:\s*\{\s*"code"\s*:\s*"([A-Za-z0-9_.-]{1,60})"/)?.[1]
+}
+
 function describeCliFailure(raw: string, environment: string): string {
-  if (isGoneTerminal(raw)) {
+  if (isGoneCode(shownErrorCode(raw))) {
     return `Terminal not found on ${environment} (it may have been closed).`
   }
   // The CLI prints its error as JSON on stdout; a failed exec folds that into the message.
@@ -423,7 +429,7 @@ export async function showPairedTerminal(
       | Record<string, unknown>
       | undefined
     if (parsed?.ok !== true || !terminal) {
-      return { found: false, gone: isGoneTerminal(stdout), message: describeCliFailure(stdout, target.environment) }
+      return { found: false, gone: isGoneCode(cliErrorCode(stdout)), message: describeCliFailure(stdout, target.environment) }
     }
     return {
       found: true,
@@ -435,8 +441,7 @@ export async function showPairedTerminal(
     const msg = err instanceof Error ? err.message : String(err)
     // Only the CLI's own answer says the terminal is gone; words in an error message (stderr
     // included) do not.
-    const cliCode = (err as { cliCode?: unknown } | null)?.cliCode
-    const gone = cliCode === 'terminal_handle_stale' || cliCode === 'terminal_not_found'
+    const gone = isGoneCode((err as { cliCode?: unknown } | null)?.cliCode)
     return { found: false, gone, message: describeCliFailure(msg, target.environment) }
   }
 }
