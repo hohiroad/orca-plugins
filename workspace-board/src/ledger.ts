@@ -29,8 +29,9 @@ try:
   if not (stat.S_ISREG(mode) if i==len(parts)-1 else stat.S_ISDIR(mode)): raise ValueError()
   fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=fd)
  info=os.fstat(fd)
- os.lseek(fd,max(0,info.st_size-65536),0)
- lines=os.read(fd,65536).decode("utf8","replace").splitlines()
+ start=max(0,info.st_size-65537)
+ os.lseek(fd,start,0)
+ lines=os.read(fd,65537).decode("utf8","replace").splitlines()[1 if start else 0:]
  print(json.dumps(dict(lines=[x[:500] for x in lines if x.strip()][-8:],mtime=info.st_mtime*1000)))
 except FileNotFoundError: print(json.dumps(dict(missing=True)))
 except Exception: print(json.dumps(dict(failed=True)))`
@@ -49,9 +50,12 @@ async function local(template: string, name: string) {
     try {
       const info = await file.stat()
       if (!info.isFile()) throw Error('denied')
-      const buffer = Buffer.alloc(Math.min(info.size, 65536))
-      const { bytesRead } = await file.read(buffer, 0, buffer.length, info.size - buffer.length)
-      return { mtime: info.mtimeMs, lines: buffer.toString('utf8', 0, bytesRead).split(/\r?\n/) }
+      // One byte more than the window is read so that a line cut by the window's start can be told and dropped.
+      const buffer = Buffer.alloc(Math.min(info.size, 65537))
+      const start = info.size - buffer.length
+      const { bytesRead } = await file.read(buffer, 0, buffer.length, start)
+      const lines = buffer.toString('utf8', 0, bytesRead).split(/\r?\n/)
+      return { mtime: info.mtimeMs, lines: start ? lines.slice(1) : lines }
     } finally {
       await file.close()
     }

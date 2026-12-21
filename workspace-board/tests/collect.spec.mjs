@@ -1000,3 +1000,23 @@ test('最終出力の時刻が読めないときは、行の失敗として出�
   assert.equal(none.rows[0].cause, 'merged')
   assert.deepEqual(none.failures, [])
 })
+
+test('台帳の読み取り範囲の先頭で切れた行は、終わりの判定に使わない', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'ledger-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await mkdir(join(root, 'topic'))
+  const path = join(root, 'topic', 'ledger.md')
+  const raw = { ledgerPath: root + '/<name>/ledger.md', ledgerName: '^(.+)-coord$', ledgerClosed: '^Closed$',
+    sshHosts: '{"dev-box":"dev-ssh"}' }
+  const f = fixture({ ssh: (_args, options) => JSON.parse(execFileSync('python3', ['-c', remoteLedgerReader], { input: options.input })) })
+  for (const [data, cause] of [
+    ['Not Closed\n' + 'x'.repeat(65533), 'ledger-fresh'],
+    ['Not Closed\n' + 'x'.repeat(65529), 'ledger-fresh'],
+    ['x\nClosed\n' + 'x'.repeat(65529), 'ledger-closed'],
+    ['Closed\n' + 'x'.repeat(65529), 'ledger-closed']
+  ]) {
+    await writeFile(path, data)
+    const board = await f.get(raw)
+    assert.deepEqual(board.rows.map((r) => r.cause), [cause, cause], data.slice(0, 12) + data.length)
+  }
+})

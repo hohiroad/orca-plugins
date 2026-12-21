@@ -263,6 +263,7 @@ test('画面から最後の発言を拾い、道具の呼び出しと入力欄�
     ["⏺ Bash(grep -e'a)b' file)"],
     ["⏺ Bash(grep --regexp'a)b' file)"],
     ["⏺ Bash(echo a')')"],
+    ["⏺ Bash(-e'a)b')"],
     ['⏺ sample - list_items (MCP)(query: `\\`)`)']
   ])
     assert.equal(lastWords(['⏺ Starting checks.', ...call, '  ⎿  ok', '❯ ']), 'Starting checks.', call[0])
@@ -288,6 +289,7 @@ test('画面から最後の発言を拾い、道具の呼び出しと入力欄�
     "Read(the user's notes) can't open 'a.md'. Retry?",
     "Read('a', user's notes) is empty. Retry?",
     "Read(re-user's notes) is empty. Retry?",
+    "Read(the -v option in user's notes) failed. Retry?",
     "Bash(grep -e'a(b' file) finished. Retry?",
     "Read(l'𠮷 notes) is empty. Retry?",
     "Bash(sed -e's/a/(/' file) finished. Retry?",

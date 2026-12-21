@@ -54,7 +54,7 @@ const callHead = /^⏺ (?:[\w-]+(?=\()|[\w.-]+ - [\w.-]+ \(MCP\))/
 // An apostrophe between two letters (user's) opens no string, except right after a command-line option
 // such as grep -e'foo)'.
 const inWord = (s: string, i: number) => /\p{L}$/u.test(s.slice(0, i)) && /^\p{L}/u.test(s.slice(i + 1))
-const afterOption = (s: string, i: number) => /(?:^|[\s(])-[\p{L}\d-]+$/u.test(s.slice(0, i))
+const afterOption = (s: string, i: number) => /[\s(]-[\p{L}\d-]+$/u.test(s.slice(0, i))
 const opensQuote = (s: string, i: number) => !inWord(s, i) || afterOption(s, i)
 
 function argumentsFillLine(rest: string) {
