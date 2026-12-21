@@ -429,6 +429,19 @@ test('cachedSources', async () => {
   assert.equal(changed.next, '更新')
   assert.equal(f.calls.filter((c) => c.file !== 'orca').length, 0)
 })
+test('Orca の知らせで読み直すときは台帳を読まず、次の全体の更新で読む', async () => {
+  const raw = { ledgerName: '^(.+)-coord$', ledgerPath: '~/notes/<name>/ledger.md', ledgerClosed: '^Closed$',
+    sshHosts: '{"dev-box":"dev-ssh"}' }
+  const f = fixture({ ssh: sshLedger('ready', Date.now()) })
+  const full = await f.get(raw)
+  assert.equal(full.rows[1].cause, 'ledger-fresh')
+  f.responses.ssh = sshLedger('Closed', Date.now())
+  f.calls.length = 0
+  const event = await f.get(raw, { cache: full.cache })
+  assert.equal(f.calls.filter((c) => c.file === 'ssh').length, 0)
+  assert.equal(event.rows[1].cause, 'ledger-fresh')
+  assert.equal((await f.get(raw)).rows[1].cause, 'ledger-closed')
+})
 test('annotationsScope', async () => {
   const f = fixture({
     'pr list': [pr],
