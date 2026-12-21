@@ -116,10 +116,6 @@ export function start(api: OrcaWorkerApi, options: Parameters<typeof collect>[1]
     board = { ...board, refreshing: true }
     if (mode === 'full') clearTimeout(timer)
     try {
-      if (!canRead()) {
-        clear(denied)
-        return
-      }
       const {
         targets: next,
         cache: sources,

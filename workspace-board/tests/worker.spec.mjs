@@ -239,6 +239,55 @@ test('読み取りの許可を 1 つでも外したら、移動の前も途中�
     f.stop()
   }
 })
+test('移動のどの段で読み取りの許可を外しても、プラグインを止めても、その後の呼び出しをせず失敗を返す', async (t) => {
+  const cases = [
+    { key: '0', at: 'workspace.list', calls: ['workspace.list'] },
+    { key: '0', at: 'terminal.list', calls: ['workspace.list', 'terminal.list'] },
+    { key: '0', at: 'terminal.list', terminals: [], calls: ['workspace.list', 'terminal.list'] },
+    { key: '0', at: 'terminal.focus', calls: ['workspace.list', 'terminal.list', 'terminal.focus'] },
+    { key: '1', at: 'terminal switch', calls: ['orca'] }
+  ]
+  for (const c of cases)
+  for (const stop of [false, true]) {
+    const f = await setup(t, { opened: true, ...(c.terminals && { terminals: c.terminals }) })
+    const withdraw = stop
+      ? () => f.stop()
+      : () => {
+          f.api.grantedCapabilities = f.api.grantedCapabilities.filter((k) => k !== 'agent:read')
+        }
+    const call = f.api.host.call
+    f.api.host.call = async (name, args) => {
+      const value = await call(name, args)
+      if (name === c.at) withdraw()
+      return value
+    }
+    if (c.at === 'terminal switch') f.opts.onSwitch = withdraw
+    f.calls.length = 0
+    const result = await f.jump(c.key)
+    assert.equal(result.ok, false, JSON.stringify(c))
+    assert.deepEqual(f.calls.map(([name]) => name), c.calls, JSON.stringify(c))
+    f.stop()
+  }
+})
+test('読み取りの許可が無ければ、更新でも設定の読み直しでも何も読まず拒否だけを知らせる', async (t) => {
+  const f = await setup(t)
+  let reads = 0
+  const get = f.api.settings.get
+  f.api.settings.get = async () => (reads++, get())
+  f.api.grantedCapabilities = f.api.grantedCapabilities.filter((k) => k !== 'agent:read')
+  for (const action of [() => f.refresh(), () => f.events.settings()]) {
+    f.calls.length = 0
+    f.changes.length = 0
+    action()
+    await tick()
+    assert.deepEqual(f.calls.filter(([name]) => name !== 'statusBar.update'), [])
+    assert.equal(reads, 0)
+    assert.ok(f.changes.length > 0)
+    assert.ok(f.changes.every(([, s]) => !s.rows.length && !s.machines.length))
+    assert.match(f.changes.at(-1)[1].failures.join(), /拒否/)
+    assert.doesNotMatch(f.changes.at(-1)[1].failures.join(), /収集/)
+  }
+})
 test('snapshotIsolation', async (t) => {
   const f = await setup(t)
   assert.equal(f.get().rows.length, 2)
