@@ -553,6 +553,7 @@ test('読めないワークスペースは失敗として出し、移動先に�
     { ...work, worktreeId: 7 },
     { ...work, worktreeId: 'rel', path: 'work/topic' },
     { ...work, worktreeId: 'agents', agents: {} },
+    { ...work, worktreeId: 'agents-null', agents: null },
     { ...work, worktreeId: '' },
     { ...work, worktreeId: 'path', path: 7 },
     ...['branch', 'repo', 'repoId', 'displayName', 'parentWorktreeId'].map((k) => ({ ...work, worktreeId: k, [k]: ['x'] })),
@@ -1222,9 +1223,11 @@ test('最終出力の時刻が読めないときは、行の失敗として出�
   }
   const scan = (lastOutputAt) => fixture({ 'worktree ps': ok({ worktrees: [{ ...work, lastOutputAt }] }), 'pr list': [{ ...pr, state: 'MERGED' }] })
     .get({ cleanup: 'tidy <name>' })
-  const none = await scan(undefined)
-  assert.equal(none.rows[0].cause, 'merged')
-  assert.deepEqual(none.failures, [])
+  for (const value of [undefined, null]) {
+    const none = await scan(value)
+    assert.equal(none.rows[0].cause, 'merged')
+    assert.deepEqual(none.failures, [])
+  }
 })
 
 test('台帳の読み取り範囲の先頭で切れた行は、終わりの判定に使わない', async (t) => {

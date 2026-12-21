@@ -285,7 +285,7 @@ export async function collect(config: Config, options: Options = {}) {
           /^[-\s]|[\x00-\x1f]/.test(id) ||
           typeof w.path !== 'string' ||
           !isAbsolute(w.path) ||
-          (w.agents != null && !(Array.isArray(w.agents) && w.agents.every(validAgent))) ||
+          (w.agents !== undefined && !(Array.isArray(w.agents) && w.agents.every(validAgent))) ||
           !['branch', 'repo', 'repoId', 'displayName'].every((k) => optional(w[k], 'string')) ||
           !nullable(w.parentWorktreeId, 'string') ||
           !optional(w.isMainWorktree, 'boolean')
