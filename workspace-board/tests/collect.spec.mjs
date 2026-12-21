@@ -246,7 +246,7 @@ test('scopedLedger', async (t) => {
   assert.equal(JSON.parse(remote.options.input).name, 'topic')
   const read = () =>
     JSON.parse(execFileSync('python3', ['-c', remoteLedgerReader], { input: remote.options.input }))
-  assert.deepEqual(read(), { lines: ['old', 'ready'], mtime: 1000 })
+  assert.deepEqual(read(), { lines: ['old', 'ready'], long: false, cut: false, mtime: 1000 })
   await rm(path)
   assert.equal((await f.get(raw)).rows[0].rule, 'R6')
   assert.equal(read().missing, true)
@@ -1010,13 +1010,17 @@ test('台帳の読み取り範囲の先頭で切れた行は、終わりの判�
     sshHosts: '{"dev-box":"dev-ssh"}' }
   const f = fixture({ ssh: (_args, options) => JSON.parse(execFileSync('python3', ['-c', remoteLedgerReader], { input: options.input })) })
   for (const [data, cause] of [
-    ['Not Closed\n' + 'x'.repeat(65533), 'ledger-fresh'],
-    ['Not Closed\n' + 'x'.repeat(65529), 'ledger-fresh'],
-    ['x\nClosed\n' + 'x'.repeat(65529), 'ledger-closed'],
-    ['Closed\n' + 'x'.repeat(65529), 'ledger-closed']
+    ['Not Closed' + '\n'.repeat(65530), 'ledger-fresh'],
+    ['x\nClosed' + '\n'.repeat(65530), 'ledger-closed'],
+    ['Closed' + '\n'.repeat(65530), 'ledger-closed'],
+    ['Closed' + ' '.repeat(494) + '\nx', 'ledger-closed'],
+    ['Closed' + ' '.repeat(493) + 'pending', 'ledger-fresh'],
+    ['Closed' + ' '.repeat(494) + 'pending', 'ledger-fresh'],
+    ['x'.repeat(65537), 'ledger-fresh'],
+    ['x'.repeat(65538), 'ledger-fresh']
   ]) {
     await writeFile(path, data)
     const board = await f.get(raw)
-    assert.deepEqual(board.rows.map((r) => r.cause), [cause, cause], data.slice(0, 12) + data.length)
+    assert.deepEqual(board.rows.map((r) => r.cause), [cause, cause], JSON.stringify(data.slice(0, 12)) + data.length)
   }
 })

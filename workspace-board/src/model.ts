@@ -104,7 +104,7 @@ export function empty(): Snapshot {
   }
 }
 const controls = /[\x00-\x1f\x7f-\x9f]/g
-const lineLimit = 500
+export const lineLimit = 500
 export const clean = (s: string) => s.slice(0, lineLimit).replace(controls, '').trim()
 export const cleanMessage = (s: unknown) =>
   typeof s === 'string'

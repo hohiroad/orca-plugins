@@ -3,7 +3,7 @@ import { lstat, open, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { Buffer } from 'node:buffer'
-import { clean, type Ledger } from './model.ts'
+import { clean, lineLimit, type Ledger } from './model.ts'
 import type { Config } from './settings.ts'
 import type { Runner } from './io.ts'
 
@@ -31,8 +31,8 @@ try:
  info=os.fstat(fd)
  start=max(0,info.st_size-65537)
  os.lseek(fd,start,0)
- lines=os.read(fd,65537).decode("utf8","replace").splitlines()[1 if start else 0:]
- print(json.dumps(dict(lines=[x[:500] for x in lines if x.strip()][-8:],mtime=info.st_mtime*1000)))
+ lines=[x for x in os.read(fd,65537).decode("utf8","replace").splitlines()[1 if start else 0:] if x.strip()][-8:]
+ print(json.dumps(dict(lines=[x[:500] for x in lines],long=any(len(x)>500 for x in lines),cut=start>0,mtime=info.st_mtime*1000)))
 except FileNotFoundError: print(json.dumps(dict(missing=True)))
 except Exception: print(json.dumps(dict(failed=True)))`
 
@@ -55,7 +55,7 @@ async function local(template: string, name: string) {
       const start = info.size - buffer.length
       const { bytesRead } = await file.read(buffer, 0, buffer.length, start)
       const lines = buffer.toString('utf8', 0, bytesRead).split(/\r?\n/)
-      return { mtime: info.mtimeMs, lines: start ? lines.slice(1) : lines }
+      return { mtime: info.mtimeMs, lines: start ? lines.slice(1) : lines, cut: start > 0 }
     } finally {
       await file.close()
     }
@@ -100,11 +100,21 @@ export async function ledger(
   if (
     !Array.isArray(data?.lines) ||
     !data.lines.every((s: unknown) => typeof s === 'string') ||
+    ![undefined, true, false].includes(data.long) ||
+    ![undefined, true, false].includes(data.cut) ||
     !Number.isFinite(data.mtime) ||
     !Number.isFinite(new Date(data.mtime).getTime())
   )
     throw Error('parse')
-  const lines = data.lines.map(clean).filter(Boolean).slice(-8)
-  if (lines.length)
-    return { mtime: data.mtime, last: lines.at(-1), closed: config.closed?.test(lines.join('\n')) }
+  const recent = data.lines.filter((s: string) => clean(s)).slice(-8)
+  const lines = recent.map(clean)
+  // A line cut at the length limit could end differently, so it never marks the work closed.
+  const long = data.long === true || recent.some((s: string) => s.length > lineLimit)
+  // A ledger whose only line is longer than the read window still shows when it was last written.
+  if (lines.length || data.cut === true)
+    return {
+      mtime: data.mtime,
+      last: lines.at(-1) ?? '（長い行）',
+      closed: !long && config.closed?.test(lines.join('\n'))
+    }
 }
