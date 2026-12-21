@@ -1792,7 +1792,7 @@ test('sender read: CLI --read and --level done put read on the wire, and the JSO
     const { stdout: listOut } = await execFileAsync(
       process.execPath,
       [listCliPath, '--state-file', path.join(tmpDir, 'missing.json'), '--file', file, '--all-workspaces', '--status', 'all', '--json'],
-      { timeout: 5000, env: { ...process.env, ORCA_INBOX_URL: '' } }
+      { timeout: 5000, env: { ...process.env, ORCA_INBOX_URL: '', ORCA_INBOX_TOKEN: '' } }
     )
     const list = JSON.parse(listOut)
     const byTitle = Object.fromEntries(list.notes.map((n) => [n.title, n.read]))
