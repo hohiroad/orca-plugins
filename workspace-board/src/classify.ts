@@ -46,7 +46,25 @@ const screens: (Pattern & { cause: Cause })[] = [
 // Claude Code marks what the agent says, and each tool call, with ⏺ at the start of a line.
 // A call puts its arguments in parentheses right after the tool name, an MCP call reads "server - tool (MCP)",
 // and a folded group of calls ends with the "(ctrl+o to expand)" hint.
-const toolCall = /^⏺ (?:[\w-]+\((?:[^)]*|.*\))|[\w.-]+ - [\w.-]+ \(MCP\)(?:\(.*)?|.*\(ctrl\+o to expand\))$/
+const callHead = /^⏺ (?:[\w-]+(?=\()|[\w.-]+ - [\w.-]+ \(MCP\))/
+
+// The arguments of a call either close at the end of the line or are still open because the call wraps.
+function argumentsFillLine(rest: string) {
+  if (!rest) return true
+  if (rest[0] !== '(') return false
+  let depth = 0
+  for (let i = 0; i < rest.length; i++) {
+    if (rest[i] === '(') depth++
+    else if (rest[i] === ')' && --depth === 0) return i === rest.length - 1
+  }
+  return true
+}
+
+function toolCall(line: string) {
+  if (line.endsWith('(ctrl+o to expand)')) return true
+  const head = callHead.exec(line)
+  return !!head && argumentsFillLine(line.slice(head[0].length))
+}
 const blockEnd = /^[⎿✻❯─✳·⏺]/
 const ascii = /[\x21-\x7e]/
 
@@ -54,7 +72,7 @@ export function lastWords(tail: string[]) {
   const lines = tail.map((line) => line.trim())
   let start = -1
   for (let i = lines.length - 1; i >= 0 && start < 0; i--)
-    if (lines[i].startsWith('⏺ ') && !toolCall.test(lines[i])) start = i
+    if (lines[i].startsWith('⏺ ') && !toolCall(lines[i])) start = i
   if (start < 0) return undefined
   let text = lines[start].slice(2)
   let paragraph = text

@@ -237,7 +237,20 @@ test('画面から最後の発言を拾い、道具の呼び出しと入力欄�
     assert.equal(lastWords(['⏺ Starting checks.', '⏺ ' + said, '❯ ']), said)
   for (const said of ['Read(report.md) returned no rows. Should I retry?', 'sample - list_items (MCP) is disabled. Should I enable it?'])
     assert.equal(lastWords(['⏺ Starting checks.', '⏺ ' + said, '❯ ']), said)
-  assert.equal(lastWords(['⏺ Starting checks.', '⏺ Bash(pnpm test --filter (a)', '  ⎿  ok', '❯ ']), 'Starting checks.')
+  for (const call of [
+    ['⏺ Bash(pnpm test --filter', '  web)'],
+    ['⏺ Bash(echo $(date) &&', '  echo done)'],
+    ['⏺ sample - list_items (MCP)'],
+    ['⏺ sample - list_items (MCP)(limit: 5)'],
+    ['⏺ sample - list_items (MCP)(query: "a",', '  limit: 5)']
+  ])
+    assert.equal(lastWords(['⏺ Starting checks.', ...call, '  ⎿  ok', '❯ ']), 'Starting checks.', call[0])
+  for (const said of [
+    'sample - list_items (MCP)(limit: 5) returned no rows. Should I retry?',
+    'sample - list_items (MCP) returned no rows. Should I retry?',
+    'Read(report.md) returned no rows (see log)'
+  ])
+    assert.equal(lastWords(['⏺ Starting checks.', '⏺ ' + said, '❯ ']), said)
   const choices = ['⏺ Starting checks.', '⏺ Here are the choices:', '', '- A', '- B', '', 'Which should I deploy?', '❯ ']
   assert.equal(lastWords(choices), 'Which should I deploy?')
   assert.equal(lastWords(['⏺ 変更点:', '  * foo を直した', '  * bar を直した', '', '  このまま進めてよいですか？', '❯ ']),
