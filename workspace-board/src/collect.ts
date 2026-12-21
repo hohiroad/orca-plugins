@@ -266,7 +266,9 @@ export async function collect(config: Config, options: Options = {}) {
         }
         if (seen.has(id)) continue
         seen.add(id)
-        const last = typeof w.lastOutputAt === 'number' ? w.lastOutputAt : Date.parse(w.lastOutputAt)
+        const reported = w.lastOutputAt
+        const at = typeof reported === 'number' ? reported : typeof reported === 'string' ? Date.parse(reported) : NaN
+        const last = Number.isFinite(new Date(at).getTime()) ? at : NaN
         const address = w.address?.worktree
         const selector =
           typeof address === 'string' && address && !/^[-\s]|[\x00-\x1f]/.test(address)

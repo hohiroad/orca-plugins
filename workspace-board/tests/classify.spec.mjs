@@ -206,6 +206,12 @@ test('細かな表示と片付けの指定', () => {
   assert.equal(row({ agents: [said('term_a', '前の端末'), waiting] }).lastAssistantMessage, '選んでください')
 })
 
+test('待ちも起動中の端末も無いときの移動先は、端末の並びによらない', () => {
+  const quiet = (address) => ({ address, state: 'done', tail: [] })
+  for (const agents of [[quiet('term_a'), quiet('term_z')], [quiet('term_z'), quiet('term_a')]])
+    assert.equal(row({ agents }).target, 'term_a')
+})
+
 test('working agents ignore only stopped patterns', () => {
   const patterns = [{ regex: /PAUSE/, state: 'Stopped', reason: '停止', next: '確認' }]
   for (const a of [agent, { ...agent, state: 'done', program: 'working' }]) {

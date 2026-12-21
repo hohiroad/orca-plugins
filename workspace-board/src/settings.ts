@@ -14,7 +14,8 @@ const sshAlias = (s: unknown): s is string =>
 export function settings(raw: Record<string, unknown>) {
   const failures: string[] = []
   const bad = (key: string) => {
-    failures.push('設定 · ' + key + ' が無効です')
+    const failure = '設定 · ' + key + ' が無効です'
+    if (!failures.includes(failure)) failures.push(failure)
   }
   function json(key: string, defaults: string) {
     try {

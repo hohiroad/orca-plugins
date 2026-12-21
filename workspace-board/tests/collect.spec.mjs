@@ -354,7 +354,7 @@ test('scopedLedger', async (t) => {
   assert.equal(f.calls.filter((c) => c.file === 'ssh').length, 0)
   assert.equal((await f.get({}, { folder: async () => false })).rows[0].rule, 'R0')
 })
-test('無効な設定は、項目ごとに 1 回だけ知らせて既定値に戻す', () => {
+test('無効な設定は、項目ごとに 1 回だけ知らせ、その項目を使わない', () => {
   const only = (raw, key) => {
     const config = settings(raw)
     assert.deepEqual(config.failures, ['設定 · ' + key + ' が無効です'], JSON.stringify(raw))
@@ -371,6 +371,8 @@ test('無効な設定は、項目ごとに 1 回だけ知らせて既定値に�
   for (const change of [{ state: 'Done' }, { reason: 7 }, { next: 7 }, { reason: '\u0007' }, { next: ' ' }])
     assert.equal(only({ patterns: JSON.stringify([{ ...pattern, ...change }]) }, 'patterns').patterns.length, 0)
   assert.equal(only({ ledgerPath: ['/<name>/ledger.md'] }, 'ledgerPath').path, '')
+  assert.deepEqual(settings({ sshHosts: '{"a":"-x","b":"-y"}', patterns: '[{},{}]' }).failures,
+    ['設定 · sshHosts が無効です', '設定 · patterns が無効です'])
 })
 
 test('settingsContract', async () => {
@@ -1174,12 +1176,21 @@ test('追加の待機条件は、200 字と 20 件までを使い、超えた分
 })
 
 test('最終出力の時刻が読めないときは、行の失敗として出し、片付けを勧めない', async () => {
-  const merged = { ...pr, state: 'MERGED' }
-  const scan = (lastOutputAt) => fixture({ 'worktree ps': ok({ worktrees: [{ ...work, lastOutputAt }] }), 'pr list': [merged] })
+  for (const state of ['MERGED', 'CLOSED']) {
+    const scan = (lastOutputAt) => fixture({ 'worktree ps': ok({ worktrees: [{ ...work, lastOutputAt }] }), 'pr list': [{ ...pr, state }] })
+      .get({ cleanup: 'tidy <name>' })
+    for (const value of ['invalid', -1e20, 1e20, [2020], {}, true]) {
+      const bad = await scan(value)
+      assert.deepEqual([bad.rows[0].cause, bad.rows[0].copyText], ['fetch-failed', undefined], state + ' ' + JSON.stringify(value))
+      assert.ok(bad.failures.includes('local · topic-coord · 最終出力 解析失敗'), state + ' ' + JSON.stringify(value))
+    }
+    for (const value of [Date.parse('2025-12-01T00:00Z'), '2025-12-01T00:00Z']) {
+      const good = await scan(value)
+      assert.deepEqual([good.rows[0].cause, good.failures], [state === 'MERGED' ? 'merged' : 'closed', []], JSON.stringify(value))
+    }
+  }
+  const scan = (lastOutputAt) => fixture({ 'worktree ps': ok({ worktrees: [{ ...work, lastOutputAt }] }), 'pr list': [{ ...pr, state: 'MERGED' }] })
     .get({ cleanup: 'tidy <name>' })
-  const bad = await scan('invalid')
-  assert.deepEqual([bad.rows[0].cause, bad.rows[0].copyText], ['fetch-failed', undefined])
-  assert.match(bad.failures.join(), /最終出力 解析失敗/)
   const none = await scan(undefined)
   assert.equal(none.rows[0].cause, 'merged')
   assert.deepEqual(none.failures, [])

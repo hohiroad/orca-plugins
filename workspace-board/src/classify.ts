@@ -142,7 +142,7 @@ export function classify(e: Evidence, now: number): Decision {
       (p.ci === 'failed' ? '（取得失敗）' : '')
     : e.prFailed ? '取得失敗' : e.truncated ? '直近300件に該当なし' : e.unchecked ? '未確認' : '—'
   const age = e.lastOutput == null ? '—' : Math.max(0, Math.floor((now - e.lastOutput) / 60000)) + '分前'
-  let selected = waiting ?? live ?? e.agents[0]
+  let selected = waiting ?? live ?? agents[0]
   function result(rule: string, state: State, cause: Cause, next: string, reason: string = causes[cause][1]): Decision {
     const copyText =
       state === 'Done' && !e.missing
