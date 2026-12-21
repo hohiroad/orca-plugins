@@ -810,6 +810,77 @@ test('view: the reply form shows its destination, its warnings and its failures'
   assert.equal(find(plain, (x) => textOf(x).startsWith('This agent may be waiting')), null)
 })
 
+test('view: a closed terminal lists the terminals to choose from, the suggested one first, and only a choice is sent', { timeout: 10_000 }, async () => {
+  const n = note()
+  const choices = [{ terminalId: 'term_a', title: 'lead' }, { terminalId: 'term_b' }]
+  const asking = viewWith(
+    {
+      snapshot: snapshot([n]),
+      openNoteId: n.id,
+      replyNoteId: n.id,
+      replyDraft: 'plan B',
+      replyTarget: { ok: false, route: 'paired', terminalId: 'term_old', environment: 'dev-box', workspaceName: 'api', message: 'Terminal term_old is no longer open on dev-box. Choose the terminal to reply to:', choices, suggested: 'term_a' }
+    },
+    { 'inbox.reply': { ok: true, message: 'Sent' } }
+  )
+  const tree = asking.tree()
+  assert.ok(find(tree, (x) => x.attrs.role === 'status' && textOf(x) === 'Terminal term_old is no longer open on dev-box. Choose the terminal to reply to:'))
+  assert.equal(find(tree, byLabel('Reply')), null, 'no reply box until a terminal is chosen')
+  assert.ok(find(tree, byText('term_b')))
+  // The suggestion stands out, but nothing is chosen until the person presses it.
+  assert.match(find(tree, byText('lead (term_a) — suggested')).attrs.class, /\bprimary\b/)
+  assert.doesNotMatch(find(tree, byText('term_b')).attrs.class, /\bprimary\b/)
+  assert.equal(asking.store.get().replyTarget.ok, false)
+  find(tree, byText('lead (term_a) — suggested')).on.click()
+
+  const chosen = asking.store.get().replyTarget
+  assert.deepEqual(chosen, {
+    ok: true,
+    route: 'paired',
+    terminalId: 'term_a',
+    environment: 'dev-box',
+    workspaceName: 'api',
+    terminalTitle: 'lead',
+    verified: true,
+    chosen: true,
+    notice: "The note's own terminal is closed. The reply goes to the terminal you chose.",
+    message: 'api · lead (term_a) · dev-box'
+  })
+  assert.ok(find(asking.tree(), (x) => textOf(x) === 'To: api · lead · dev-box'))
+  await asking.actions.sendReply(n)
+  // Only a pick says so to the worker, which refuses one of several that the person did not pick.
+  assert.deepEqual(asking.bridge.calls, [['inbox.reply', { id: n.id, text: 'plan B', terminalId: 'term_a', environment: 'dev-box', chosen: true }]])
+  // Sent: the note now goes there, so the next reply is neither a pick nor a replacement.
+  assert.equal(asking.store.get().replyTarget.terminalId, 'term_a')
+  assert.deepEqual([asking.store.get().replyTarget.notice, asking.store.get().replyTarget.chosen], [undefined, undefined])
+
+  // A choice from a list that is no longer shown changes nothing.
+  asking.store.set({ replyTarget: { ok: false, message: 'x', choices: [{ terminalId: 'term_c' }] } })
+  asking.actions.chooseReplyTerminal(n, choices[0])
+  assert.equal(asking.store.get().replyTarget.ok, false)
+})
+
+test('bridge: a refused reply shows where it can go now, and keeps the draft', { timeout: 10_000 }, async () => {
+  const n = note()
+  const choices = [{ terminalId: 'term_a', title: 'lead' }, { terminalId: 'term_b', title: 'lead' }]
+  const now = { ok: false, terminalId: 'term_old', workspaceName: 'api', message: 'Terminal term_old is no longer open in api. Choose the terminal to reply to:', choices }
+  const v = viewWith(
+    {
+      snapshot: snapshot([n]),
+      openNoteId: n.id,
+      replyNoteId: n.id,
+      replyDraft: 'plan B',
+      replyTarget: { ok: true, terminalId: 'term_a', terminalTitle: 'lead', workspaceName: 'api', verified: true, chosen: true, message: 'api · lead (term_a) · local', notice: "The note's own terminal is closed. The reply goes to the terminal you chose." }
+    },
+    { 'inbox.reply': { ok: false, message: now.message }, 'inbox.replyTarget': now }
+  )
+  await v.actions.sendReply(n)
+  assert.deepEqual(v.bridge.calls.map((c) => c[0]), ['inbox.reply', 'inbox.replyTarget'])
+  assert.deepEqual(v.store.get().replyTarget, now)
+  assert.equal(v.store.get().replyDraft, 'plan B')
+  assert.ok(find(v.tree(), byText('lead (term_b)')))
+})
+
 test('view: Enter in the new note title saves it, except while composing', { timeout: 10_000 }, async () => {
   const v = viewWith({ composeOpen: true }, { 'inbox.add': snapshot([]) })
   const title = () => find(v.tree(), byLabel('Title'))
@@ -889,8 +960,12 @@ test('view: every control on a note calls its action', { timeout: 10_000 }, () =
   const vb = viewWith({ snapshot: snapshot([bare], { replyEnabled: true }), openNoteId: bare.id }).tree()
   for (const label of ['Reply', 'Jump', 'Open File']) assert.equal(find(vb, byText(label)), null, label)
   assert.equal(find(vb, byLabel('Reply')), null)
+  // It says why there is nothing to reply with, unless replies are off altogether.
+  const why = (tree) => find(tree, (x) => x.attrs.role === 'status' && textOf(x) === 'This note has no terminal to reply to.')
+  assert.ok(why(vb))
   const off = viewWith({ snapshot: snapshot([note()], { replyEnabled: false }), openNoteId: n.id }).tree()
   assert.equal(find(off, byText('Reply')) ?? find(off, byLabel('Reply')), null)
+  assert.equal(why(viewWith({ snapshot: snapshot([bare], { replyEnabled: false }), openNoteId: bare.id }).tree()), null)
 })
 
 test('view: header, tabs, filters, compose and status controls call their actions', { timeout: 10_000 }, () => {

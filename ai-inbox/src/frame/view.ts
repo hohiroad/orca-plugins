@@ -164,6 +164,28 @@ function renderReplyForm(note: InboxNote, state: PanelState, actions: Actions): 
     return h('div', { key, class: 'reply' }, h('div', { class: 'row end' }, button('Reply', () => void actions.openReply(note))))
   }
   const target = state.replyTarget
+  if (target && !target.ok && target.choices?.length) {
+    return h(
+      'div',
+      { key, class: 'reply' },
+      h('div', { class: 'small', attrs: { role: 'status' } }, target.message),
+      h(
+        'div',
+        { key: 'choices', class: 'row wrap' },
+        // The suggested terminal (same title, else the only agent one) comes first and stands out,
+        // but the reply waits until the person picks one.
+        ...target.choices.map((choice) => {
+          const label = choice.title ? `${choice.title} (${choice.terminalId})` : choice.terminalId
+          const suggested = choice.terminalId === target.suggested
+          return button(suggested ? `${label} — suggested` : label, () => actions.chooseReplyTerminal(note, choice), {
+            key: `choice-${choice.terminalId}`,
+            class: suggested ? 'primary small' : 'small'
+          })
+        }),
+        button('Check again', () => void actions.openReply(note), { key: 'check-again', class: 'small nowrap' })
+      )
+    )
+  }
   if (target && !target.ok) {
     return h(
       'div',
@@ -183,6 +205,7 @@ function renderReplyForm(note: InboxNote, state: PanelState, actions: Actions): 
   return h(
     'div',
     { key, class: 'reply' },
+    target?.ok && target.notice ? h('div', { key: 'rebound', class: 'small', attrs: { role: 'status' } }, target.notice) : null,
     note.source === 'agent-event'
       ? h('div', { key: 'prompt-warning', class: 'small warn-text' }, 'This agent may be waiting at an approval prompt; the reply and its Enter would answer that prompt.')
       : null,
@@ -357,7 +380,11 @@ function renderNote(note: InboxNote, state: PanelState, actions: Actions): VElem
           { key: 'open', class: 'note-open' },
           renderBody(note, state, actions),
           renderThread(note, state, actions),
-          canReply(state, note) ? renderReplyForm(note, state, actions) : null,
+          canReply(state, note)
+            ? renderReplyForm(note, state, actions)
+            : state.snapshot.replyEnabled
+              ? h('div', { key: 'no-reply', class: 'small', attrs: { role: 'status' } }, 'This note has no terminal to reply to.')
+              : null,
           renderFooter(note, state, actions),
           state.detailsOpen ? renderDetails(note, state, actions) : null
         )

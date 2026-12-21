@@ -65,6 +65,7 @@ export function parseRawNoteObject(
       defaults.workspacePath,
     branch: toStringOrUndefined(obj.branch) ?? defaults.branch,
     terminalId: toStringOrUndefined(obj.terminalId) ?? defaults.terminalId,
+    terminalTitle: toStringOrUndefined(obj.terminalTitle),
     filePath: toStringOrUndefined(obj.filePath) ?? toStringOrUndefined(obj.file) ?? defaults.filePath,
     agent: toStringOrUndefined(obj.agent) ?? defaults.agent,
     tags: tags ?? defaults.tags,
