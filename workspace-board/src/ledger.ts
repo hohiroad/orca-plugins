@@ -17,7 +17,9 @@ export async function folder(path: string) {
   }
 }
 
-export const remoteLedgerReader = String.raw`import json,os,stat,sys
+const ledgerWindow = 65536
+
+export const remoteLedgerReader = String.raw`import base64,json,os,stat,sys
 try:
  d=json.load(sys.stdin)
  root,suffix=d["template"].split("<name>/")
@@ -29,13 +31,10 @@ try:
   if not (stat.S_ISREG(mode) if i==len(parts)-1 else stat.S_ISDIR(mode)): raise ValueError()
   fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=fd)
  info=os.fstat(fd)
- n=min(info.st_size,65537)
+ n=min(info.st_size,${ledgerWindow + 1})
  start=info.st_size-n
  os.lseek(fd,start,0)
- lines=[x[:-1] if x.endswith("\r") else x for x in os.read(fd,n).decode("utf8","replace").split("\n")]
- lines=[x for x in lines[1 if start else 0:] if x.strip()]
- recent=lines[-8:]
- print(json.dumps(dict(lines=[x[:500] for x in recent],long=any(len(x)>500 for x in recent) or (start>0 and len(lines)<8),cut=start>0,mtime=info.st_mtime*1000)))
+ print(json.dumps(dict(text=base64.b64encode(os.read(fd,n)).decode(),cut=start>0,mtime=info.st_mtime*1000)))
 except FileNotFoundError: print(json.dumps(dict(missing=True)))
 except Exception: print(json.dumps(dict(failed=True)))`
 
@@ -54,17 +53,10 @@ async function local(template: string, name: string) {
       const info = await file.stat()
       if (!info.isFile()) throw Error('denied')
       // One byte more than the window is read so that a line cut by the window's start can be told and dropped.
-      const buffer = Buffer.alloc(Math.min(info.size, 65537))
+      const buffer = Buffer.alloc(Math.min(info.size, ledgerWindow + 1))
       const start = info.size - buffer.length
       const { bytesRead } = await file.read(buffer, 0, buffer.length, start)
-      const lines = buffer.toString('utf8', 0, bytesRead).split(/\r?\n/).slice(start ? 1 : 0).filter((s) => s.trim())
-      const recent = lines.slice(-8)
-      return {
-        mtime: info.mtimeMs,
-        lines: recent,
-        long: recent.some((s) => s.length > lineLimit) || (start > 0 && lines.length < 8),
-        cut: start > 0
-      }
+      return { mtime: info.mtimeMs, bytes: buffer.subarray(0, bytesRead), cut: start > 0 }
     } finally {
       await file.close()
     }
@@ -106,24 +98,29 @@ export async function ledger(
   } else data = await local(config.path, name)
   if (data?.missing === true) return
   if (data?.failed) throw Error('denied')
+  if (env && data && typeof data.text === 'string' && /^[A-Za-z0-9+/]*={0,2}$/.test(data.text))
+    data = { ...data, bytes: Buffer.from(data.text, 'base64') }
   if (
-    !Array.isArray(data?.lines) ||
-    !data.lines.every((s: unknown) => typeof s === 'string') ||
-    ![undefined, true, false].includes(data.long) ||
-    ![undefined, true, false].includes(data.cut) ||
+    !Buffer.isBuffer(data?.bytes) ||
+    data.bytes.length > ledgerWindow + 1 ||
+    typeof data.cut !== 'boolean' ||
     !Number.isFinite(data.mtime) ||
     !Number.isFinite(new Date(data.mtime).getTime())
   )
     throw Error('parse')
-  // Both readers send the last eight nonempty lines. "long" means one of them is longer than the limit, or the
-  // window starts inside the file with fewer than eight lines, so a line before it is unknown; either way the
-  // ledger never marks the work closed. "cut" keeps the update time of a ledger whose lines are all longer
-  // than the window.
-  const lines = data.lines.slice(-8).map((s: string) => clean(s) || '…')
-  if (lines.length || data.cut === true)
+  // Both readers send the raw tail of the file, one byte longer than the window when the file is larger, so
+  // that the line cut by the window's start can be dropped; everything else is decided here, once.
+  const all = data.bytes.toString('utf8').split(/\r?\n/).slice(data.cut ? 1 : 0).filter((s: string) => s.trim())
+  const recent = all.slice(-8)
+  // A line longer than the limit could end differently from what is shown, and a window holding fewer than
+  // eight lines of a larger file hides the lines before it; either way the ledger never marks the work closed.
+  const unsure = recent.some((s: string) => s.length > lineLimit) || (data.cut && all.length < 8)
+  const lines = recent.map((s: string) => clean(s) || '…')
+  // A ledger whose lines are all longer than the window still shows when it was last written.
+  if (lines.length || data.cut)
     return {
       mtime: data.mtime,
       last: lines.at(-1) ?? '（長い行）',
-      closed: data.long !== true && config.closed?.test(lines.join('\n'))
+      closed: !unsure && config.closed?.test(lines.join('\n'))
     }
 }

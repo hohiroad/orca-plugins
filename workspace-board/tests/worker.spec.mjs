@@ -462,7 +462,7 @@ for (const change of ['settings', 'consent']) {
       f.opts.settings = {}
       await f.events.settings()
     } else f.api.grantedCapabilities = []
-    pending.resolve({ lines: ['stale'], mtime: 1000 })
+    pending.resolve({ text: Buffer.from('stale').toString('base64'), cut: false, mtime: 1000 })
     await tick()
     assert.ok(f.changes.length)
     assert.ok(f.changes.every(([, board]) => !board.rows.length))

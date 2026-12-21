@@ -10,6 +10,7 @@ import { execute, limited } from '../src/io.ts'
 import { remoteLedgerReader } from '../src/ledger.ts'
 
 const agent = { address: 'term_a', hasLivePty: true, state: 'done' }
+const sshLedger = (text, mtime, cut = false) => ({ text: Buffer.from(text).toString('base64'), cut, mtime })
 const work = {
   worktreeId: 'key-a',
   repo: 'app',
@@ -120,7 +121,7 @@ test('main checkouts skip PR and ledger reads', async () => {
     'repo view': () => {
       throw Error('no GitHub remote')
     },
-    ssh: { lines: ['Closed'], mtime: 2000 }
+    ssh: sshLedger('Closed', 2000)
   })
   const board = await f.get({ sshHosts: '{"dev-box":"dev-ssh"}', ledgerPath: '~/notes/<name>/ledger.md' })
   assert.deepEqual(board.rows.map((r) => [r.machine, r.state, r.rule]), [
@@ -218,7 +219,7 @@ test('scopedLedger', async (t) => {
     ledgerName: '^(.+)-coord$',
     sshHosts: '{"dev-box":"dev-ssh"}'
   }
-  const f = fixture({ ssh: { lines: ['remote ready'], mtime: 2000 } })
+  const f = fixture({ ssh: sshLedger('remote ready', 2000) })
   const paths = []
   const board = await f.get(raw, {
     folder: async (p) => {
@@ -246,7 +247,7 @@ test('scopedLedger', async (t) => {
   assert.equal(JSON.parse(remote.options.input).name, 'topic')
   const read = () =>
     JSON.parse(execFileSync('python3', ['-c', remoteLedgerReader], { input: remote.options.input }))
-  assert.deepEqual(read(), { lines: ['old', 'ready'], long: false, cut: false, mtime: 1000 })
+  assert.deepEqual(read(), sshLedger('old\nready\n\n', 1000))
   await rm(path)
   assert.equal((await f.get(raw)).rows[0].rule, 'R6')
   assert.equal(read().missing, true)
@@ -347,7 +348,7 @@ test('prOrder', async () => {
 })
 test('ledgerBoundaries', async () => {
   const f = fixture({
-    ssh: { mtime: 1000, lines: ['Closed', 'ready'] },
+    ssh: sshLedger('Closed\nready', 1000),
     'worktree ps': (args) =>
       ok({
         worktrees: args.includes('dev-box') ? [work] : [{ ...work, path: '/home/dev/work/app' }],
@@ -361,12 +362,12 @@ test('ledgerBoundaries', async () => {
     sshHosts: '{"dev-box":"dev-ssh"}'
   }
   assert.equal((await f.get(raw)).rows[1].state, 'Done')
-  f.responses.ssh.lines = ['old', 'Closed']
+  f.responses.ssh = sshLedger('old\nClosed', 1000)
   const closed = (await f.get({ ...raw, ledgerClosed: '^Closed$' })).rows[1]
   assert.equal(closed.rule, 'R4')
   assert.equal(closed.state, 'Done')
   const command = f.calls.find((c) => c.file === 'ssh').args
-  f.responses.ssh.lines = ['Closed', ...Array(7).fill('x'), 'Resume from summary']
+  f.responses.ssh = sshLedger(['Closed', ...Array(7).fill('x'), 'Resume from summary'].join('\n'), 1000)
   const result = await f.get({ ...raw, ledgerPath: '~/other/<name>/entry.md' })
   assert.equal(result.rows[1].rule, 'R6')
   assert.deepEqual(f.calls.filter((c) => c.file === 'ssh').at(-1).args, command)
@@ -459,7 +460,7 @@ test('environment names', async () => {
             omittedHostSelectors: environments === '[]' ? [{ selector: "--environment 'Ubuntu (WSL)'" }] : [pair]
           }
         }),
-      ssh: { lines: ['remote ready'], mtime: 2000 }
+      ssh: sshLedger('remote ready', 2000)
     })
     const board = await f.get({
       environments,
@@ -515,7 +516,7 @@ test('configured evidence', async () => {
   const f = fixture({
     'worktree ps': (args) =>
       ok({ worktrees: args.includes('dev-box') ? [work] : [{ ...work, path: '/home/dev/work/app' }] }),
-    ssh: { lines: ['ready'], mtime: 1000 }
+    ssh: sshLedger('ready', 1000)
   })
   const b = await f.get({
     environments: '["dev-box"]',
@@ -870,7 +871,7 @@ test('終わった日時を読めないのが別の branch の PR なら、こ�
   const good = { ...pr, state: 'MERGED' }
   const bad = { ...good, mergedAt: 'invalid' }
   const later = { ...work, lastOutputAt: '2026-01-02T00:00Z' }
-  const ledger = { mtime: 1, lines: ['Closed'] }
+  const ledger = sshLedger('Closed', 1)
   const raw = { environments: '["dev-box"]', sshHosts: '{"dev-box":"dev-ssh"}', ledgerPath: '/notes/<name>/ledger',
     ledgerClosed: '^Closed$', cleanup: 'tidy <name>' }
   const scan = (list) => fixture({
@@ -1023,6 +1024,12 @@ test('台帳の読み取り範囲の先頭で切れた行は、終わりの判�
     ['x'.repeat(65538), 'ledger-fresh', /（長い行）/],
     ['x'.repeat(65538), 'ledger-fresh', /（長い行）/, { ledgerClosed: '^$' }],
     ['x'.repeat(65538) + '\nClosed', 'ledger-fresh'],
+    ['x'.repeat(65538) + '\nClosed' + '\nx'.repeat(7), 'ledger-closed'],
+    ['x'.repeat(65538) + '\nClosed' + '\nx'.repeat(6), 'ledger-fresh'],
+    ['Closed' + '😀'.repeat(247) + 'pending', 'ledger-fresh', /./, { ledgerClosed: '^Closed(?!.*pending)' }],
+    ['Closed' + ' '.repeat(494) + '\r', 'ledger-fresh'],
+    ['🚀'.repeat(7) + ' Closed' + ' '.repeat(479) + 'pending', 'ledger-fresh', /./, { ledgerClosed: 'Closed$' }],
+    ['Closed\n' + '\uFEFF\n'.repeat(8), 'ledger-closed'],
     ['Closed\n' + (' '.repeat(500) + 'working\n').repeat(8), 'ledger-fresh', /…/],
     ['Closed\rpending\r\n', 'ledger-fresh'],
     ['x\r\nClosed\r\n', 'ledger-closed'],
@@ -1034,8 +1041,8 @@ test('台帳の読み取り範囲の先頭で切れた行は、終わりの判�
     assert.deepEqual(board.rows.map((r) => r.cause), [cause, cause], label)
     for (const row of board.rows) assert.match(row.reason, reason, label)
   }
-  for (const bad of [{ long: 'yes' }, { cut: 'yes' }]) {
-    f.responses.ssh = { lines: ['ready'], mtime: 1000, ...bad }
+  for (const bad of [{ cut: 'yes' }, { text: 'not base64!' }, { text: sshLedger('x'.repeat(65538)).text }, { text: undefined }]) {
+    f.responses.ssh = { ...sshLedger('ready', 1000), ...bad }
     assert.match((await f.get(raw)).failures.join(), /台帳/)
   }
 })
