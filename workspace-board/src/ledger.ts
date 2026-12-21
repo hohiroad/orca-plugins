@@ -98,8 +98,11 @@ export async function ledger(
   } else data = await local(config.path, name)
   if (data?.missing === true) return
   if (data?.failed) throw Error('denied')
-  if (env && data && typeof data.text === 'string' && /^[A-Za-z0-9+/]*={0,2}$/.test(data.text))
-    data = { ...data, bytes: Buffer.from(data.text, 'base64') }
+  if (env && typeof data?.text === 'string') {
+    const bytes = Buffer.from(data.text, 'base64')
+    // Node skips characters it cannot decode, so only text that encodes back to itself is accepted.
+    if (bytes.toString('base64') === data.text) data = { ...data, bytes }
+  }
   if (
     !Buffer.isBuffer(data?.bytes) ||
     data.bytes.length > ledgerWindow + 1 ||

@@ -1041,8 +1041,13 @@ test('台帳の読み取り範囲の先頭で切れた行は、終わりの判�
     assert.deepEqual(board.rows.map((r) => r.cause), [cause, cause], label)
     for (const row of board.rows) assert.match(row.reason, reason, label)
   }
-  for (const bad of [{ cut: 'yes' }, { text: 'not base64!' }, { text: sshLedger('x'.repeat(65538)).text }, { text: undefined }]) {
+  for (const bad of [{ cut: 'yes' }, { text: 'not base64!' }, { text: sshLedger('x'.repeat(65538)).text }, { text: undefined },
+    { text: 'Q2xvc2VkA' }, { text: 'Q2xvc2Vk==' }, { text: 'A' }, { text: undefined, bytes: 'Closed' }]) {
     f.responses.ssh = { ...sshLedger('ready', 1000), ...bad }
-    assert.match((await f.get(raw)).failures.join(), /台帳/)
+    const board = await f.get({ ...raw, cleanup: 'tidy <name>' })
+    assert.match(board.failures.join(), /台帳 解析失敗/, JSON.stringify(bad))
+    assert.equal(board.rows[1].copyText, undefined)
   }
+  f.responses.ssh = sshLedger('Closed', Date.now())
+  assert.equal((await f.get(raw)).rows[1].cause, 'ledger-closed')
 })
