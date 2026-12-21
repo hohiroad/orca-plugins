@@ -639,3 +639,19 @@ test('event で一度消えて戻った行も、前の全体の読み取りの P
   }
   assert.match(f.get().rows[0].pr, /#7/)
 })
+
+test('読み取りの許可を外したら、行が無くても前の環境名と失敗を返さない', async (t) => {
+  for (const local of [[], [work]]) {
+    const f = await setup(t, { local, paired: undefined })
+    const before = f.get()
+    assert.ok(before.machines.length && before.failures.length)
+    f.api.grantedCapabilities = []
+    f.changes.length = 0
+    const after = f.get()
+    assert.deepEqual([after.rows, after.machines, after.notes, after.failures], [[], [], [], ['読み取りが拒否されました']])
+    assert.equal(f.changes.length, 1)
+    f.get()
+    assert.equal(f.changes.length, 1)
+    f.stop()
+  }
+})

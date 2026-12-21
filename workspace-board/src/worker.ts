@@ -92,6 +92,7 @@ export function start(api: OrcaWorkerApi, options: Parameters<typeof collect>[1]
     })
     api.panels.post('board.changed', board)
   }
+  const denied = '読み取りが拒否されました'
   function clear(reason?: string) {
     targets.clear()
     cache = undefined
@@ -116,7 +117,7 @@ export function start(api: OrcaWorkerApi, options: Parameters<typeof collect>[1]
     if (mode === 'full') clearTimeout(timer)
     try {
       if (!canRead()) {
-        clear('読み取りが拒否されました')
+        clear(denied)
         return
       }
       const {
@@ -126,7 +127,7 @@ export function start(api: OrcaWorkerApi, options: Parameters<typeof collect>[1]
       } = await collect(config, { ...options, allowed, rowKeys, slugCache, cache: mode === 'event' ? cache : undefined })
       if (!current()) return
       if (!canRead()) {
-        clear('読み取りが拒否されました')
+        clear(denied)
         return
       }
       targets = next
@@ -176,7 +177,9 @@ export function start(api: OrcaWorkerApi, options: Parameters<typeof collect>[1]
   const subscriptions = [
     api.panels.handle('board.get', (input) => {
       validate(input)
-      if (!canRead() && board.rows.length) clear('読み取りが拒否されました')
+      // Without read access nothing from an earlier scan may be returned, not even machine names or failures;
+      // only a board already cleared for the denial is kept, so the panel is not told again.
+      if (!canRead() && board.failures.join() !== denied) clear(denied)
       return board
     }),
     api.panels.handle('board.refresh', (input) => {
