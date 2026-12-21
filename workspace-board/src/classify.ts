@@ -51,14 +51,11 @@ const callHead = /^⏺ (?:[\w-]+(?=\()|[\w.-]+ - [\w.-]+ \(MCP\))/
 // The arguments of a call either close at the end of the line or are still open because the call wraps.
 // Parentheses inside quoted strings or escaped with a backslash do not count; as in the shell, a backslash
 // escapes nothing inside single quotes.
-// An apostrophe between two letters (user's) opens no string unless a quote that is not between letters
-// closes it later on the line, as in grep -e'foo)'.
-const inWord = (s: string, i: number) => /^\p{L}'\p{L}$/u.test(s.slice(i - 1, i + 2))
-function opensQuote(s: string, i: number) {
-  if (!inWord(s, i)) return true
-  for (let j = i + 1; j < s.length; j++) if (s[j] === "'" && !inWord(s, j)) return true
-  return false
-}
+// An apostrophe between two letters (user's) opens no string, except right after a command-line option
+// such as grep -e'foo)'.
+const inWord = (s: string, i: number) => /\p{L}$/u.test(s.slice(0, i)) && /^\p{L}/u.test(s.slice(i + 1))
+const afterOption = (s: string, i: number) => /(?:^|[\s(])-[\p{L}\d-]+$/u.test(s.slice(0, i))
+const opensQuote = (s: string, i: number) => !inWord(s, i) || afterOption(s, i)
 
 function argumentsFillLine(rest: string) {
   if (!rest) return true
