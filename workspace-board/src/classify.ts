@@ -44,7 +44,8 @@ const screens: (Pattern & { cause: Cause })[] = [
 ]
 
 // Claude Code marks what the agent says, and each tool call, with ⏺ at the start of a line.
-const toolCall = /^⏺ (?:[\w-]+\(|(?:Bash|Read|Edit|Write|Update|Agent|Skill|Ran|Writing|Search|Fetch|Task)\b|.*\(MCP\))/
+// A call shows its arguments in parentheses, an MCP call ends in "(MCP)", and a folded group counts what it did.
+const toolCall = /^⏺ (?:[\w-]+\(|.*\(MCP\)|(?:Read|Searched|Search|Wrote|Updated|Edited|Ran|Listed|Fetched|Called) \d+ |.*\(ctrl\+o to expand\)$)/
 const blockEnd = /^(?:[⎿✻❯─✳·⏺]|[-*] )/
 const ascii = /[\x21-\x7e]/
 
@@ -55,9 +56,15 @@ export function lastWords(tail: string[]) {
     if (lines[i].startsWith('⏺ ') && !toolCall.test(lines[i])) start = i
   if (start < 0) return undefined
   let text = lines[start].slice(2)
+  let paragraph = text
   for (const line of lines.slice(start + 1)) {
-    if (!line || blockEnd.test(line)) break
-    text += (ascii.test(text.at(-1) ?? '') && ascii.test(line[0]) ? ' ' : '') + line
+    if (blockEnd.test(line)) break
+    if (!line) {
+      paragraph = ''
+      continue
+    }
+    paragraph += (ascii.test(paragraph.at(-1) ?? '') && ascii.test(line[0]) ? ' ' : '') + line
+    text = paragraph
   }
   return text
 }

@@ -225,6 +225,12 @@ test('画面から最後の発言を拾い、道具の呼び出しと入力欄�
   assert.equal(lastWords(['⏺ The checks', 'passed.', '✻ Thinking']), 'The checks passed.')
   assert.equal(lastWords(['⏺ Read(src/a.ts)', '⏺ Update(src/a.ts)', 'plain output']), undefined)
   assert.equal(lastWords([]), undefined)
+  const question = ['⏺ 調査を始めます。', '⏺ 調査が終わりました。', '', '  修正案は A と B のどちらにしますか？', '', '❯ ']
+  assert.equal(lastWords(question), '修正案は A と B のどちらにしますか？')
+  assert.equal(lastWords(['⏺ Starting checks.', '⏺ Read the report and choose a release date.', '❯ ']),
+    'Read the report and choose a release date.')
+  assert.equal(lastWords(['⏺ Starting checks.', '⏺ Read(report.md)', '❯ ']), 'Starting checks.')
+  assert.equal(lastWords(['⏺ Starting checks.', '⏺ Read 2 files (ctrl+o to expand)', '❯ ']), 'Starting checks.')
 })
 
 test('発言は先頭の 2 文までにし、印と端末の番号を除いて 160 字で切る', () => {

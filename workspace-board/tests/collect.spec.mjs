@@ -976,3 +976,15 @@ test('空白だけの表示名なら、フォルダの名前を使う', async ()
   const b = await fixture({ 'worktree ps': ok({ worktrees: [{ ...work, displayName: '   ' }] }) }).get()
   assert.equal(b.rows[0].name, 'topic-coord')
 })
+
+test('追加の待機条件は、200 字と 20 件までを使い、超えた分は使わずに設定の失敗として出す', () => {
+  const p = (pattern) => ({ pattern, state: 'Waiting', reason: 'Hold', next: 'Ask' })
+  const of = (list) => settings({ patterns: JSON.stringify(list) })
+  const base = settings({}).patterns.length
+  assert.deepEqual([of([p('x'.repeat(200))]).patterns.length - base, of([p('x'.repeat(200))]).failures], [1, []])
+  assert.deepEqual([of([p('x'.repeat(201))]).patterns.length - base, of([p('x'.repeat(201))]).failures],
+    [0, ['設定 · patterns が無効です']])
+  assert.deepEqual([of(Array(20).fill(p('x'))).patterns.length - base, of(Array(20).fill(p('x'))).failures], [20, []])
+  assert.deepEqual([of(Array(21).fill(p('x'))).patterns.length - base, of(Array(21).fill(p('x'))).failures],
+    [20, ['設定 · patterns が無効です']])
+})
