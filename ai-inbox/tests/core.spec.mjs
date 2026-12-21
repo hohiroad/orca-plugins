@@ -1248,8 +1248,14 @@ test('reply route: a line that names a new terminal moves the note there, and a 
   // A replayed line (not newer than the newest seen) does not.
   assert.equal(ingest({ ...line, createdAt: 100 }, followed)[0].terminalId, 'term_live')
 
-  // A line without a send time cannot be ordered against one with it, so once a timed line has named
-  // the terminal, a timeless one read again does not take the note back to its own.
+  // A polled line without a send time cannot be ordered against another line, so it never moves the
+  // note's terminal: not after a timed line, a push, or another timeless line.
+  const timelessPair = ingest({ ...line, dedupeKey: 'pair', terminalId: 'term_second' }, ingest({ ...line, dedupeKey: 'pair', terminalId: 'term_first' }))
+  assert.equal(timelessPair[0].terminalId, 'term_first')
+  const pushed = upsertNote(ingest({ ...line, dedupeKey: 'push', terminalId: 'term_first' }), parseRawNoteObject({ ...line, dedupeKey: 'push', terminalId: 'term_closed', createdAt: 200 }, { source: 'http' }), 20, (now += 10)).notes
+  assert.equal(pushed[0].terminalId, 'term_closed')
+  const picked = [{ ...pushed[0], terminalId: 'term_pick', movedFrom: 'term_closed' }]
+  assert.equal(ingest({ ...line, dedupeKey: 'push', terminalId: 'term_first' }, picked)[0].terminalId, 'term_pick')
   const timeless = { ...line, dedupeKey: 'mixed', terminalId: 'term_first', terminalTitle: undefined }
   const timed = { ...timeless, terminalId: 'term_closed', terminalTitle: 'lead', createdAt: 200 }
   let mixed = ingest(timed, ingest(timeless))

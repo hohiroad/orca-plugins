@@ -325,9 +325,10 @@ export function upsertNote(
     const sameText =
       normalizeTextForDedupe(prev.title) === normalizeTextForDedupe(candidate.title) &&
       normalizeTextForDedupe(prev.body) === normalizeTextForDedupe(candidate.body)
-    // A polled line without a send time cannot be ordered against one with it, so once a timed line
-    // has named where the note's terminal is, a timeless one does not move it.
-    const unordered = replayed || (polled && sentAt === undefined && prev.lastSentAt !== undefined)
+    // A polled line without a send time is read again on every poll and cannot be ordered against any
+    // other line, so it never moves the terminal a note already has (or that terminal's place); a
+    // timed newer line or a push does.
+    const unordered = replayed || (polled && sentAt === undefined && prev.terminalId !== undefined)
     // A replied note may have been moved to the terminal that took the place of its closed one; the
     // sender's line naming the closed terminal, read again, must not move it back.
     const newTerminal =
