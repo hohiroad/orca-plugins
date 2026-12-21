@@ -598,7 +598,7 @@ for (const state of ['MERGED', 'CLOSED']) {
   test('branch reuse ' + state, async () => {
     const end = '2026-01-01T00:00Z'
     const f = fixture({
-      'pr list': [{ ...pr, state, [state === 'MERGED' ? 'mergedAt' : 'closedAt']: end }]
+      'pr list': [{ ...pr, state, mergedAt: null, closedAt: null, [state === 'MERGED' ? 'mergedAt' : 'closedAt']: end }]
     })
     const ended = state === 'MERGED' ? 'merged' : 'closed'
     for (const [minutes, cause] of [[30, ended], [120, ended], [180, 'after-merge']]) {
@@ -891,4 +891,36 @@ test('人が書いた Orca のコメントは、段取りに似た語を含ん�
   assert.equal(b.rows[0].title, 'Fix duplicate task notifications')
   const v = { ...work, agents: [{ ...agent, state: 'waiting', taskTitle: 'Fix duplicate task notifications' }] }
   assert.equal((await fixture({ 'worktree ps': ok({ worktrees: [v] }) }).get()).rows[0].title, 'Fix duplicate task notifications')
+})
+
+test('行の失敗を先に並べて数を添え、全体の失敗と分ける', async () => {
+  const f = fixture({ 'terminal read': () => { throw Error('timeout') } })
+  f.responses['worktree ps'] = (a) => a.includes('--environment') ? { ok: false }
+    : ok({ worktrees: [{ ...work, agents: [agent] }], hostScope: { omittedHostSelectors: [pair] } })
+  const b = await f.get()
+  assert.equal(b.rowFailures, 1)
+  assert.match(b.failures[0], /^local · topic-coord · /)
+  assert.match(b.failures[1], /^dev-box · 一覧/)
+})
+
+test('Orca のコメントは、段取りに似ていても agent の題より先に使い、名前と同じなら題を付けない', async () => {
+  const titled = (comment) => fixture({ 'worktree ps': ok({ worktrees: [{ ...work, comment,
+    agents: [{ ...agent, state: 'waiting', taskTitle: 'Fallback' }] }] }) }).get().then((b) => b.rows[0].title)
+  assert.equal(await titled('Read task instructions'), 'Read task instructions')
+  assert.equal(await titled('topic-coord'), undefined)
+})
+
+test('once は設定ファイルを読めないとき、中身を出さずに失敗で終わる', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'wb-once-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const file = join(dir, 'settings.json')
+  await writeFile(file, '{"sshHosts":"PRIVATE_MARKER",}')
+  const once = new URL('../once.mjs', import.meta.url).pathname
+  const result = (() => {
+    try { execFileSync(process.execPath, [once, file], { encoding: 'utf8', stdio: 'pipe' }); return null }
+    catch (error) { return error }
+  })()
+  assert.equal(result?.status, 1)
+  assert.doesNotMatch(result.stdout + result.stderr, /PRIVATE_MARKER/)
+  assert.match(result.stderr, /設定ファイルを読めませんでした/)
 })

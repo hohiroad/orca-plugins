@@ -84,6 +84,8 @@ export type Snapshot = {
   machines: string[]
   rows: Row[]
   failures: string[]
+  // The first rowFailures entries of failures are about single rows; the rest are about the whole board.
+  rowFailures: number
   notes: string[]
 }
 export type Target = { environment?: string; id: string; selector: string; path: string; terminal?: string }
@@ -96,6 +98,7 @@ export function empty(): Snapshot {
     machines: [],
     rows: [],
     failures: [],
+    rowFailures: 0,
     notes: []
   }
 }

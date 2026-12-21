@@ -62,9 +62,6 @@ const asks: Partial<Record<Row['cause'], string>> = {
 const urgent = new Set<Row['cause']>(['resume', 'approval', 'input', 'custom-waiting'])
 const rank = (row: Row) => (urgent.has(row.cause) ? 0 : row.cause === 'review' || row.cause === 'no-checks' ? 1 : 2)
 const quiet = { delegated: 'coordinator が見ている', running: '走っている', cleanup: '片付けてよい', permanent: '常設' }
-// Per-row failures start with their row's "machine · workspace · "; anything else is about the whole board.
-const aboutRow = (rows: Row[]) => (failure: string) =>
-  rows.some((row) => failure.startsWith(row.machine + ' · ' + row.name + ' · '))
 
 export function mount(root: HTMLElement, doc: Document, plugin: Bridge, clipboard?: Clipboard) {
   let current: Snapshot | undefined
@@ -130,9 +127,9 @@ export function mount(root: HTMLElement, doc: Document, plugin: Bridge, clipboar
     }
 
     const yours = board.rows.filter((row) => row.group === 'yours').sort((a, b) => rank(a) - rank(b))
-    const ofRow = aboutRow(board.rows)
-    const whole = board.failures.filter((f) => !ofRow(f))
-    const perRow = board.failures.filter(ofRow)
+    const split = board.rows.length ? board.rowFailures ?? 0 : 0
+    const whole = board.failures.slice(split)
+    const perRow = board.failures.slice(0, split)
     const top = element('div', '', 'top')
     if (board.collectedAt === null || (!board.rows.length && whole.length)) {
       top.append(element('span', board.refreshing ? '読み込み中…' : 'まだ読めていません'))

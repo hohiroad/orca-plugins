@@ -29,6 +29,7 @@ The first matching rule wins. Working agents ignore built-in and custom Stopped 
 | R2 | Working, then blocked or waiting | Running, or Waiting for terminal input |
 | R3 | Matching open PR | Billing issue, merge conflict or failed CI means Stopped. Pending CI means Running. Passing CI or no checks means Waiting for review. Missing detail means fetch failed. |
 | R3 | Merged or closed PR | Done. Check unmerged work before cleanup. With output more than two hours after the merge or closure, Stopped instead: check whether work continued before cleaning up. |
+| R3 | PR list or PR that cannot be read | Stopped as fetch failed, before the ledger rules, so no cleanup is offered. |
 | R4 | Closure marker, then recent ledger | Done or Running |
 | R5 | Live agent with a running terminal screen | Stopped awaiting instructions or a report |
 | R6 | Old ledger, failed source or no evidence | Stopped. Inspect the last line, refresh a failed source or review output history. |

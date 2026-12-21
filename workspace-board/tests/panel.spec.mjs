@@ -54,6 +54,7 @@ async function setup() {
     collectedAt: Date.parse('2026-01-01T12:00Z'),
     machines: ['local', 'dev-box'],
     failures: ['local · item0 · 画面 タイムアウト'],
+    rowFailures: 1,
     notes: ['直近の PR 300件のみ'],
     rows: ['Done', 'Running', 'Permanent', 'Waiting', 'Stopped'].map((state, i) => ({
       state,
@@ -150,7 +151,7 @@ test('あなた待ちが無い・読めていない・一覧を読めないを�
   assert.deepEqual(f.elements('aside').map((e) => e.textContent), ['この機械 · 一覧 タイムアウト'])
   f.receive({ ...f.board, generation: 6, rows: [], failures: [], collectedAt: null, refreshing: true })
   assert.match(f.text(), /読み込み中…/)
-  f.receive({ ...f.board, generation: 7, rows: [], failures: [] })
+  f.receive({ ...f.board, generation: 7, rows: [], failures: [], rowFailures: 0 })
   assert.match(f.text(), /0 件があなた待ち/)
 })
 
@@ -206,7 +207,7 @@ test('copy does not navigate when the click bubbles', async () => {
 test('worker diagnostics', async () => {
   const f = await setup()
   const failures = ['設定 · patterns が無効です', '収集結果が大きすぎます。']
-  f.receive({ ...f.board, failures })
+  f.receive({ ...f.board, failures, rowFailures: 0 })
   assert.deepEqual(f.elements('aside').map((e) => e.textContent), failures)
 })
 test('restart resets generation', async () => {
@@ -375,10 +376,10 @@ test('自分で足した待ちの画面も、レビュー待ちより先に並�
 
 test('一部の機械の一覧を読めないときは、待ちが無いと言い切らない', async () => {
   const f = await setup()
-  f.receive({ ...f.board, rows: [f.board.rows[0]], failures: ['dev-box · 一覧 タイムアウト'] })
+  f.receive({ ...f.board, rows: [f.board.rows[0]], failures: ['dev-box · 一覧 タイムアウト'], rowFailures: 0 })
   assert.match(f.text(), /0 件があなた待ち（読めた範囲）/)
   assert.match(f.text(), /読めた範囲には、あなた待ちの workspace はありません/)
-  f.receive({ ...f.board, rows: [f.board.rows[0]], failures: [] })
+  f.receive({ ...f.board, rows: [f.board.rows[0]], failures: [], rowFailures: 0 })
   assert.doesNotMatch(f.text(), /読めた範囲/)
 })
 
@@ -392,7 +393,18 @@ test('札のボタン以外の所を押しても、その workspace へ移る', 
 
 test('機械の名前に区切りの文字が入っていても、一覧の失敗は全体の失敗として出す', async () => {
   const f = await setup()
-  f.receive({ ...f.board, rows: [f.board.rows[0]], failures: ['Dev · Box · 一覧 アクセス拒否'] })
+  f.receive({ ...f.board, rows: [f.board.rows[0]], failures: ['Dev · Box · 一覧 アクセス拒否'], rowFailures: 0 })
   assert.match(f.text(), /読めた範囲には、あなた待ちの workspace はありません/)
   assert.deepEqual(f.elements('aside').map((e) => e.textContent), ['Dev · Box · 一覧 アクセス拒否'])
+})
+
+test('機械の名前が行の「機械 · 名前」と同じ形でも、一覧の失敗を行の失敗と取り違えない', async () => {
+  const f = await setup()
+  const w = { worktreeId: 'key-a', path: '/home/dev/work/item0', isMainWorktree: true }
+  const run = async (_, a) => (a.includes('--environment') ? { ok: false } : { ok: true, result: { worktrees: [w] } })
+  const b = await collect(settings({ environments: '["local · item0"]' }), { folder: async () => true, run })
+  assert.deepEqual([b.rowFailures, b.failures], [0, ['local · item0 · 一覧 アクセス拒否']])
+  f.receive({ ...b, workerId: 'first', generation: 4 })
+  assert.match(f.text(), /読めた範囲には、あなた待ちの workspace はありません/)
+  assert.equal(f.elements('aside').length, 1)
 })

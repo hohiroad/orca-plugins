@@ -48,7 +48,8 @@ function workTitle(w: any, name: string) {
   for (const value of candidates) {
     if (typeof value !== 'string') continue
     const title = clean(value.replace(/\s+/g, ' ')).slice(0, titleLimit)
-    if (title && title !== name && (value === w.comment || !stepTitle.test(title))) return title
+    if (value === w.comment && title) return title === name ? undefined : title
+    if (title && title !== name && !stepTitle.test(title)) return title
   }
 }
 const validNumber = (n: any) => Number.isSafeInteger(n) && n > 0
@@ -213,6 +214,7 @@ function delegate(trees: Tree[], rows: Row[]) {
 export async function collect(config: Config, options: Options = {}) {
   const board = empty()
   board.failures = [...config.failures]
+  const rowFailures: string[] = []
   const run = limited(options.run ?? execute, options.allowed)
   const gh = github(run, options.slugCache)
   const now = options.now ?? Date.now
@@ -406,7 +408,7 @@ export async function collect(config: Config, options: Options = {}) {
       cache.set(identity(t), s)
       if (s.truncated) notes.add(s.truncated + ' · 直近の PR ' + limit + '件のみ')
       errors.push(...s.errors)
-      board.failures.push(...errors.map((msg) => machine + ' · ' + t.name + ' · ' + msg))
+      rowFailures.push(...errors.map((msg) => machine + ' · ' + t.name + ' · ' + msg))
       const { target, ...decision } = classify(
         {
           name: basename(t.path),
@@ -434,6 +436,8 @@ export async function collect(config: Config, options: Options = {}) {
   )
   delegate(trees, rows)
   board.rows = rows
+  board.failures = [...rowFailures, ...board.failures]
+  board.rowFailures = rowFailures.length
   board.notes.push(...notes)
   board.collectedAt = now()
   return { ...board, targets, cache }
