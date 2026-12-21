@@ -250,7 +250,13 @@ test('画面から最後の発言を拾い、道具の呼び出しと入力欄�
     ["⏺ Bash(grep -e')' file)"],
     ['⏺ Bash(echo \\))'],
     ['⏺ sample - list_items (MCP)(query: `)`)'],
-    ['⏺ Bash(echo "it\'s)")']
+    ['⏺ Bash(echo "it\'s)")'],
+    ["⏺ Bash(grep -e'foo)' file)"],
+    ["⏺ Bash(echo 'foo)')"],
+    ["⏺ Bash(echo ') and", "  more')"],
+    ["⏺ Bash(sed -e's/a/)/' file)"],
+    ["⏺ Bash(echo 'a)')"],
+    ["⏺ Bash(echo '\\' ')')"]
   ])
     assert.equal(lastWords(['⏺ Starting checks.', ...call, '  ⎿  ok', '❯ ']), 'Starting checks.', call[0])
   for (const said of [
@@ -264,7 +270,14 @@ test('画面から最後の発言を拾い、道具の呼び出しと入力欄�
     "Bash(grep -e'(' file) finished. Retry?",
     'Bash(echo \\() finished. Retry?',
     'sample - list_items (MCP)(query: `(`) returned no rows. Retry?',
-    'Bash(echo "it\'s(") finished. Retry?'
+    'Bash(echo "it\'s(") finished. Retry?',
+    "Bash(grep -e'foo(' file) finished. Retry?",
+    "Read(l'équipe) is empty. Retry?",
+    "Read(the user's notes) can't be read. Retry?",
+    "Read(USER'S notes) is empty. Retry?",
+    "Bash(sed -e's/a/(/' file) finished. Retry?",
+    "Bash(echo 'a(') finished. Retry?",
+    "Bash(echo '\\') finished. Retry?"
   ])
     assert.equal(lastWords(['⏺ Starting checks.', '⏺ ' + said, '❯ ']), said)
   const choices = ['⏺ Starting checks.', '⏺ Here are the choices:', '', '- A', '- B', '', 'Which should I deploy?', '❯ ']

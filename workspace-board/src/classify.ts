@@ -49,8 +49,17 @@ const screens: (Pattern & { cause: Cause })[] = [
 const callHead = /^⏺ (?:[\w-]+(?=\()|[\w.-]+ - [\w.-]+ \(MCP\))/
 
 // The arguments of a call either close at the end of the line or are still open because the call wraps.
-// Parentheses inside quoted strings or escaped with a backslash do not count;
-// an apostrophe between two letters (user's) opens no string.
+// Parentheses inside quoted strings or escaped with a backslash do not count; as in the shell, a backslash
+// escapes nothing inside single quotes.
+// An apostrophe between two letters (user's) opens no string unless a quote that is not between letters
+// closes it later on the line, as in grep -e'foo)'.
+const inWord = (s: string, i: number) => /^\p{L}'\p{L}$/u.test(s.slice(i - 1, i + 2))
+function opensQuote(s: string, i: number) {
+  if (!inWord(s, i)) return true
+  for (let j = i + 1; j < s.length; j++) if (s[j] === "'" && !inWord(s, j)) return true
+  return false
+}
+
 function argumentsFillLine(rest: string) {
   if (!rest) return true
   if (rest[0] !== '(') return false
@@ -58,10 +67,10 @@ function argumentsFillLine(rest: string) {
   let quote = ''
   for (let i = 0; i < rest.length; i++) {
     const c = rest[i]
-    if (c === '\\') i++
+    if (c === '\\' && quote !== "'") i++
     else if (quote) {
       if (c === quote) quote = ''
-    } else if (c === '"' || c === '`' || (c === "'" && !/[a-z]'[a-z]/i.test(rest.slice(i - 1, i + 2)))) quote = c
+    } else if (c === '"' || c === '`' || (c === "'" && opensQuote(rest, i))) quote = c
     else if (c === '(') depth++
     else if (c === ')' && --depth === 0) return i === rest.length - 1
   }
