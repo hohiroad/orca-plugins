@@ -944,3 +944,27 @@ test('コメントと名前は、空白をそろえ、切る前の全体で比�
   assert.equal(await titled(long, long + 'b'), long)
   assert.equal(await titled('a  b', 'a  b'), undefined)
 })
+
+test('同じ branch の PR の持ち主が読めないときは、古い PR で代えずに取得失敗にする', async () => {
+  const merged = { ...pr, number: 1, state: 'MERGED' }
+  const scan = (list) => fixture({ 'pr list': list, 'pr view': { ...detail, mergeStateStatus: 'CLEAN', statusCheckRollup: [] } })
+    .get({ cleanup: 'tidy <name>' })
+  const unknown = await scan([merged, { ...pr, number: 2, headRepository: {} }])
+  assert.deepEqual(unknown.rows.map((r) => [r.cause, r.copyText]), unknown.rows.map(() => ['fetch-failed', undefined]))
+  assert.equal(unknown.failures.length, unknown.rows.length)
+  const fork = await scan([merged, { ...pr, number: 2, headRepository: { nameWithOwner: 'fork/app' } }])
+  assert.equal(fork.rows[0].pr, '#1 マージ済み')
+  const elsewhere = await scan([merged, { ...pr, number: 2, headRefName: 'other', headRepository: {} }])
+  assert.equal(elsewhere.rows[0].pr, '#1 マージ済み')
+})
+
+test('長い名前でも、コメントとの比較は 500 字で打ち切らない', async () => {
+  const long = 'a'.repeat(500)
+  const b = await fixture({ 'worktree ps': ok({ worktrees: [{ ...work, displayName: long, comment: long + 'b' }] }) }).get()
+  assert.equal(b.rows[0].title, 'a'.repeat(100))
+})
+
+test('空白だけの表示名なら、フォルダの名前を使う', async () => {
+  const b = await fixture({ 'worktree ps': ok({ worktrees: [{ ...work, displayName: '   ' }] }) }).get()
+  assert.equal(b.rows[0].name, 'topic-coord')
+})

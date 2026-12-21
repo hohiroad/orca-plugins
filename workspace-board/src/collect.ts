@@ -43,11 +43,13 @@ const limit = 300
 const titleLimit = 100
 // Agent titles that only say which step a worker is on name no work.
 const stepTitle = /^(?:worker-|executor r\d)|^[A-Z][a-z]+(?: (?:the|your|this))?(?: (?:task|worker))? (?:task|instructions|worker|title)s?$/
-function workTitle(w: any, name: string) {
+const plain = (s: string) => s.replace(/\s+/g, ' ').replace(/[\x00-\x1f\x7f-\x9f]/g, '').trim()
+function workTitle(w: any, rawName: string) {
+  const name = plain(rawName)
   const candidates = [w.comment, ...(w.agents ?? []).flatMap((a: any) => [a?.taskTitle, a?.conversationName])]
   for (const value of candidates) {
     if (typeof value !== 'string') continue
-    const whole = clean(value.replace(/\s+/g, ' ')).trim()
+    const whole = plain(value)
     const title = whole.slice(0, titleLimit)
     if (value === w.comment && whole) return whole === name ? undefined : title
     if (whole && whole !== name && !stepTitle.test(title)) return title
@@ -170,12 +172,13 @@ function github(run: Runner, slugCache?: Map<string, string>) {
   async function lookup(repo: string, branch: string, s: Sources) {
     const items = await list(repo.toLowerCase())
     if (items.length >= limit) s.truncated = repo.toLowerCase()
-    const match = items.find(
-      (item) =>
-        item.headRefName === branch &&
-        typeof item.headRepository?.nameWithOwner === 'string' &&
-        item.headRepository.nameWithOwner.toLowerCase() === repo.toLowerCase()
-    )
+    // A PR on this branch whose head repository is unknown could be this row's, so an older PR must not stand in for it.
+    const match = items.find((item) => {
+      if (item.headRefName !== branch) return false
+      const owner = item.headRepository?.nameWithOwner
+      requireData(typeof owner === 'string')
+      return owner.toLowerCase() === repo.toLowerCase()
+    })
     if (!match) return
     const end = Date.parse(match.state === 'MERGED' ? match.mergedAt : match.closedAt)
     requireData(match.state === 'OPEN' || Number.isFinite(end))
@@ -273,14 +276,15 @@ export async function collect(config: Config, options: Options = {}) {
             : id.startsWith('folder:')
               ? id
               : 'id:' + id
-        const name = clean(((typeof w.displayName === 'string' && w.displayName) || basename(w.path)).replace(/\s+/g, ' ')).trim()
+        const rawName = (typeof w.displayName === 'string' && plain(w.displayName) && w.displayName) || basename(w.path)
+        const name = clean(plain(rawName))
         trees.push({
           id,
           selector,
           path: w.path,
           env,
           name,
-          title: workTitle(w, name),
+          title: workTitle(w, rawName),
           parent: typeof w.parentWorktreeId === 'string' && w.parentWorktreeId ? w.parentWorktreeId : undefined,
           repoId: typeof w.repoId === 'string' ? w.repoId : undefined,
           repo: typeof w.repo === 'string' ? w.repo : '',
