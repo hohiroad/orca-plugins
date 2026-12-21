@@ -14,8 +14,7 @@ export function printBoard(board, write = console.log) {
         machine: index ? 'paired-' + index : 'local',
         total: rows.length,
         states: count('state'),
-        rules: count('rule'),
-        failures: board.failures.filter((msg) => msg.startsWith(machine + ' · ')).length
+        rules: count('rule')
       })
     )
   }
@@ -23,12 +22,14 @@ export function printBoard(board, write = console.log) {
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  let raw = {}
+  let config
   try {
-    if (process.argv[2]) raw = JSON.parse(await readFile(process.argv[2], 'utf8'))
+    const raw = process.argv[2] ? JSON.parse(await readFile(process.argv[2], 'utf8')) : {}
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw Error('settings')
+    config = settings(raw)
   } catch {
     console.error('設定ファイルを読めませんでした')
     process.exit(1)
   }
-  printBoard(await collect(settings(raw)))
+  printBoard(await collect(config))
 }

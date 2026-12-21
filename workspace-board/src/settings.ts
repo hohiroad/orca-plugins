@@ -7,6 +7,7 @@ export const environmentName = (s: unknown): s is string =>
   s.trim() === s &&
   s !== 'local' &&
   !s.startsWith('-') &&
+  !s.includes(' · ') &&
   !/[\x00-\x1f\x7f-\x9f]/.test(s)
 const sshAlias = (s: unknown): s is string =>
   typeof s === 'string' && /^[a-zA-Z0-9_][\w.-]{0,127}$/.test(s) && s !== 'local'

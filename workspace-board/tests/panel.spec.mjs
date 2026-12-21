@@ -398,12 +398,13 @@ test('機械の名前に区切りの文字が入っていても、一覧の失�
   assert.deepEqual(f.elements('aside').map((e) => e.textContent), ['Dev · Box · 一覧 アクセス拒否'])
 })
 
-test('機械の名前が行の「機械 · 名前」と同じ形でも、一覧の失敗を行の失敗と取り違えない', async () => {
+test('一覧の失敗は、行の失敗の数で分けて全体の失敗として出し、区切りを含む環境名は受け付けない', async () => {
   const f = await setup()
   const w = { worktreeId: 'key-a', path: '/home/dev/work/item0', isMainWorktree: true }
   const run = async (_, a) => (a.includes('--environment') ? { ok: false } : { ok: true, result: { worktrees: [w] } })
-  const b = await collect(settings({ environments: '["local · item0"]' }), { folder: async () => true, run })
-  assert.deepEqual([b.rowFailures, b.failures], [0, ['local · item0 · 一覧 アクセス拒否']])
+  assert.deepEqual(settings({ environments: '["local · item0"]' }).failures, ['設定 · environments が無効です'])
+  const b = await collect(settings({ environments: '["dev-box"]' }), { folder: async () => true, run })
+  assert.deepEqual([b.rowFailures, b.failures], [0, ['dev-box · 一覧 アクセス拒否']])
   f.receive({ ...b, workerId: 'first', generation: 4 })
   assert.match(f.text(), /読めた範囲には、あなた待ちの workspace はありません/)
   assert.equal(f.elements('aside').length, 1)

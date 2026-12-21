@@ -47,9 +47,10 @@ function workTitle(w: any, name: string) {
   const candidates = [w.comment, ...(w.agents ?? []).flatMap((a: any) => [a?.taskTitle, a?.conversationName])]
   for (const value of candidates) {
     if (typeof value !== 'string') continue
-    const title = clean(value.replace(/\s+/g, ' ')).slice(0, titleLimit)
-    if (value === w.comment && title) return title === name ? undefined : title
-    if (title && title !== name && !stepTitle.test(title)) return title
+    const whole = clean(value.replace(/\s+/g, ' ')).trim()
+    const title = whole.slice(0, titleLimit)
+    if (value === w.comment && whole) return whole === name ? undefined : title
+    if (whole && whole !== name && !stepTitle.test(title)) return title
   }
 }
 const validNumber = (n: any) => Number.isSafeInteger(n) && n > 0
@@ -272,7 +273,7 @@ export async function collect(config: Config, options: Options = {}) {
             : id.startsWith('folder:')
               ? id
               : 'id:' + id
-        const name = clean((typeof w.displayName === 'string' && w.displayName) || basename(w.path))
+        const name = clean(((typeof w.displayName === 'string' && w.displayName) || basename(w.path)).replace(/\s+/g, ' ')).trim()
         trees.push({
           id,
           selector,

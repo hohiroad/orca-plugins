@@ -914,13 +914,33 @@ test('once は設定ファイルを読めないとき、中身を出さずに失
   const dir = await mkdtemp(join(tmpdir(), 'wb-once-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const file = join(dir, 'settings.json')
-  await writeFile(file, '{"sshHosts":"PRIVATE_MARKER",}')
   const once = new URL('../once.mjs', import.meta.url).pathname
-  const result = (() => {
-    try { execFileSync(process.execPath, [once, file], { encoding: 'utf8', stdio: 'pipe' }); return null }
-    catch (error) { return error }
-  })()
-  assert.equal(result?.status, 1)
-  assert.doesNotMatch(result.stdout + result.stderr, /PRIVATE_MARKER/)
-  assert.match(result.stderr, /設定ファイルを読めませんでした/)
+  for (const text of ['{"sshHosts":"PRIVATE_MARKER",}', 'null', '["PRIVATE_MARKER"]']) {
+    await writeFile(file, text)
+    const result = (() => {
+      try { execFileSync(process.execPath, [once, file], { encoding: 'utf8', stdio: 'pipe' }); return null }
+      catch (error) { return error }
+    })()
+    assert.equal(result?.status, 1, text)
+    assert.equal(result.stdout, '')
+    assert.equal(result.stderr.trim(), '設定ファイルを読めませんでした')
+  }
+})
+
+test('once は失敗を機械ごとに推し量らず、全体の件数だけを出す', async () => {
+  const run = async (_, a) => (a.includes('--environment') ? { ok: false } : { ok: true, result: { worktrees: [] } })
+  const board = await collect(settings({ environments: '["dev-box"]' }), { run })
+  const { printBoard } = await import('../once.mjs')
+  const lines = []
+  printBoard(board, (line) => lines.push(JSON.parse(line)))
+  assert.deepEqual(lines.map((l) => l.failures), [undefined, undefined, 1])
+})
+
+test('コメントと名前は、空白をそろえ、切る前の全体で比べる', async () => {
+  const titled = (displayName, comment) => fixture({ 'worktree ps': ok({ worktrees: [{ ...work, displayName, comment }] }) })
+    .get().then((b) => b.rows[0].title)
+  const long = 'a'.repeat(100)
+  assert.equal(await titled(long + 'b', long + 'b'), undefined)
+  assert.equal(await titled(long, long + 'b'), long)
+  assert.equal(await titled('a  b', 'a  b'), undefined)
 })

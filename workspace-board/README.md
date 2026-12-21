@@ -40,7 +40,7 @@ Use plugin settings in Orca. Array and object fields take JSON text.
 
 | Key | Default | Purpose |
 | --- | --- | --- |
-| `environments` | `[]` | Discover omitted hosts automatically, or specify names such as `["dev-box"]`. Local is always included. Names can contain spaces and parentheses. Blank JSON settings use their defaults. |
+| `environments` | `[]` | Discover omitted hosts automatically, or specify names such as `["dev-box"]`. Local is always included. Names can contain spaces and parentheses, but not ` · `, which the board uses to separate the machine from the message. Blank JSON settings use their defaults. |
 | `sshHosts` | `{}` | Map a paired environment to a trusted SSH alias, e.g. `{"dev-box":"dev-ssh"}`. |
 | `ledgerPath` | empty | Opt in with an absolute or home-relative path such as `~/notes/<name>/ledger.md`. Use a dedicated trusted directory. |
 | `ledgerName` | `^(.+)$` | First regex capture from the folder name. For example `^(.+)-coord$` extracts topic from topic-coord. Use letters, digits, dots, underscores or hyphens. |
@@ -61,7 +61,7 @@ To run one full scan without loading the plugin, use Node 24 or later from the r
 node workspace-board/once.mjs
 ```
 
-Optionally pass a private JSON file path as the first argument with the settings above. Keep that file outside the repository. The script prints anonymized machine, state, rule and failure counts. It omits assistant messages and does not navigate or copy.
+Optionally pass a private JSON file path as the first argument with the settings above. Keep that file outside the repository. The script prints anonymized per-machine state and rule counts, and the total failure and note counts. It omits assistant messages and does not navigate or copy.
 
 ## Limitations
 
