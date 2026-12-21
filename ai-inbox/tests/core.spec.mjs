@@ -1382,6 +1382,8 @@ test('orca-cli-bridge: a failed CLI keeps its error code even when its output is
     assert.equal((await showPairedTerminal({ environment: 'dev-box', terminalId: 'term_r' })).gone, false)
     const cut = await showPairedTerminal({ environment: 'dev-box', terminalId: 'term_r' }, async () => '{"ok":false,"error":{"code":"terminal_not_found"')
     assert.equal(cut.gone, false)
+    const notFailed = await showPairedTerminal({ environment: 'dev-box', terminalId: 'term_r' }, async () => JSON.stringify({ ok: true, error: { code: 'terminal_not_found' } }))
+    assert.equal(notFailed.gone, false)
     // A send that fails without a word does not repeat its command line, which holds the reply.
     await fs.writeFile(fake, `#!/usr/bin/env node\nprocess.exit(1)\n`, { mode: 0o755 })
     const silent = await sendViaPairedCli({ environment: 'dev-box', terminalId: 'term_r', text: 'PRIVATE_REPLY' })

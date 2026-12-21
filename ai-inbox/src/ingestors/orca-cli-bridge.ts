@@ -390,7 +390,8 @@ export interface PairedTerminalInfo {
  */
 function cliErrorCode(raw: string): string | undefined {
   const parsed = parseJsonSafe(raw.trim())
-  const error = parsed?.error as Record<string, unknown> | undefined
+  if (parsed?.ok !== false) return undefined
+  const error = parsed.error as Record<string, unknown> | undefined
   return typeof error?.code === 'string' ? error.code : undefined
 }
 
