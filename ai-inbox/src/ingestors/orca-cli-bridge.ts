@@ -37,10 +37,7 @@ function resolveOrcaCandidates(): string[] {
 function formatExecError(err: unknown): string {
   if (!err || typeof err !== 'object') return String(err)
   const e = err as { message?: string; stderr?: string; stdout?: string; code?: string | number }
-  // The CLI's JSON error code goes first, so cutting a long message short never loses it.
-  const code = e.stdout ? cliErrorCode(e.stdout) : undefined
-  const lead = code ? JSON.stringify({ ok: false, error: { code } }) : undefined
-  const detail = [lead, e.stderr?.trim(), e.stdout?.trim()].filter(Boolean).join(' | ')
+  const detail = [e.stderr?.trim(), e.stdout?.trim()].filter(Boolean).join(' | ')
   if (detail) return detail.slice(0, 300)
   // Node's message repeats the command line, which holds the reply text; it is never shown or logged.
   const signal = (err as { signal?: unknown }).signal
@@ -400,13 +397,9 @@ function isGoneCode(code: unknown): boolean {
   return code === 'terminal_handle_stale' || code === 'terminal_not_found'
 }
 
-/** For the message shown only: a code that leads the text, as `formatExecError` puts it. */
-function shownErrorCode(raw: string): string | undefined {
-  return cliErrorCode(raw) ?? raw.trimStart().match(/^\{\s*"ok"\s*:\s*false\s*,\s*"error"\s*:\s*\{\s*"code"\s*:\s*"([A-Za-z0-9_.-]{1,60})"/)?.[1]
-}
-
-function describeCliFailure(raw: string, environment: string): string {
-  if (isGoneCode(shownErrorCode(raw))) {
+/** `code`: the CLI's own error code when the answer came with a failed run (`cliCode`). */
+function describeCliFailure(raw: string, environment: string, code?: unknown): string {
+  if (isGoneCode(code ?? cliErrorCode(raw))) {
     return `Terminal not found on ${environment} (it may have been closed).`
   }
   // The CLI prints its error as JSON on stdout; a failed exec folds that into the message.
@@ -442,8 +435,8 @@ export async function showPairedTerminal(
     const msg = err instanceof Error ? err.message : String(err)
     // Only the CLI's own answer says the terminal is gone; words in an error message (stderr
     // included) do not.
-    const gone = isGoneCode((err as { cliCode?: unknown } | null)?.cliCode)
-    return { found: false, gone, message: describeCliFailure(msg, target.environment) }
+    const cliCode = (err as { cliCode?: unknown } | null)?.cliCode
+    return { found: false, gone: isGoneCode(cliCode), message: describeCliFailure(msg, target.environment, cliCode) }
   }
 }
 
@@ -467,7 +460,7 @@ export async function listPairedTerminals(
     ])
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
-    return { ok: false, message: describeCliFailure(msg, target.environment) }
+    return { ok: false, message: describeCliFailure(msg, target.environment, (err as { cliCode?: unknown } | null)?.cliCode) }
   }
   const listed = parseJsonSafe(terminalOut)
   const result = listed?.result as Record<string, unknown> | undefined
@@ -485,12 +478,12 @@ export async function listPairedTerminals(
   const agentsComplete = agentParsed?.ok === true && Array.isArray(agentResult?.agents) && agentResult.truncated !== true
   const agentPanes = new Set(
     (agentsComplete ? (agentResult!.agents as Record<string, unknown>[]) : [])
-      .filter((a) => a.kind === 'terminal' && typeof a.paneKey === 'string')
+      .filter((a) => a !== null && typeof a === 'object' && a.kind === 'terminal' && typeof a.paneKey === 'string')
       .map((a) => a.paneKey as string)
   )
   const terminals: TerminalCandidate[] = []
-  for (const t of result.terminals as Record<string, unknown>[]) {
-    if (typeof t.handle !== 'string' || t.writable === false) continue
+  for (const t of result.terminals as (Record<string, unknown> | null)[]) {
+    if (!t || typeof t !== 'object' || typeof t.handle !== 'string' || t.writable === false) continue
     const title = typeof t.title === 'string' && t.title.trim() ? t.title.trim() : undefined
     terminals.push({
       terminalId: t.handle,
@@ -537,7 +530,7 @@ export async function sendViaPairedCli(
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
     if (msg.includes('"ok": false') || msg.includes('terminal_handle_stale')) {
-      return { ok: false, message: describeCliFailure(msg, target.environment) }
+      return { ok: false, message: describeCliFailure(msg, target.environment, (err as { cliCode?: unknown } | null)?.cliCode) }
     }
     // A timeout or a lost reply does not tell us whether the text was typed.
     return {

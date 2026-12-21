@@ -1382,6 +1382,7 @@ test('orca-cli-bridge: a failed CLI keeps its error code even when its output is
     assert.equal((await showPairedTerminal({ environment: 'dev-box', terminalId: 'term_r' })).gone, false)
     const cut = await showPairedTerminal({ environment: 'dev-box', terminalId: 'term_r' }, async () => '{"ok":false,"error":{"code":"terminal_not_found"')
     assert.equal(cut.gone, false)
+    assert.doesNotMatch(cut.message, /not found/)
     const notFailed = await showPairedTerminal({ environment: 'dev-box', terminalId: 'term_r' }, async () => JSON.stringify({ ok: true, error: { code: 'terminal_not_found' } }))
     assert.equal(notFailed.gone, false)
     // A send that fails without a word does not repeat its command line, which holds the reply.
@@ -1472,6 +1473,14 @@ test('orca-cli-bridge: lists a paired workspace\'s writable terminals and marks 
   )
   assert.deepEqual(cutShort.terminals.map((t) => t.agent), [false, false])
   assert.equal(suggestReplyTerminal(undefined, cutShort.terminals), undefined)
+
+  // Odd entries are skipped, not a crash.
+  const odd = await listPairedTerminals({ environment: 'dev-box', worktreeSelector: 'w' }, async (args) =>
+    args[0] === 'agent'
+      ? JSON.stringify({ ok: true, result: { agents: [null] } })
+      : JSON.stringify({ ok: true, result: { terminals: [null, { handle: 'term_a', tabId: 't', leafId: 'l' }] } })
+  )
+  assert.deepEqual(odd, { ok: true, terminals: [{ terminalId: 'term_a', agent: false }] })
 
   const truncated = await listPairedTerminals({ environment: 'dev-box', worktreeSelector: 'w' }, async () =>
     JSON.stringify({ ok: true, result: { terminals: [], truncated: true } })
@@ -2567,6 +2576,11 @@ if (args.join(' ') === 'terminal show --terminal term_here --json') {
     // Outside an Orca terminal nothing is asked, and a title needs a terminal.
     assert.equal((await send(['--terminal', 'term_here'], {})).terminalTitle, undefined)
     assert.equal((await send(['--terminal-title', 'lead'], {})).terminalTitle, undefined)
+
+    // A `]]` in a title, the note's title or a tag does not end the marker early.
+    const { stdout: markerOut } = await execFileAsync(process.execPath, [cliPath, '--marker', '--title', 'Q ]] x', '--tags', 'a,b]', '--terminal', 'term_7', '--terminal-title', '[agent [lead]]', '--cwd', tmpDir], { timeout: 5000 })
+    const marked = extractTerminalMarkers([markerOut.split('\n')[0]])
+    assert.deepEqual(marked.map((n) => [n.title, n.terminalTitle, n.tags]), [['Q ]] x', '[agent [lead]]', ['a', 'b]']]])
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true })
   }

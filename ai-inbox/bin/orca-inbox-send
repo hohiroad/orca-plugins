@@ -148,6 +148,15 @@ function lookupTerminalTitle(terminalId) {
   }
 }
 
+/**
+ * The note as marker JSON. A `]` inside a string (a terminal title such as `[agent [lead]]`) is
+ * written as `\\u005d`, so the `]]` that ends the marker is never read inside a value; the `]` of the
+ * tags array stays as it is.
+ */
+function markerJson(payload) {
+  return JSON.stringify(payload).replace(/"(?:[^"\\]|\\.)*"/g, (str) => str.replace(/\]/g, '\\u005d'))
+}
+
 async function readStdin() {
   const chunks = []
   for await (const chunk of process.stdin) {
@@ -219,7 +228,7 @@ async function main() {
   const receipt = { ok: true, transports: [], note: payload }
 
   if (opts.marker) {
-    process.stdout.write(`[[ORCA_NOTE:${JSON.stringify(payload)}]]\n`)
+    process.stdout.write(`[[ORCA_NOTE:${markerJson(payload)}]]\n`)
     receipt.transports.push({ kind: 'marker', ok: true })
   }
 
