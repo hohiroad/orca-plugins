@@ -1247,6 +1247,23 @@ test('reply route: a line that names a new terminal moves the note there, and a 
   assert.deepEqual([followed[0].read, followed[0].terminalId, followed[0].terminalTitle], [true, 'term_live', 'ops'])
   // A replayed line (not newer than the newest seen) does not.
   assert.equal(ingest({ ...line, createdAt: 100 }, followed)[0].terminalId, 'term_live')
+
+  // The terminal's workspace comes with it, and an older line read again takes neither back.
+  const B = { ...L, id: 'b', name: 'b', path: '/home/dev/work/b' }
+  const R = { ...L, id: 'r', name: 'r', path: '/home/dev/work/r', hostId: 'runtime:dev-box', environment: 'dev-box', worktreeSelector: 'id:r' }
+  for (const [there, route] of [[B, 'local'], [R, 'paired']]) {
+    for (const read of [true, false]) {
+      const ingestIn = (raw, prev = []) => upsertNote(prev, enrichNoteWithWorkspace(parseRawNoteObject(raw, { source: 'file' }), [L, there]), 20, (now += 10)).notes
+      const inA = { title: 'Q', dedupeKey: `q-${there.id}-${read}`, read, createdAt: 100, terminalId: 'term_a', workspacePath: L.path }
+      const inB = { ...inA, createdAt: 101, terminalId: 'term_b', workspacePath: there.path }
+      let notes = ingestIn(inB, ingestIn(inA))
+      for (const step of ['moved', 'replayed']) {
+        const got = resolveReplyRoute(notes[0], [L, there])
+        assert.deepEqual([got.terminalId, got.route, got.workspaceName], ['term_b', route, there.name], `${there.id} read=${read} ${step}`)
+        notes = ingestIn(inA, notes)
+      }
+    }
+  }
 })
 
 test('orca-cli-bridge: sends a reply to a paired terminal once and reports stale handles', async () => {

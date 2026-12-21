@@ -19,6 +19,8 @@ const MAX_BODY_LEN = 4000
 const MAX_TAGS = 8
 const MAX_TAG_LEN = 32
 const MAX_TERMINAL_TITLE_LEN = 1000
+/** Where the note's terminal is, besides the terminal itself; the panel offers that workspace's terminals. */
+const PLACE_FIELDS = ['hostId', 'hostLabel', 'workspaceId', 'workspaceName', 'workspacePath', 'branch'] as const
 const TITLE_DEDUPE_WINDOW_MS = 24 * 60 * 60 * 1000
 
 function cleanString(value: unknown, maxLen: number): string | undefined {
@@ -331,20 +333,37 @@ export function upsertNote(
       candidate.terminalId !== prev.movedFrom &&
       (prev.terminalId !== candidate.terminalId ||
         (candidate.terminalTitle !== undefined && prev.terminalTitle !== candidate.terminalTitle))
-    const withTerminal = (note: InboxNote): InboxNote => {
-      if (!newTerminal) return note
-      const next = { ...note, terminalId: candidate.terminalId }
-      if (prev.terminalId !== candidate.terminalId) {
-        delete next.terminalTitle
-        delete next.movedFrom
+    const movesTerminal = newTerminal && prev.terminalId !== candidate.terminalId
+    // A terminal's place comes with it: from a line that names the note's terminal (or a new one), or,
+    // for a note without a terminal, a line without one. A replayed line, or one naming the closed
+    // terminal the note was moved from, leaves both as they are.
+    const takesPlace =
+      !replayed &&
+      (candidate.terminalId === undefined ? prev.terminalId === undefined : newTerminal || candidate.terminalId === prev.terminalId)
+    const placeChanged = takesPlace && PLACE_FIELDS.some((key) => candidate[key] !== undefined && candidate[key] !== prev[key])
+    const withDestination = (note: InboxNote): InboxNote => {
+      const next = { ...note }
+      if (takesPlace) {
+        for (const key of PLACE_FIELDS) {
+          if (candidate[key] !== undefined) next[key] = candidate[key]
+          // A new terminal's place is the new line's alone, not mixed with the old terminal's.
+          else if (movesTerminal) delete next[key]
+        }
       }
-      if (candidate.terminalTitle !== undefined) next.terminalTitle = candidate.terminalTitle
+      if (newTerminal) {
+        next.terminalId = candidate.terminalId
+        if (movesTerminal) {
+          delete next.terminalTitle
+          delete next.movedFrom
+        }
+        if (candidate.terminalTitle !== undefined) next.terminalTitle = candidate.terminalTitle
+      }
       return next
     }
     const contentChanged =
       !sameText ||
       prev.level !== candidate.level ||
-      (candidate.workspaceId !== undefined && prev.workspaceId !== candidate.workspaceId) ||
+      placeChanged ||
       newTerminal ||
       (candidate.filePath !== undefined && prev.filePath !== candidate.filePath)
 
@@ -359,10 +378,10 @@ export function upsertNote(
     if (!contentChanged && !reopen) return unchanged(prev.read ? 'suppressed_read' : 'deduplicated')
 
     // If the user already read this note and only metadata/minor text arrived without reopen, keep it
-    // read; a reply still goes to the terminal the sender's line now names.
+    // read; a reply still goes to the terminal (and its place) the sender's line now names.
     if (prev.read && sameText && !reopen) {
-      if (!newTerminal) return unchanged('suppressed_read')
-      const next = replaceAt(existing, matchIdx, withTerminal({ ...prev, lastSentAt, updatedAt: now }))
+      if (!newTerminal && !placeChanged) return unchanged('suppressed_read')
+      const next = replaceAt(existing, matchIdx, withDestination({ ...prev, lastSentAt, updatedAt: now }))
       return { notes: next, added: null, updated: true, outcome: 'suppressed_read', existingId: prev.id }
     }
 
@@ -378,17 +397,11 @@ export function upsertNote(
     }
     if (lastSentAt !== undefined) merged.lastSentAt = lastSentAt
     if (candidate.dedupeKey !== undefined) merged.dedupeKey = candidate.dedupeKey
-    if (candidate.hostId !== undefined) merged.hostId = candidate.hostId
-    if (candidate.hostLabel !== undefined) merged.hostLabel = candidate.hostLabel
-    if (candidate.workspaceId !== undefined) merged.workspaceId = candidate.workspaceId
-    if (candidate.workspaceName !== undefined) merged.workspaceName = candidate.workspaceName
-    if (candidate.workspacePath !== undefined) merged.workspacePath = candidate.workspacePath
-    if (candidate.branch !== undefined) merged.branch = candidate.branch
     if (candidate.filePath !== undefined) merged.filePath = candidate.filePath
     if (candidate.agent !== undefined) merged.agent = candidate.agent
 
     const next = [...existing]
-    next[matchIdx] = withTerminal(merged)
+    next[matchIdx] = withDestination(merged)
     return {
       notes: pruneNotes(next, maxItems),
       added: null,
