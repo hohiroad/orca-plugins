@@ -29,10 +29,13 @@ try:
   if not (stat.S_ISREG(mode) if i==len(parts)-1 else stat.S_ISDIR(mode)): raise ValueError()
   fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=fd)
  info=os.fstat(fd)
- start=max(0,info.st_size-65537)
+ n=min(info.st_size,65537)
+ start=info.st_size-n
  os.lseek(fd,start,0)
- lines=[x for x in os.read(fd,65537).decode("utf8","replace").splitlines()[1 if start else 0:] if x.strip()][-8:]
- print(json.dumps(dict(lines=[x[:500] for x in lines],long=any(len(x)>500 for x in lines),cut=start>0,mtime=info.st_mtime*1000)))
+ lines=[x[:-1] if x.endswith("\r") else x for x in os.read(fd,n).decode("utf8","replace").split("\n")]
+ lines=[x for x in lines[1 if start else 0:] if x.strip()]
+ recent=lines[-8:]
+ print(json.dumps(dict(lines=[x[:500] for x in recent],long=any(len(x)>500 for x in recent) or (start>0 and len(lines)<8),cut=start>0,mtime=info.st_mtime*1000)))
 except FileNotFoundError: print(json.dumps(dict(missing=True)))
 except Exception: print(json.dumps(dict(failed=True)))`
 
@@ -54,8 +57,14 @@ async function local(template: string, name: string) {
       const buffer = Buffer.alloc(Math.min(info.size, 65537))
       const start = info.size - buffer.length
       const { bytesRead } = await file.read(buffer, 0, buffer.length, start)
-      const lines = buffer.toString('utf8', 0, bytesRead).split(/\r?\n/)
-      return { mtime: info.mtimeMs, lines: start ? lines.slice(1) : lines, cut: start > 0 }
+      const lines = buffer.toString('utf8', 0, bytesRead).split(/\r?\n/).slice(start ? 1 : 0).filter((s) => s.trim())
+      const recent = lines.slice(-8)
+      return {
+        mtime: info.mtimeMs,
+        lines: recent,
+        long: recent.some((s) => s.length > lineLimit) || (start > 0 && lines.length < 8),
+        cut: start > 0
+      }
     } finally {
       await file.close()
     }
@@ -106,15 +115,15 @@ export async function ledger(
     !Number.isFinite(new Date(data.mtime).getTime())
   )
     throw Error('parse')
-  const recent = data.lines.filter((s: string) => clean(s)).slice(-8)
-  const lines = recent.map(clean)
-  // A line cut at the length limit could end differently, so it never marks the work closed.
-  const long = data.long === true || recent.some((s: string) => s.length > lineLimit)
-  // A ledger whose only line is longer than the read window still shows when it was last written.
+  // Both readers send the last eight nonempty lines. "long" means one of them is longer than the limit, or the
+  // window starts inside the file with fewer than eight lines, so a line before it is unknown; either way the
+  // ledger never marks the work closed. "cut" keeps the update time of a ledger whose lines are all longer
+  // than the window.
+  const lines = data.lines.slice(-8).map((s: string) => clean(s) || '…')
   if (lines.length || data.cut === true)
     return {
       mtime: data.mtime,
       last: lines.at(-1) ?? '（長い行）',
-      closed: !long && config.closed?.test(lines.join('\n'))
+      closed: data.long !== true && config.closed?.test(lines.join('\n'))
     }
 }

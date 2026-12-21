@@ -1009,18 +1009,33 @@ test('台帳の読み取り範囲の先頭で切れた行は、終わりの判�
   const raw = { ledgerPath: root + '/<name>/ledger.md', ledgerName: '^(.+)-coord$', ledgerClosed: '^Closed$',
     sshHosts: '{"dev-box":"dev-ssh"}' }
   const f = fixture({ ssh: (_args, options) => JSON.parse(execFileSync('python3', ['-c', remoteLedgerReader], { input: options.input })) })
-  for (const [data, cause] of [
+  for (const [data, cause, reason = /./, extra = {}] of [
     ['Not Closed' + '\n'.repeat(65530), 'ledger-fresh'],
-    ['x\nClosed' + '\n'.repeat(65530), 'ledger-closed'],
+    ['x\nClosed' + '\n'.repeat(65530), 'ledger-fresh'],
     ['Closed' + '\n'.repeat(65530), 'ledger-closed'],
+    ['Closed' + '\n'.repeat(65531), 'ledger-closed'],
     ['Closed' + ' '.repeat(494) + '\nx', 'ledger-closed'],
     ['Closed' + ' '.repeat(493) + 'pending', 'ledger-fresh'],
     ['Closed' + ' '.repeat(494) + 'pending', 'ledger-fresh'],
+    ['Closed\n' + ' '.repeat(500) + 'pending', 'ledger-fresh'],
+    [' '.repeat(500) + 'pending', 'ledger-fresh', /…/],
     ['x'.repeat(65537), 'ledger-fresh'],
-    ['x'.repeat(65538), 'ledger-fresh']
+    ['x'.repeat(65538), 'ledger-fresh', /（長い行）/],
+    ['x'.repeat(65538), 'ledger-fresh', /（長い行）/, { ledgerClosed: '^$' }],
+    ['x'.repeat(65538) + '\nClosed', 'ledger-fresh'],
+    ['Closed\n' + (' '.repeat(500) + 'working\n').repeat(8), 'ledger-fresh', /…/],
+    ['Closed\rpending\r\n', 'ledger-fresh'],
+    ['x\r\nClosed\r\n', 'ledger-closed'],
+    ['Closed' + ' '.repeat(494) + '\r\n', 'ledger-closed']
   ]) {
     await writeFile(path, data)
-    const board = await f.get(raw)
-    assert.deepEqual(board.rows.map((r) => r.cause), [cause, cause], JSON.stringify(data.slice(0, 12)) + data.length)
+    const board = await f.get({ ...raw, ...extra })
+    const label = JSON.stringify(data.slice(0, 12)) + data.length
+    assert.deepEqual(board.rows.map((r) => r.cause), [cause, cause], label)
+    for (const row of board.rows) assert.match(row.reason, reason, label)
+  }
+  for (const bad of [{ long: 'yes' }, { cut: 'yes' }]) {
+    f.responses.ssh = { lines: ['ready'], mtime: 1000, ...bad }
+    assert.match((await f.get(raw)).failures.join(), /台帳/)
   }
 })
