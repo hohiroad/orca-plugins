@@ -1391,6 +1391,13 @@ test('orca-cli-bridge: a failed CLI keeps its error code even when its output is
     const silent = await sendViaPairedCli({ environment: 'dev-box', terminalId: 'term_r', text: 'PRIVATE_REPLY' })
     assert.equal(silent.ok, false)
     assert.doesNotMatch(silent.message, /PRIVATE_REPLY|--text/)
+    // A refusal on one line reads the same as one spread over lines.
+    for (const spaces of [0, 2]) {
+      const refused = await sendViaPairedCli({ environment: 'dev-box', terminalId: 'term_r', text: 'x' }, async () => {
+        throw Object.assign(new Error(JSON.stringify({ ok: false, error: { code: 'terminal_not_found' } }, null, spaces)), { cliCode: 'terminal_not_found' })
+      })
+      assert.match(refused.message, /Terminal not found on dev-box/)
+    }
   } finally {
     if (saved === undefined) delete process.env.ORCA_CLI_COMMAND
     else process.env.ORCA_CLI_COMMAND = saved

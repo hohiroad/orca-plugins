@@ -1070,6 +1070,25 @@ test('a closed terminal with two terminals of its title suggests none, and sends
   assert.equal(res.snapshot?.notes.find((n) => n.id === note.id)?.terminalId, 'term_b')
 })
 
+test('a closed terminal never offers or sends to a terminal whose handle is not valid', async () => {
+  const { host, note } = await closedTerminalNote(
+    [{ id: 'bad handle', title: 'lead' }, { id: 'term_a', title: 'other' }],
+    ['bad handle', 'term_a'],
+    'lead'
+  )
+
+  const target = (await worker!.request('inbox.replyTarget', { id: note.id })) as ReplyTarget
+  assert.deepEqual(target.choices?.map((c) => c.terminalId), ['term_a'])
+  assert.equal(target.suggested, 'term_a')
+
+  // Refused before the workspace's terminals are listed again.
+  const listed = host.callsOf('terminal.list').length
+  const res = (await worker!.request('inbox.reply', { id: note.id, text: 'hi', terminalId: 'bad handle', chosen: true })) as ReplyResult
+  assert.equal(res.ok, false)
+  assert.equal(host.callsOf('terminal.list').length, listed)
+  assert.equal(host.callsOf('terminal.sendText').length, 0)
+})
+
 test('a closed terminal with nothing else open says so and sends nothing', async () => {
   const { host, note } = await closedTerminalNote([], [], 'lead')
 

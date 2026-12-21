@@ -529,8 +529,10 @@ export async function sendViaPairedCli(
     return { ok: false, message: describeCliFailure(stdout, target.environment, cliErrorCode(stdout)) }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
-    if (msg.includes('"ok": false') || msg.includes('terminal_handle_stale')) {
-      return { ok: false, message: describeCliFailure(msg, target.environment, (err as { cliCode?: unknown } | null)?.cliCode) }
+    const cliCode = (err as { cliCode?: unknown } | null)?.cliCode
+    // The CLI answered that it refused, so nothing was typed.
+    if (cliCode !== undefined || msg.includes('"ok": false') || msg.includes('terminal_handle_stale')) {
+      return { ok: false, message: describeCliFailure(msg, target.environment, cliCode) }
     }
     // A timeout or a lost reply does not tell us whether the text was typed.
     return {
