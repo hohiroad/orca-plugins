@@ -18,6 +18,7 @@ class Element {
   }
   replaceChildren(...items) {
     this.children = items
+    this.textContent = ''
   }
   querySelector(tag) {
     return this.all().find((c) => c.tag === tag)
@@ -101,7 +102,7 @@ async function setup() {
       .all()
       .map((c) => c.textContent)
       .join(' ')
-  return { board, calls, writes, elements, button, fold, label, text, doc, clipboard, receive }
+  return { board, calls, writes, elements, button, fold, label, text, doc, clipboard, receive, plugin, root }
 }
 test('あなた待ちだけを札で出し、ほかは原因ごとの件数に畳む', async () => {
   const f = await setup()
@@ -153,6 +154,7 @@ test('あなた待ちが無い・読めていない・一覧を読めないを�
   assert.match(f.text(), /読み込み中…/)
   f.receive({ ...f.board, generation: 7, rows: [], failures: [], rowFailures: 0 })
   assert.match(f.text(), /0 件があなた待ち/)
+  assert.doesNotMatch(f.text(), /workspace はありません/)
 })
 
 test('札は急ぎの頼みを先に並べ、頼みの言葉を原因から決める', async () => {
@@ -408,4 +410,92 @@ test('一覧の失敗は、行の失敗の数で分けて全体の失敗とし�
   f.receive({ ...b, workerId: 'first', generation: 4 })
   assert.match(f.text(), /読めた範囲には、あなた待ちの workspace はありません/)
   assert.equal(f.elements('aside').length, 1)
+})
+
+test('頼みの言葉・古い版・閉じた詳細と知らせの持ち越し', async () => {
+  const f = await setup()
+  const base = f.board.rows[3]
+  f.receive({ ...f.board, generation: 4, rows: [{ ...base, cause: 'no-checks', key: 'a' }, { ...base, cause: 'custom-waiting', key: 'b', name: 'b' }] })
+  assert.deepEqual(f.elements('article').map((c) => c.all().find((e) => e.className === 'ask').textContent), ['確かめる', '受け入れるか決める'])
+  f.receive({ ...f.board, generation: 2, rows: [] })
+  assert.equal(f.elements('article').length, 2)
+  f.receive({ ...f.board, generation: 5 })
+  f.button('詳細').onclick()
+  f.receive({ ...f.board, workerId: 'second', generation: 1 })
+  assert.ok(f.button('詳細') && !f.button('詳細を閉じる'))
+  f.button('詳細').onclick()
+  await f.button('コピー').onclick()
+  f.receive({ ...f.board, workerId: 'second', generation: 2, rows: [] })
+  f.receive({ ...f.board, workerId: 'second', generation: 3 })
+  assert.ok(f.button('詳細') && !f.button('詳細を閉じる'))
+  assert.doesNotMatch(f.text(), /コピーしました/)
+  const statuses = f.root.all().filter((e) => e.role === 'status')
+  assert.equal(statuses.length, 1 + f.elements('article').length)
+  f.fold('Actions の課金').onclick()
+  const sub = f.root.all().filter((e) => e.className === 'meta').map((e) => e.children[0])
+  assert.ok(sub.some((e) => e.textContent))
+  assert.deepEqual(sub.map((e) => e.title), sub.map((e) => e.textContent))
+})
+
+test('更新と移動に失敗したら、そう知らせて押し直せるようにする', async () => {
+  const f = await setup()
+  const request = f.plugin.request
+  let release
+  f.plugin.request = async (method, args) => {
+    if (method === 'board.refresh') {
+      await new Promise((resolve) => (release = resolve))
+      return { refreshing: false, generation: 3 }
+    }
+    return request(method, args)
+  }
+  const refresh = f.button('更新')
+  const pending = refresh.onclick()
+  assert.equal(refresh.disabled, true)
+  f.calls.length = 0
+  release()
+  await pending
+  assert.deepEqual(f.calls, [['board.get', {}]])
+  f.plugin.request = async () => { throw Error('gone') }
+  const again = f.button('更新')
+  await again.onclick()
+  assert.match(f.text(), /更新できませんでした/)
+  assert.equal(again.disabled, false)
+  await f.button('item3').onclick()
+  assert.match(f.text(), /ワークスペースを開けませんでした/)
+})
+
+test('コピーの写し方', async () => {
+  const f = await setup()
+  f.button('詳細').onclick()
+  f.clipboard.writeText = async () => { throw Error('blocked') }
+  await f.button('コピー').onclick()
+  assert.equal(f.elements('textarea').length, 1)
+  f.clipboard.writeText = async () => {}
+  await f.button('コピー').onclick()
+  assert.equal(f.elements('textarea').length, 0)
+  f.clipboard.writeText = async () => { throw Error('blocked') }
+  let seen
+  f.doc.execCommand = () => {
+    const field = f.elements('textarea')[0]
+    seen = [field.style.cssText, field.selected]
+    return true
+  }
+  await f.button('コピー').onclick()
+  assert.deepEqual(seen, ['position:fixed;left:-10000px', true])
+  assert.ok(f.elements('textarea').every((e) => e.removed))
+  assert.doesNotMatch(f.text(), /⌘C/)
+  assert.match(f.text(), /コピーしました/)
+  f.doc.execCommand = () => false
+  await f.button('コピー').onclick()
+  assert.equal(f.elements('textarea').filter((e) => !e.removed).length, 1)
+  f.button('詳細を閉じる').onclick()
+  assert.equal(f.elements('textarea').length, 0)
+})
+
+test('最初の読み込みに失敗したら、開き直すよう知らせる', async () => {
+  const root = new Element('main')
+  const doc = { createElement: (tag) => Object.assign(new Element(tag), { ownerDocument: doc }) }
+  mount(root, doc, { on: () => {}, request: async () => { throw Error('gone') } })
+  await tick()
+  assert.deepEqual(root.children.map((c) => c.textContent), ['パネルを開き直してください。'])
 })

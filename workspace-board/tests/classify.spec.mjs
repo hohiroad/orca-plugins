@@ -171,9 +171,39 @@ test('理由が重なったときは、規則の順で前のものを選ぶ', ()
   for (const [data, cause] of [
     [{ ...reused, prFailed: true }, 'after-merge'],
     [{ ...old, failed: true, unchecked: true }, 'ledger-old'],
-    [{ failed: true, unchecked: true }, 'fetch-failed']
+    [{ failed: true, unchecked: true }, 'fetch-failed'],
+    [{ agents: [{ ...agent, state: 'waiting' }], pr: { ...open, ci: 'red' } }, 'input'],
+    [{ agents: [{ ...agent, state: 'idle' }], ledger: { mtime: now, last: '作業中' } }, 'ledger-fresh'],
+    [{ agents: [{ ...agent, state: 'idle', tail: ['Continuing shortly'] }],
+      patterns: [{ regex: /Continuing/, state: 'Stopped', reason: '理由', next: '確認' }] }, 'five-hour']
   ])
     assert.equal(row(data).cause, cause, JSON.stringify(data))
+})
+
+test('同じ画面に複数の型が出たら、承認・利用上限・5 時間の順で選ぶ', () => {
+  const idle = { ...agent, state: 'idle', status: undefined }
+  for (const [tail, cause, next] of [
+    [['7d 100%', '❯ 1. Yes'], 'approval', /承認内容/],
+    [['Continuing shortly', 'usage limit'], 'usage-limit', /アカウント/],
+    [['Resume from summary', 'Do you want to proceed?'], 'resume', /1 か 2/]
+  ]) {
+    const r = row({ agents: [{ ...idle, tail }] })
+    assert.deepEqual([r.rule, r.cause], ['R1', cause], tail.join(' / '))
+    assert.match(r.next, next)
+  }
+})
+
+test('細かな表示と片付けの指定', () => {
+  assert.throws(() => checks('x'), /^Error: parse$/)
+  const merged = { ...open, state: 'MERGED' }
+  assert.equal(row({ pr: merged, cleanup: 'tidy <name>' }).copyText, "tidy 'topic'")
+  assert.equal(row({ name: '', pr: merged, cleanup: 'tidy <name>' }).copyText, undefined)
+  assert.match(row({ pr: { ...open, draft: true } }).pr, /下書き/)
+  assert.doesNotMatch(row({ pr: open }).pr, /下書き/)
+  const idle = { ...agent, state: 'idle', status: 'running', program: undefined }
+  const said = (address, words) => ({ ...idle, address, state: 'idle', tail: ['⏺ ' + words] })
+  const waiting = { ...said('term_w', '選んでください'), state: 'waiting' }
+  assert.equal(row({ agents: [said('term_a', '前の端末'), waiting] }).lastAssistantMessage, '選んでください')
 })
 
 test('working agents ignore only stopped patterns', () => {

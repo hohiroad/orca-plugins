@@ -609,7 +609,8 @@ test('oversize event skips external evidence', async (t) => {
   f.events['agent.status.changed']()
   t.mock.timers.tick(500)
   await tick()
-  assert.deepEqual([f.count('gh'), f.count('ssh')], [0, 0])
+  assert.deepEqual([f.count('gh'), f.count('ssh'), f.count('orca')], [0, 0, 0])
+  assert.deepEqual(await f.jump('0'), { ok: false, message: '移動先がありません。更新してください。' })
 })
 
 test('successful slug survives full scans', async (t) => {
@@ -724,4 +725,100 @@ test('読み取りの許可を外したら、行が無くても前の環境名�
     assert.equal(f.changes.length, 1)
     f.stop()
   }
+})
+
+test('壊れた依頼は受け付けず、移動先の無い鍵や曖昧な作業場所には移動しない', async (t) => {
+  const f = await setup(t)
+  for (const input of [null, 'x', 5, true, [], { extra: 1 }]) {
+    assert.throws(() => f.requests['board.get'](input), /Invalid request/, JSON.stringify(input))
+    assert.throws(() => f.requests['board.refresh'](input), /Invalid request/, JSON.stringify(input))
+  }
+  assert.deepEqual(await f.jump('9'), { ok: false, message: '移動先がありません。更新してください。' })
+  f.opts.workspaces = [{ ...local, id: 'other-1' }, { ...local, id: 'other-2' }]
+  f.calls.length = 0
+  assert.deepEqual(await f.jump('0'), { ok: false, message: 'ワークスペースを開けませんでした · リポジトリを特定できません' })
+  assert.deepEqual(f.calls.map(([name]) => name), ['workspace.list'])
+})
+
+test('結果を捨てたら移動先と前の収集も捨て、設定が読めない間は知らせで読み直さない', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const f = await setup(t)
+  const key = '0'
+  f.opts.settingsError = true
+  f.events.settings()
+  await tick()
+  assert.match(f.get().failures.join(), /設定/)
+  assert.deepEqual(await f.jump(key), { ok: false, message: '移動先がありません。更新してください。' })
+  f.calls.length = 0
+  f.events['agent.status.changed']()
+  t.mock.timers.tick(500)
+  await tick()
+  assert.equal(f.count('orca'), 0)
+  assert.match(f.get().failures.join(), /設定/)
+  f.opts.settingsError = false
+  f.events.settings()
+  await tick()
+  assert.equal(f.get().rows.length, 2)
+  f.api.grantedCapabilities = f.api.grantedCapabilities.filter((k) => k !== 'agent:read')
+  f.get()
+  f.api.grantedCapabilities.push('agent:read')
+  f.calls.length = 0
+  f.events['agent.status.changed']()
+  t.mock.timers.tick(500)
+  await tick()
+  assert.equal(f.count('orca'), 0)
+})
+
+test('知らせでの読み直しは次の全体の読み取りの時刻を動かさず、止めたら知らせも依頼も受けない', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const f = await setup(t, { settings: { environments: '["dev-box"]', interval: 60 } })
+  t.mock.timers.tick(50000)
+  f.events['agent.status.changed']()
+  t.mock.timers.tick(500)
+  await tick()
+  f.calls.length = 0
+  t.mock.timers.tick(9500)
+  await tick()
+  assert.equal(f.count('orca worktree ps'), 2)
+  f.calls.length = 0
+  t.mock.timers.tick(59000)
+  await tick()
+  assert.equal(f.count('orca worktree ps'), 0)
+  t.mock.timers.tick(1000)
+  await tick()
+  assert.equal(f.count('orca worktree ps'), 2)
+  f.calls.length = 0
+  t.mock.timers.tick(30000)
+  f.events.settings()
+  await tick()
+  assert.equal(f.count('orca worktree ps'), 2)
+  t.mock.timers.tick(59000)
+  await tick()
+  assert.equal(f.count('orca worktree ps'), 2)
+  f.events['agent.status.changed']()
+  f.stop()
+  f.calls.length = 0
+  t.mock.timers.tick(60000)
+  await tick()
+  assert.deepEqual(f.calls, [])
+  assert.equal(f.requests['board.get'], undefined)
+})
+
+test('設定を続けて変えたら、後の設定だけを使う', async (t) => {
+  const f = await setup(t)
+  const slow = Promise.withResolvers()
+  const get = f.api.settings.get
+  f.api.settings.get = () => slow.promise
+  f.events.settings()
+  f.api.settings.get = get
+  f.opts.settings = { environments: '[]' }
+  f.events.settings()
+  await tick()
+  slow.resolve({ environments: '["dev-box"]' })
+  await tick()
+  f.calls.length = 0
+  f.refresh()
+  await tick()
+  assert.equal(f.count('orca worktree ps --environment dev-box'), 0)
+  assert.equal(f.count('orca worktree ps'), 1)
 })

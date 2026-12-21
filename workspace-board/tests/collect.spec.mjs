@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, writeFile, symlink, rm, utimes } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, symlink, rm, utimes, chmod, readdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -72,6 +72,79 @@ test('Orca が作業中・入力待ちと伝える端末は、状態の値がそ
     const r = (await f.get()).rows[0]
     assert.deepEqual([r.rule, r.cause], ['R2', cause], program)
   }
+})
+test('受け取った値が崩れていたら、その段の取得失敗として出し、先へ進まない', async () => {
+  const red = (extra) => ({ ...detail, statusCheckRollup: [{ ...detail.statusCheckRollup[0], ...extra }] })
+  const cases = [
+    ['repo view', { 'repo view': { nameWithOwner: 'example app' } }, 'local · topic-coord · リポジトリ 解析失敗'],
+    ['pr list not array', { 'pr list': 'x' }, 'local · topic-coord · PR 解析失敗'],
+    ['pr number', { 'pr list': [{ ...pr, number: 0 }] }, 'local · topic-coord · PR 解析失敗'],
+    ['pr state', { 'pr list': [{ ...pr, state: 'DRAFT' }] }, 'local · topic-coord · PR 解析失敗'],
+    ['pr head', { 'pr list': [{ ...pr, headRefName: 7 }] }, 'local · topic-coord · PR 解析失敗'],
+    ['view number', { 'pr list': [pr], 'pr view': { ...detail, number: 8 } }, 'local · topic-coord · PR 詳細 解析失敗'],
+    ['view state', { 'pr list': [pr], 'pr view': { ...detail, state: 'MERGED' } }, 'local · topic-coord · PR 詳細 解析失敗'],
+    ['view draft', { 'pr list': [pr], 'pr view': { ...detail, isDraft: undefined } }, 'local · topic-coord · PR 詳細 解析失敗'],
+    ['annotation message', { 'pr list': [pr], 'pr view': detail, api: [{ message: 7 }] }, 'local · topic-coord · 注記 解析失敗'],
+    ['details url', { 'pr list': [pr], 'pr view': red({ detailsUrl: 'https://example.org/' + 'a'.repeat(24) + '5/job/11' }), api: [] }, 'local · topic-coord · 注記 解析失敗'],
+    ['job', { 'pr list': [pr], 'pr view': red({ detailsUrl: 'https://github.com/example/app/actions/runs/5/x' }), api: [] }, 'local · topic-coord · 注記 解析失敗'],
+    ['ps worktrees', { 'worktree ps': ok({ worktrees: {} }) }, 'local · 一覧 解析失敗'],
+    ['ps omitted', { 'worktree ps': ok({ worktrees: [work], hostScope: { omittedHostSelectors: {} } }) }, 'local · 一覧 解析失敗'],
+    ['ps denied', { 'worktree ps': { ok: false } }, 'local · 一覧 アクセス拒否'],
+    ['omitted selector', { 'worktree ps': ok({ worktrees: [work], hostScope: { omittedHostSelectors: [{ selector: 7 }] } }) }, 'local · 環境指定が無効です'],
+    ['terminal ok', { 'worktree ps': ok({ worktrees: [{ ...work, agents: [agent] }] }), 'terminal read': { ok: false, result: { terminal: { status: 'running', tail: [] } } } }, 'local · topic-coord · 画面 解析失敗'],
+    ['terminal status', { 'worktree ps': ok({ worktrees: [{ ...work, agents: [agent] }] }), 'terminal read': ok({ terminal: { tail: [] } }) }, 'local · topic-coord · 画面 解析失敗'],
+    ['terminal tail', { 'worktree ps': ok({ worktrees: [{ ...work, agents: [agent] }] }), 'terminal read': ok({ terminal: { status: 'running', tail: 'x' } }) }, 'local · topic-coord · 画面 解析失敗']
+  ]
+  for (const [name, overrides, failure] of cases) {
+    const f = fixture(overrides)
+    const board = await f.get()
+    assert.deepEqual(board.failures.filter((x) => x.startsWith('local')), [failure], name)
+    if (name.startsWith('terminal')) assert.equal(board.rows[0].cause, 'fetch-failed', name)
+    assert.equal(f.find('api').length, name === 'annotation message' ? 1 : 0, name)
+  }
+})
+test('収集の各段は、読めた値だけで次へ進み、読めなければ止まる', async () => {
+  const local = (board) => board.failures.filter((x) => x.startsWith('local'))
+  const paired = (board) => board.failures.filter((x) => x.startsWith('dev-box'))
+  let f = fixture({ 'pr list': [pr], 'pr view': detail, api: [] })
+  assert.deepEqual(local(await f.get()), [])
+  assert.equal(f.find('api').length, 1)
+  assert.deepEqual(f.find('worktree ps')[0].args, ['worktree', 'ps', '--limit', '100', '--json'])
+  f = fixture({ 'pr list': [pr], 'pr view': { ...detail, mergeStateStatus: 'CLEAN', statusCheckRollup: [{ state: 'FAILURE', detailsUrl: 'x' }] }, api: [] })
+  const red = await f.get()
+  assert.deepEqual([red.rows[0].cause, local(red)], ['ci-failed', []])
+  assert.equal(f.find('api').length, 0)
+  f = fixture({ 'worktree ps': ok({ worktrees: [work, work] }) })
+  assert.equal((await f.get()).rows.length, 1)
+  for (const [repos, failure] of [
+    [{ ok: false }, 'dev-box · topic-coord · PR アクセス拒否'],
+    [ok({ repos: {} }), 'dev-box · topic-coord · PR 解析失敗'],
+    [ok({ repos: [{ id: 'repo-a', gitRemoteIdentity: { canonicalKey: 7 } }, { id: 'repo-b', gitRemoteIdentity: { canonicalKey: 'github.com/example/app' } }] }), 'dev-box · topic-coord · PR リポジトリを特定できません'],
+    [ok({ repos: [{ id: 'repo-a', gitRemoteIdentity: { canonicalKey: 7 } }, { id: 'repo-a', gitRemoteIdentity: { canonicalKey: 'github.com/example/app' } }] })]
+  ]) {
+    f = fixture({ 'repo list': repos })
+    assert.deepEqual(paired(await f.get()), failure ? [failure] : [])
+  }
+  let allowed = true
+  f = fixture({ 'worktree ps': () => ((allowed = false), ok({ worktrees: [work] })) })
+  let folders = 0
+  await assert.rejects(f.get({}, { allowed: () => allowed, folder: async () => (folders++, true) }), /denied/)
+  assert.equal(folders, 0)
+  for (const [folder, failures, cause] of [
+    [async () => { throw Error('timeout') }, ['local · topic-coord · フォルダ タイムアウト', 'local · topic-coord · PR リポジトリを特定できません'], 'fetch-failed'],
+    [async () => false, [], 'folder-missing']
+  ]) {
+    f = fixture()
+    const board = await f.get({}, { folder })
+    assert.equal(f.find('repo view').length, 0)
+    assert.deepEqual([local(board), board.rows[0].cause], [failures, cause])
+  }
+  f = fixture({ 'repo view': () => { throw Error('timeout') } })
+  assert.deepEqual(local(await f.get()), ['local · topic-coord · リポジトリ タイムアウト'])
+  const parent = { ...work, worktreeId: 'p', path: '/home/dev/work/p', agents: [{ ...agent, address: 'term_p', state: 'working' }] }
+  f = fixture({ 'worktree ps': ok({ worktrees: [parent, { ...work, parentWorktreeId: 'p', agents: [agent] }] }) })
+  const child = (await f.get()).rows.find((r) => r.name === 'topic-coord')
+  assert.deepEqual([child.cause, child.group, child.reason], ['coordinated', 'delegated', 'coordinator が見ている'])
 })
 test('scopedEvidence', async () => {
   const f = fixture({
@@ -281,6 +354,25 @@ test('scopedLedger', async (t) => {
   assert.equal(f.calls.filter((c) => c.file === 'ssh').length, 0)
   assert.equal((await f.get({}, { folder: async () => false })).rows[0].rule, 'R0')
 })
+test('無効な設定は、項目ごとに 1 回だけ知らせて既定値に戻す', () => {
+  const only = (raw, key) => {
+    const config = settings(raw)
+    assert.deepEqual(config.failures, ['設定 · ' + key + ' が無効です'], JSON.stringify(raw))
+    return config
+  }
+  assert.deepEqual(only({ environments: '[["dev-box"]]' }, 'environments').names, [])
+  assert.deepEqual(only({ environments: '["local"]' }, 'environments').names, [])
+  for (const key of ['interval', 'limit', 'freshHours'])
+    assert.equal(only({ [key]: 'x' }, key)[key], settings({})[key])
+  only({ ledgerName: '(' }, 'ledgerName')
+  for (const sshHosts of ['[]', '[["dev-box","dev-ssh"]]', '"dev-ssh"']) assert.equal(only({ sshHosts }, 'sshHosts').hosts.size, 0)
+  const pattern = { pattern: 'x', state: 'Waiting', reason: '理由', next: '確認' }
+  assert.equal(settings({ patterns: JSON.stringify([pattern]) }).patterns.length, 1)
+  for (const change of [{ state: 'Done' }, { reason: 7 }, { next: 7 }, { reason: '\u0007' }, { next: ' ' }])
+    assert.equal(only({ patterns: JSON.stringify([{ ...pattern, ...change }]) }, 'patterns').patterns.length, 0)
+  assert.equal(only({ ledgerPath: ['/<name>/ledger.md'] }, 'ledgerPath').path, '')
+})
+
 test('settingsContract', async () => {
   const defaults = settings({})
   assert.equal(defaults.interval, 300)
@@ -396,6 +488,46 @@ test('ledgerBoundaries', async () => {
   }
 })
 
+test('手元と SSH の台帳の読み手は、同じ置き方に同じ答えを返す', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'ledger-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const raw = { ledgerPath: root + '/<name>/ledger.md', ledgerName: '^(.+)-coord$', sshHosts: '{"dev-box":"dev-ssh"}' }
+  const python = (input) => JSON.parse(execFileSync('python3', ['-c', remoteLedgerReader], { input }))
+  const f = fixture({ ssh: (_args, options) => python(options.input) })
+  const layouts = [
+    ['missing', async () => mkdir(join(root, 'topic')), [], 'unknown'],
+    ['empty', async () => (await mkdir(join(root, 'topic')), writeFile(join(root, 'topic', 'ledger.md'), '')), [], 'unknown'],
+    ['linked folder', async () => (await mkdir(join(root, 'real')), await writeFile(join(root, 'real', 'ledger.md'), 'x'),
+      symlink(join(root, 'real'), join(root, 'topic'))), ['台帳 アクセス拒否'], 'fetch-failed'],
+    ['linked file', async () => (await mkdir(join(root, 'topic')), await writeFile(join(root, 'other.md'), 'x'),
+      symlink(join(root, 'other.md'), join(root, 'topic', 'ledger.md'))), ['台帳 アクセス拒否'], 'fetch-failed'],
+    ['folder', async () => mkdir(join(root, 'topic', 'ledger.md'), { recursive: true }), ['台帳 アクセス拒否'], 'fetch-failed'],
+    ['fifo', async () => (await mkdir(join(root, 'topic')), execFileSync('mkfifo', [join(root, 'topic', 'ledger.md')])), ['台帳 アクセス拒否'], 'fetch-failed'],
+    ['unreadable', async () => (await mkdir(join(root, 'topic')), await writeFile(join(root, 'topic', 'ledger.md'), 'x'),
+      chmod(join(root, 'topic', 'ledger.md'), 0)), ['台帳 アクセス拒否'], 'fetch-failed']
+  ]
+  for (const [name, make, failures, cause] of layouts) {
+    for (const entry of await readdir(root)) await rm(join(root, entry), { recursive: true, force: true })
+    await make()
+    const board = await f.get(raw)
+    for (const [i, machine] of ['local', 'dev-box'].entries()) {
+      assert.deepEqual(board.failures.filter((x) => x.startsWith(machine)), failures.map((x) => machine + ' · topic-coord · ' + x), name + ' ' + machine)
+      assert.equal(board.rows[i].cause, cause, name + ' ' + machine)
+    }
+  }
+  for (const input of [{ name: '..' }, { name: 'a/b' }, { name: '' }, { name: 'topic', template: root + '/<name>//ledger.md' }])
+    assert.deepEqual(python(JSON.stringify({ template: root + '/<name>/ledger.md', ...input })), { failed: true }, JSON.stringify(input))
+  f.calls.length = 0
+  for (const [path, failure] of [['/home/dev/work/app', undefined], ['/home/dev/work/..-coord', '台帳 アクセス拒否']]) {
+    f.responses['worktree ps'] = ok({ worktrees: [{ ...work, path }], hostScope: { omittedHostSelectors: [pair] } })
+    const board = await f.get(raw)
+    assert.equal(board.failures.some((x) => x.endsWith('台帳 アクセス拒否')), !!failure, path)
+  }
+  assert.equal(f.calls.filter((c) => c.file === 'ssh').length, 0)
+  f.responses['worktree ps'] = ok({ worktrees: [work], hostScope: { omittedHostSelectors: [pair] } })
+  assert.ok((await f.get({ ...raw, sshHosts: '{}' })).failures.includes('dev-box · topic-coord · 台帳 SSH の接続先が未設定です'))
+})
+
 test('psScopeAndSelector', async () => {
   const f = fixture({
     'worktree ps': ok({ worktrees: [{ ...work, address: { environment: 'Dev Box', worktree: 'id:key-a' } }] })
@@ -407,6 +539,34 @@ test('psScopeAndSelector', async () => {
   assert.equal(b.targets.get('0').environment, undefined)
 })
 
+test('読めないワークスペースは失敗として出し、移動先には安全な指定だけを使う', async () => {
+  const bad = [
+    { ...work, worktreeId: '-bad' },
+    { ...work, worktreeId: ' bad' },
+    { ...work, worktreeId: 'a\u0007' },
+    { ...work, worktreeId: 7 },
+    { ...work, worktreeId: 'rel', path: 'work/topic' },
+    { ...work, worktreeId: 'agents', agents: {} },
+    { ...work, worktreeId: '' },
+    { ...work, worktreeId: 'path', path: 7 }
+  ]
+  const f = fixture({ 'worktree ps': ok({ worktrees: [...bad, work] }) })
+  const board = await f.get()
+  assert.equal(board.rows.length, 1)
+  assert.equal(board.failures.filter((x) => x === 'local · ワークスペースの解析失敗').length, bad.length)
+  for (const [worktree, selector] of [
+    ['topic-alias', 'topic-alias'],
+    ['--help', 'id:key-a'],
+    [' topic', 'id:key-a'],
+    ['topic\n', 'id:key-a'],
+    [7, 'id:key-a']
+  ]) {
+    f.responses['worktree ps'] = ok({ worktrees: [{ ...work, address: { worktree } }] })
+    assert.equal((await f.get()).targets.get('0').selector, selector, JSON.stringify(worktree))
+  }
+  f.responses['worktree ps'] = ok({ worktrees: [{ ...work, worktreeId: 'folder:/home/dev/work/topic-coord' }] })
+  assert.equal((await f.get()).targets.get('0').selector, 'folder:/home/dev/work/topic-coord')
+})
 test('failureAndResume', async () => {
   const f = fixture({
     'worktree ps': ok({ worktrees: [{ ...work, agents: [agent] }] }),
@@ -1065,7 +1225,7 @@ test('台帳の読み取り範囲の先頭で切れた行は、終わりの判�
     for (const row of board.rows) assert.match(row.reason, reason, label)
   }
   for (const bad of [{ cut: 'yes' }, { text: 'not base64!' }, { text: sshLedger('x'.repeat(65538)).text }, { text: undefined },
-    { text: 'Q2xvc2VkA' }, { text: 'Q2xvc2Vk==' }, { text: 'A' }, { text: undefined, bytes: 'Closed' }]) {
+    { text: 'Q2xvc2VkA' }, { text: 'Q2xvc2Vk==' }, { text: 'A' }, { text: undefined, bytes: 'Closed' }, { mtime: 'x' }, { mtime: '2026-01-01' }]) {
     f.responses.ssh = { ...sshLedger('ready', 1000), ...bad }
     const board = await f.get({ ...raw, cleanup: 'tidy <name>' })
     assert.match(board.failures.join(), /台帳 解析失敗/, JSON.stringify(bad))
