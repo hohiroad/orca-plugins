@@ -6,41 +6,78 @@ type Bridge = {
 }
 
 const styles = `
-body { margin:0; font:13px/1.45 system-ui; color:var(--orca-foreground,inherit); }
-main { padding:10px; overflow-wrap:anywhere }
-header, footer { display:flex; gap:6px; align-items:center; flex-wrap:wrap }
-button { color:inherit; background:transparent; border:1px solid #8886; border-radius:5px; padding:4px 8px; cursor:pointer; font:inherit }
-button:hover,article:hover { background:#8882 }
+:root {
+  color-scheme: light dark;
+  --fg: var(--orca-foreground, light-dark(#1f1f1f, #e6e6e6));
+  --muted: var(--orca-muted-foreground, light-dark(#666, #9a9a9a));
+  --card: var(--orca-muted, light-dark(#f0f0f0, #2a2a2a));
+  --line: var(--orca-border, light-dark(#0002, #fff2));
+  --ask: light-dark(#1a5fb4, #8ab4f8);
+  --urgent: light-dark(#9a5b00, #f5b556);
+}
+html.light { color-scheme: light }
+html.dark { color-scheme: dark }
+body { margin:0; font:13px/1.5 var(--orca-font-sans, system-ui); color:var(--fg) }
+main { padding:12px; overflow-wrap:anywhere }
+button { font:inherit; color:inherit; background:none; border:0; padding:0; cursor:pointer; text-align:left }
 button:disabled { opacity:.6 }
-small { display:block; opacity:.8; font-size:11px; margin:4px 0 }
-h2 { margin:12px 0 2px; font-size:13px; border-bottom:1px solid #8885 }
-h2 button, .cause { width:100%; text-align:left; border:none; font-weight:600 }
-button[aria-expanded]::before { content:'▸ '; opacity:.65 }
-button[aria-expanded=true]::before { content:'▾ ' }
-.cause { padding-left:16px; font-weight:400 }
-article { padding:4px 0; border-bottom:1px solid #8883; cursor:pointer }
-.line { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,.55fr) minmax(0,1.25fr) auto; gap:5px; align-items:center }
-.line > *, p, .machines { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
-.line button { padding:2px 4px; font-size:11px }
-.line button:first-child { border:none; font-size:13px; font-weight:600; text-align:left }
-p { margin:0 4px; opacity:.85; font-size:12px }
-footer { margin:5px 4px; font-size:12px }
-textarea { width:95%; font:12px monospace }
-aside { border-left:2px solid #cd9131; padding-left:6px; margin:6px 0 }
+.top { display:flex; align-items:baseline; gap:6px; margin-bottom:10px }
+.top b { font-size:26px; line-height:1 }
+.top em { margin-left:auto; font-style:normal; color:var(--muted); font-size:12px }
+.top button, footer button { color:var(--muted); font-size:12px; border:1px solid var(--line); border-radius:5px; padding:1px 7px }
+article { cursor:pointer; border-radius:6px }
+.card { padding:9px 10px; margin-bottom:8px; background:var(--card) }
+.card:hover { outline:1px solid var(--line) }
+.ask { font-size:12px; font-weight:600; color:var(--ask) }
+.urgent .ask { color:var(--urgent) }
+.t { display:block; width:100%; font-weight:600; font-size:14px; line-height:1.4 }
+p { margin:3px 0 0; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; opacity:.85 }
+small { display:block; color:var(--muted); font-size:11px; margin-top:2px }
+.meta { display:flex; gap:8px; align-items:baseline }
+.meta small { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.more { color:var(--muted); font-size:11px; flex:none }
+h3 { font-size:12px; color:var(--muted); font-weight:500; margin:16px 0 2px }
+.fold { display:flex; gap:8px; width:100%; padding:4px 2px; align-items:baseline; border-radius:4px }
+.fold:hover, .item:hover { background:var(--card) }
+.fold b { min-width:22px; text-align:right; font-variant-numeric:tabular-nums }
+.fold i { margin-left:auto; font-style:normal; color:var(--muted); font-size:12px }
+.item { padding:3px 2px 3px 32px }
+.item .t { font-size:13px; font-weight:400 }
+footer { margin:4px 0; font-size:12px }
+footer button { margin-top:4px }
+aside { border-left:2px solid var(--urgent); padding-left:6px; margin:6px 0 }
+.foot { margin-top:14px }
+textarea { width:95%; font:12px var(--orca-font-mono, monospace) }
 `
+
+const asks: Partial<Record<Row['cause'], string>> = {
+  resume: '再開のしかたを選ぶ（1 か 2）',
+  approval: '承認するか決める',
+  input: '入力する',
+  review: 'マージするか決める',
+  'no-checks': '受け入れるか決める',
+  instructions: '返事をする',
+  'custom-waiting': '確かめる'
+}
+const urgent = new Set<Row['cause']>(['resume', 'approval', 'input'])
+const rank = (row: Row) => (urgent.has(row.cause) ? 0 : row.cause === 'review' || row.cause === 'no-checks' ? 1 : 2)
+const quiet = { delegated: 'coordinator が見ている', running: '走っている', cleanup: '片付けてよい', permanent: '常設' }
+// Per-row failures read "machine · workspace · what failed"; anything shorter is about the whole board.
+const aboutRow = (failure: string) => failure.split(' · ').length > 2
 
 export function mount(root: HTMLElement, doc: Document, plugin: Bridge, clipboard?: Clipboard) {
   let current: Snapshot | undefined
   const expanded = new Set<string>()
   const details = new Set<string>()
   let feedbackByRow = new Map<string, HTMLDivElement>()
-  const element = <T extends keyof HTMLElementTagNameMap>(tag: T, text = '') => {
+  const element = <T extends keyof HTMLElementTagNameMap>(tag: T, text = '', className = '') => {
     const el = doc.createElement(tag)
     el.textContent = text
+    if (className) el.className = className
     return el
   }
-  function button(text: string, action: () => unknown) {
-    const b = element('button', text)
+  function button(text: string, action: () => unknown, className = '') {
+    const b = element('button', text, className)
     b.onclick = action
     return b
   }
@@ -57,7 +94,6 @@ export function mount(root: HTMLElement, doc: Document, plugin: Bridge, clipboar
     const previous = current?.workerId === board.workerId ? feedbackByRow : undefined
     if (!previous) {
       expanded.clear()
-      expanded.add('yours')
       details.clear()
     }
     const keys = new Set(board.rows.map((row) => row.key))
@@ -65,7 +101,8 @@ export function mount(root: HTMLElement, doc: Document, plugin: Bridge, clipboar
     feedbackByRow = new Map()
     const active = doc.activeElement
     current = board
-    const header = element('header')
+    const machineName = (name: string) => (name === 'local' ? 'この機械' : name)
+    const local = (text: string) => text.replace(/^local · /, 'この機械 · ')
     const message = element('div')
     message.role = 'status'
     const refresh = button('更新', async () => {
@@ -80,34 +117,31 @@ export function mount(root: HTMLElement, doc: Document, plugin: Bridge, clipboar
       }
     })
     refresh.disabled = board.refreshing
-    function toggle(label: string, key: string) {
-      const control = button(label, () => {
+    function fold(key: string, count: number, label: string, hint = '') {
+      const control = button('', () => {
         if (!expanded.delete(key)) expanded.add(key)
         render(board)
-      })
+      }, 'fold')
       control.ariaExpanded = String(expanded.has(key))
-      return control
+      control.append(element('b', String(count)), element('span', label), element('i', hint))
+      root.append(control)
+      return expanded.has(key)
     }
-    header.append(refresh, toggle(expanded.has('permanent') ? '常設を隠す' : '常設を表示', 'permanent'))
-    root.replaceChildren(element('style', styles), header, message)
-    const stamp =
-      board.collectedAt === null
-        ? '未収集'
-        : new Date(board.collectedAt).toISOString().replace('T', ' ').slice(0, 19) + ' UTC'
-    root.append(element('small', stamp + (board.refreshing ? ' · 更新中…' : '')))
-    const machineName = (name: string) => name === 'local' ? 'この機械' : name
-    const totals = board.machines.map((machine) =>
-      machineName(machine) + ' ' + board.rows.filter((r) => r.machine === machine).length
-    ).join(' · ')
-    const machines = element('small', totals)
-    machines.title = totals
-    machines.className = 'machines'
-    root.append(machines)
-    for (const note of board.notes) root.append(element('small', note.replace(/^local · /, 'この機械 · ')))
-    for (const failure of board.failures) root.append(element('aside', failure.replace(/^local · /, 'この機械 · ')))
 
-    function showRow(row: Row) {
-      const item = element('article')
+    const yours = board.rows.filter((row) => row.group === 'yours').sort((a, b) => rank(a) - rank(b))
+    const whole = board.rows.length ? board.failures.filter((f) => !aboutRow(f)) : board.failures
+    const perRow = board.rows.length ? board.failures.filter(aboutRow) : []
+    const top = element('div', '', 'top')
+    if (board.collectedAt === null || (!board.rows.length && whole.length)) {
+      top.append(element('span', board.refreshing ? '読み込み中…' : 'まだ読めていません'))
+    } else top.append(element('b', String(yours.length)), element('span', '件があなた待ち'))
+    const stamp = board.collectedAt === null ? '' : new Date(board.collectedAt).toTimeString().slice(0, 5)
+    top.append(element('em', stamp + (board.refreshing ? ' 更新中…' : '')), refresh)
+    root.replaceChildren(element('style', styles), top, message)
+    for (const failure of whole) root.append(element('aside', local(failure)))
+
+    function showRow(row: Row, card: boolean) {
+      const item = element('article', '', card ? 'card' + (urgent.has(row.cause) ? ' urgent' : '') : 'item')
       const identity = JSON.stringify([row.key, row.machine, row.name, row.copyText])
       const feedback = previous?.get(identity) ?? element('div')
       feedbackByRow.set(identity, feedback)
@@ -124,7 +158,6 @@ export function mount(root: HTMLElement, doc: Document, plugin: Bridge, clipboar
           feedback.textContent = 'ワークスペースを開けませんでした'
         }
       }
-      const name = button(row.name, jump)
       item.onclick = (event) => {
         if ((event.target as HTMLElement).closest('button,textarea')) return
         void jump()
@@ -133,22 +166,26 @@ export function mount(root: HTMLElement, doc: Document, plugin: Bridge, clipboar
       const detail = button(open ? '詳細を閉じる' : '詳細', () => {
         if (!details.delete(row.key)) details.add(row.key)
         render(board)
-      })
+      }, 'more')
       detail.ariaExpanded = String(open)
-      const line = element('div')
-      line.className = 'line'
-      name.title = row.name
-      const machine = element('small', machineName(row.machine))
-      machine.title = machineName(row.machine)
-      const action = element('span', row.next)
-      action.title = row.next
-      line.append(name, machine, action, detail)
-      item.append(line)
-      if (row.group === 'yours' && row.lastAssistantMessage) {
+      const title = row.title ?? row.name
+      const sub = [
+        row.title ? row.name : '',
+        row.machine === 'local' ? '' : machineName(row.machine),
+        row.group === 'cleanup' || row.group === 'permanent' ? causes[row.cause][1] : ''
+      ].filter(Boolean).join(' · ')
+      const meta = element('div', '', 'meta')
+      const subline = element('small', sub)
+      subline.title = sub
+      meta.append(subline, detail)
+      if (card) item.append(element('div', asks[row.cause] ?? row.next, 'ask'))
+      item.append(button(title, jump, 't'))
+      if (card && row.lastAssistantMessage) {
         const text = element('p', row.lastAssistantMessage)
         text.title = row.lastAssistantMessage
         item.append(text)
       }
+      item.append(meta)
       root.append(item)
       if (!open) {
         if (feedback.querySelector('textarea')) feedback.replaceChildren()
@@ -157,7 +194,7 @@ export function mount(root: HTMLElement, doc: Document, plugin: Bridge, clipboar
       }
       const footer = element('footer')
       footer.append(
-        element('span', row.reason),
+        element('span', row.reason + ' · ' + row.next),
         element('small', '端末 · ' + row.terminal + '   PR · ' + row.pr + '   最終出力 · ' + row.age)
       )
       const command = row.copyText
@@ -190,29 +227,35 @@ export function mount(root: HTMLElement, doc: Document, plugin: Bridge, clipboar
       }
       item.append(footer, feedback)
     }
-    const labels = { yours: 'あなたの番', stopped: '止まっている', running: '走っている', cleanup: '片付け候補', permanent: '常設' }
-    for (const group of Object.keys(labels) as Row['group'][]) {
-      if (group === 'permanent' && !expanded.has(group)) continue
-      const rows = board.rows.filter((row) => row.group === group)
-      const heading = element('h2')
-      heading.append(toggle(labels[group] + ' ' + rows.length, group))
-      root.append(heading)
-      if (!expanded.has(group)) continue
-      if (group === 'yours' && !rows.length) root.append(element('small', 'あなたの番の workspace はありません'))
-      if (group === 'stopped' || group === 'cleanup') {
-        const byCause = new Map<Row['cause'], Row[]>()
-        for (const row of rows) {
-          const list = byCause.get(row.cause) ?? []
-          list.push(row)
-          byCause.set(row.cause, list)
-        }
-        for (const [cause, list] of byCause) {
-          const control = toggle(causes[cause][1] + ' ' + list.length + '件', cause)
-          control.className = 'cause'
-          root.append(control)
-          if (expanded.has(cause)) list.forEach(showRow)
-        }
-      } else rows.forEach(showRow)
+
+    if (board.collectedAt !== null && board.rows.length && !yours.length)
+      root.append(element('small', 'あなた待ちの workspace はありません'))
+    for (const row of yours) showRow(row, true)
+
+    const stopped = new Map<Row['cause'], Row[]>()
+    for (const row of board.rows.filter((r) => r.group === 'stopped')) stopped.set(row.cause, [...(stopped.get(row.cause) ?? []), row])
+    if (stopped.size) root.append(element('h3', '止まっている'))
+    for (const [cause, list] of [...stopped].sort((a, b) => b[1].length - a[1].length)) {
+      const hint = list.every((row) => row.next === list[0].next) ? list[0].next : ''
+      if (fold(cause, list.length, causes[cause][1], hint)) for (const row of list) showRow(row, false)
+    }
+
+    const rest = (Object.keys(quiet) as (keyof typeof quiet)[]).map((group) => [group, board.rows.filter((r) => r.group === group)] as const)
+    if (rest.some(([, list]) => list.length)) root.append(element('h3', '見なくてよい'))
+    for (const [group, list] of rest) {
+      if (list.length && fold(group, list.length, quiet[group])) for (const row of list) showRow(row, false)
+    }
+
+    const foot = element('div', '', 'foot')
+    root.append(foot)
+    if (perRow.length && fold('failures', perRow.length, '読めなかったもの'))
+      for (const failure of perRow) root.append(element('small', local(failure)))
+    for (const note of board.notes) root.append(element('small', local(note)))
+    if (board.machines.length > 1) {
+      const totals = board.machines
+        .map((machine) => machineName(machine) + ' ' + board.rows.filter((r) => r.machine === machine).length)
+        .join(' · ')
+      root.append(element('small', totals))
     }
     if (active?.tagName === 'TEXTAREA' && root.contains(active)) {
       const field = active as HTMLTextAreaElement

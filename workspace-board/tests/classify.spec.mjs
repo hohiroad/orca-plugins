@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { causes } from '../src/model.ts'
-import { classify, checks } from '../src/classify.ts'
+import { brief, classify, checks, lastWords } from '../src/classify.ts'
 
 const now = Date.parse('2026-01-01T12:00Z')
 const agent = { address: 'term_a', state: 'working', status: 'running', tail: [] }
@@ -188,7 +188,8 @@ test('group and cause contract', () => {
       billing: pull({ billing: true }), conflict: pull({ dirty: true }), 'ci-failed': pull({ ci: 'red' }),
       'usage-limit': screen('7d 100%'), 'five-hour': screen('Continuing shortly'),
       'custom-stopped': custom('Stopped'), 'ledger-old': { ledger: { mtime: 0, last: '確認' } },
-      'fetch-failed': { failed: true }, unchecked: { unchecked: true }
+      'fetch-failed': { failed: true }, unchecked: { unchecked: true },
+      'after-merge': { pr: { ...open, state: 'MERGED', endedAt: now - 5 * 3600000 }, lastOutput: now }
     },
     running: { working: { agents: [agent] }, 'ci-running': pull({ ci: 'pending' }),
       'ledger-fresh': { ledger: { mtime: now, last: '確認' } } },
@@ -196,7 +197,9 @@ test('group and cause contract', () => {
       'ledger-closed': { ledger: { closed: true } }, 'folder-missing': { missing: true }, unknown: {} },
     permanent: { main: { main: true } }
   }
-  assert.deepEqual(Object.keys(causes).sort(), Object.values(expected).flatMap(Object.keys).sort())
+  // Only collect knows the coordinator, so classify never decides this cause itself.
+  assert.deepEqual(causes.coordinated[0], 'delegated')
+  assert.deepEqual(Object.keys(causes).sort(), [...Object.values(expected).flatMap(Object.keys), 'coordinated'].sort())
   for (const [group, cases] of Object.entries(expected)) {
     for (const [cause, data] of Object.entries(cases)) {
       const result = row(data)
@@ -205,4 +208,39 @@ test('group and cause contract', () => {
   }
   const failed = row(pull({ ci: 'failed' }))
   assert.deepEqual([failed.group, failed.cause], ['stopped', 'fetch-failed'])
+})
+
+test('画面から最後の発言を拾い、道具の呼び出しと入力欄の前で止める', () => {
+  const screen = [
+    '⏺ 前の報告です。',
+    '⏺ Bash(pnpm test)',
+    '  ⎿  ok',
+    '⏺ 検査はすべて通りました。次は',
+    '  レビューを待ちます。',
+    '',
+    '❯ ',
+    '⏺ sample - list_items (MCP)'
+  ]
+  assert.equal(lastWords(screen), '検査はすべて通りました。次はレビューを待ちます。')
+  assert.equal(lastWords(['⏺ The checks', 'passed.', '✻ Thinking']), 'The checks passed.')
+  assert.equal(lastWords(['⏺ Read(src/a.ts)', '⏺ Update(src/a.ts)', 'plain output']), undefined)
+  assert.equal(lastWords([]), undefined)
+})
+
+test('発言は先頭の 2 文までにし、印と端末の番号を除いて 160 字で切る', () => {
+  assert.equal(brief('**終わりました**。`main` に入れました。次を待ちます。'), '終わりました。main に入れました。')
+  assert.equal(brief('Done. Merged it. Next one.'), 'Done. Merged it.')
+  assert.equal(brief('端末 term_abc-1.2 に送りました。'), '端末 端末 に送りました。')
+  assert.equal(brief('長'.repeat(160)), '長'.repeat(160))
+  assert.equal(brief('長'.repeat(161)), '長'.repeat(159) + '…')
+})
+
+test('あなた待ちの行だけ、Orca に発言がなければ画面の発言で補う', () => {
+  const words = ['⏺ 結果を報告します。', '']
+  const waiting = row({ agents: [{ ...agent, state: 'done', tail: words }] })
+  assert.deepEqual([waiting.group, waiting.lastAssistantMessage], ['yours', '結果を報告します。'])
+  const told = row({ agents: [{ ...agent, state: 'done', tail: words, lastAssistantMessage: 'Orca の発言です。' }] })
+  assert.equal(told.lastAssistantMessage, 'Orca の発言です。')
+  const busy = row({ agents: [{ ...agent, tail: words }] })
+  assert.deepEqual([busy.group, busy.lastAssistantMessage], ['running', undefined])
 })

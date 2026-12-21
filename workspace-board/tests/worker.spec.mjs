@@ -273,7 +273,7 @@ test('readOnlySurface', async (t) => {
 })
 test('statusCounts', async (t) => {
   const f = await setup(t)
-  assert.equal(f.calls.filter((c) => c[0] === 'statusBar.update').at(-1)[1].text, 'あなたの番 2')
+  assert.equal(f.calls.filter((c) => c[0] === 'statusBar.update').at(-1)[1].text, 'あなた待ち 2')
   f.opts.local = [
     work,
     { ...work, worktreeId: 'b', isMainWorktree: true },
@@ -292,12 +292,12 @@ test('statusCounts', async (t) => {
   f.opts.paired.push({ ...work, worktreeId: 'third', repo: 'other', repoId: 'repo-b', agents: [] })
   f.refresh()
   await tick()
-  assert.equal(f.calls.filter((c) => c[0] === 'statusBar.update').at(-1)[1].text, 'あなたの番 2・止まっている 1')
+  assert.equal(f.calls.filter((c) => c[0] === 'statusBar.update').at(-1)[1].text, 'あなた待ち 2・止まっている 1')
   f.opts.paired.pop()
   f.opts.paired.pop()
   f.refresh()
   await tick()
-  assert.equal(f.calls.filter((c) => c[0] === 'statusBar.update').at(-1)[1].text, 'あなたの番 1')
+  assert.equal(f.calls.filter((c) => c[0] === 'statusBar.update').at(-1)[1].text, 'あなた待ち 1')
 })
 test('coalescedRefresh', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })

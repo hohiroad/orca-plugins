@@ -598,12 +598,15 @@ for (const state of ['MERGED', 'CLOSED']) {
     const f = fixture({
       'pr list': [{ ...pr, state, [state === 'MERGED' ? 'mergedAt' : 'closedAt']: end }]
     })
-    for (const [minutes, rule] of [[30, 'R3'], [120, 'R3'], [180, 'R6']]) {
+    const ended = state === 'MERGED' ? 'merged' : 'closed'
+    for (const [minutes, cause] of [[30, ended], [120, ended], [180, 'after-merge']]) {
       f.responses['worktree ps'] = ok({ worktrees: [{ ...work, lastOutputAt: Date.parse(end) + minutes * 60000 }] })
-      const [row] = (await f.get()).rows
-      assert.equal(row.rule, rule)
-      assert.equal(row.state, rule === 'R3' ? 'Done' : 'Stopped')
-      assert.equal(row.pr, '#7 ' + (state === 'MERGED' ? 'マージ済み' : '終了') + (rule === 'R3' ? '' : '（最新の出力より前）'))
+      const [row] = (await f.get({ cleanup: 'tidy <name>' })).rows
+      const reused = cause === 'after-merge'
+      assert.deepEqual([row.rule, row.cause, row.group], ['R3', cause, reused ? 'stopped' : 'cleanup'])
+      assert.equal(row.state, reused ? 'Stopped' : 'Done')
+      assert.equal(row.copyText, reused ? undefined : "tidy 'topic-coord'")
+      assert.equal(row.pr, '#7 ' + (state === 'MERGED' ? 'マージ済み' : '終了') + (reused ? '（最新の出力より前）' : ''))
     }
   })
 }
@@ -616,7 +619,7 @@ test('assistant text follows target and stays out of diagnostics and once', asyn
     'pr list': () => { throw Error('timeout') } })
   const board = await f.get({ limit: 1 })
   const message = board.rows[0].lastAssistantMessage
-  assert.equal(message, ('作業を 終えました' + 'あ'.repeat(500)).slice(0, 500))
+  assert.equal(message, ('作業を 終えました' + 'あ'.repeat(500)).slice(0, 159) + '…')
   assert.ok(board.failures.length && board.notes.length)
   assert.doesNotMatch(JSON.stringify([board.failures, board.notes]), /作業を|別の発言/)
   const { printBoard } = await import('../once.mjs')
@@ -637,9 +640,9 @@ test('端末がない agent の発言も補い、移動先には選ばない', a
   assert.equal(board.targets.get('0').terminal, 'term_z')
   assert.equal(board.rows[0].lastAssistantMessage, '前の報告')
   assert.equal(f.find('terminal read').length, 1)
-  for (const length of [499, 500, 501]) {
+  for (const [length, shown] of [[159, '文'.repeat(159)], [160, '文'.repeat(160)], [161, '文'.repeat(159) + '…']]) {
     live.lastAssistantMessage = '文'.repeat(length)
-    assert.equal((await f.get()).rows[0].lastAssistantMessage.length, Math.min(length, 500))
+    assert.equal((await f.get()).rows[0].lastAssistantMessage, shown)
   }
 })
 
@@ -777,3 +780,53 @@ for (const change of [{ worktreeId: 'key-b', repo: 'other' }, { worktreeId: 'key
     assert.equal(f.find('pr list --repo other/app').length, 1)
   })
 }
+
+test('作業名は Orca のコメント、作業の題、会話の名前の順に採り、段取りだけの題は使わない', async () => {
+  const titled = (extra, agents = []) =>
+    fixture({ 'worktree ps': ok({ worktrees: [{ ...work, ...extra, agents }] }) }).get().then((b) => b.rows[0].title)
+  assert.equal(await titled({ comment: ' 注文の取消\n（#12） ' }, [{ ...agent, taskTitle: '別の題' }]), '注文の取消 （#12）')
+  assert.equal(await titled({}, [{ ...agent, taskTitle: 'worker-3', conversationName: '在庫の同期' }]), '在庫の同期')
+  assert.equal(await titled({}, [{ ...agent, conversationName: 'Read task instructions' }]), undefined)
+  assert.equal(await titled({ displayName: 'topic-coord', comment: 'topic-coord' }), undefined)
+  assert.equal((await titled({ comment: '題'.repeat(120) })).length, 100)
+})
+
+test('動いている coordinator の下の worker は、coordinator が見ている側に畳む', async () => {
+  const parent = { ...work, worktreeId: 'parent', path: '/home/dev/work/coord' }
+  const child = { ...work, worktreeId: 'child', path: '/home/dev/work/child', parentWorktreeId: 'parent' }
+  const said = { ...agent, address: 'term_c', lastAssistantMessage: '報告します。' }
+  async function rows(parentAgent, screens = {}, trees = [parent, child]) {
+    const agents = { parent: [parentAgent], child: [said] }
+    const f = fixture({
+      'worktree ps': ok({ worktrees: trees.map((t) => ({ ...t, agents: agents[t.worktreeId] })) }),
+      'terminal read': (args) => ok({ terminal: { status: 'running', tail: [screens[args[3]] ?? 'sample'] } })
+    })
+    return Object.fromEntries((await f.get()).rows.map((r) => [r.name, r]))
+  }
+  const busy = await rows({ ...agent, state: 'working' })
+  assert.deepEqual([busy.coord.group, busy.child.group, busy.child.cause], ['running', 'delegated', 'coordinated'])
+  assert.equal(busy.child.lastAssistantMessage, undefined)
+
+  const asked = await rows({ ...agent, state: 'done' })
+  assert.deepEqual([asked.coord.group, asked.child.group], ['yours', 'delegated'])
+
+  const limit = await rows({ ...agent, state: 'done' }, { term_a: 'usage limit reached' })
+  assert.deepEqual([limit.coord.cause, limit.child.group], ['usage-limit', 'yours'])
+  assert.equal(limit.child.lastAssistantMessage, '報告します。')
+
+  const resume = await rows({ ...agent, state: 'working' }, { term_c: 'Resume from summary' })
+  assert.deepEqual([resume.child.group, resume.child.cause], ['yours', 'resume'])
+
+  const own = await (async () => {
+    const f = fixture({
+      'worktree ps': ok({ worktrees: [{ ...parent, agents: [{ ...agent, state: 'working' }] }, { ...child, agents: [said] }] }),
+      'terminal read': (args) => ok({ terminal: { status: 'running', tail: [args[3] === 'term_c' ? 'HOLD-XYZ' : 'sample'] } })
+    })
+    const board = await f.get({ patterns: '[{"pattern":"HOLD-XYZ","state":"Waiting","reason":"Hold","next":"Ask"}]' })
+    return Object.fromEntries(board.rows.map((r) => [r.name, r]))
+  })()
+  assert.deepEqual([own.child.group, own.child.cause], ['yours', 'custom-waiting'])
+
+  const orphan = await rows(undefined, {}, [child])
+  assert.equal(orphan.child.group, 'yours')
+})

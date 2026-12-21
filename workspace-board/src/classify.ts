@@ -43,6 +43,32 @@ const screens: (Pattern & { cause: Cause })[] = [
   }
 ]
 
+// Claude Code marks what the agent says, and each tool call, with ⏺ at the start of a line.
+const toolCall = /^⏺ (?:[\w-]+\(|(?:Bash|Read|Edit|Write|Update|Agent|Skill|Ran|Writing|Search|Fetch|Task)\b|.*\(MCP\))/
+const blockEnd = /^(?:[⎿✻❯─✳·⏺]|[-*] )/
+const ascii = /[\x21-\x7e]/
+
+export function lastWords(tail: string[]) {
+  const lines = tail.map((line) => line.trim())
+  let start = -1
+  for (let i = lines.length - 1; i >= 0 && start < 0; i--)
+    if (lines[i].startsWith('⏺ ') && !toolCall.test(lines[i])) start = i
+  if (start < 0) return undefined
+  let text = lines[start].slice(2)
+  for (const line of lines.slice(start + 1)) {
+    if (!line || blockEnd.test(line)) break
+    text += (ascii.test(text.at(-1) ?? '') && ascii.test(line[0]) ? ' ' : '') + line
+  }
+  return text
+}
+
+const briefLimit = 160
+export function brief(text: string) {
+  const plain = text.replace(/\*\*|`/g, '').replace(/\bterm_[\w.-]+/g, '端末').replace(/\s+/g, ' ').trim()
+  const two = plain.split(/(?<=[。！？])|(?<=[.!?])\s+/).slice(0, 2).join(plain.includes('。') ? '' : ' ')
+  return two.length > briefLimit ? two.slice(0, briefLimit - 1) + '…' : two
+}
+
 const isWorking = (a: Agent) => a.state === 'working' || a.program === 'working'
 
 function cleanupCommand(template: string | undefined, name: string) {
@@ -85,7 +111,13 @@ export function classify(e: Evidence, now: number): Decision {
           ? 'gh pr view ' + p.number + ' --repo ' + p.slug + ' --web'
           : undefined
     const group = causes[cause][0]
-    const lastAssistantMessage = group === 'yours' && (selected?.lastAssistantMessage || e.firstAssistantMessage)
+    const words =
+      group === 'yours' &&
+      (selected?.lastAssistantMessage ||
+        e.firstAssistantMessage ||
+        lastWords(selected?.tail ?? []) ||
+        agents.map((a) => lastWords(a.tail)).find(Boolean))
+    const lastAssistantMessage = words ? brief(words) : undefined
     return {
       rule, state, group, cause, reason, next, terminal, pr, age,
       target: selected?.address,
@@ -141,6 +173,7 @@ export function classify(e: Evidence, now: number): Decision {
   if (l?.closed) return result('R4', 'Done', 'ledger-closed', '片付ける')
   if (l && now - l.mtime <= (e.freshHours ?? 2) * 3600000)
     return result('R4', 'Running', 'ledger-fresh', '完了を待つ', l.last)
+  if (reused) return result('R3', 'Stopped', 'after-merge', '続きか片付けかを確かめる')
   if (live) return result('R5', 'Stopped', 'instructions', '最後の発言を確認')
   if (l) return result('R6', 'Stopped', 'ledger-old', '終了か再開を確認', l.last + ' · ' + new Date(l.mtime).toISOString())
   if (e.failed) return result('R6', 'Stopped', 'fetch-failed', '更新')

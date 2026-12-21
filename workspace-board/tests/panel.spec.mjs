@@ -53,7 +53,7 @@ async function setup() {
     generation: 3,
     collectedAt: Date.parse('2026-01-01T12:00Z'),
     machines: ['local', 'dev-box'],
-    failures: ['画面 タイムアウト'],
+    failures: ['local · item0 · 画面 タイムアウト'],
     notes: ['直近の PR 300件のみ'],
     rows: ['Done', 'Running', 'Permanent', 'Waiting', 'Stopped'].map((state, i) => ({
       state,
@@ -92,26 +92,29 @@ async function setup() {
   mount(root, doc, plugin, clipboard)
   await tick()
   const elements = (tag) => root.all().filter((c) => c.tag === tag)
+  const label = (el) => el.all().map((c) => c.textContent).filter(Boolean).join(' ')
   const button = (text) => elements('button').find((c) => c.textContent === text)
+  const fold = (text) => elements('button').find((c) => c.className === 'fold' && label(c).includes(text))
   const text = () =>
     root
       .all()
       .map((c) => c.textContent)
       .join(' ')
-  return { board, calls, writes, elements, button, text, doc, clipboard, receive }
+  return { board, calls, writes, elements, button, fold, label, text, doc, clipboard, receive }
 }
-test('boardView', async () => {
+test('あなた待ちだけを札で出し、ほかは原因ごとの件数に畳む', async () => {
   const f = await setup()
   const rows = () => f.elements('article')
   assert.equal(rows().length, 1)
-  assert.match(f.text(), /この機械 3.*dev-box 2/)
-  assert.match(f.text(), /12:00:00/)
-  assert.match(f.text(), /画面 タイムアウト/)
-  assert.match(f.text(), /直近の PR 300件のみ/)
-  assert.match(f.text(), /あなたの番 1.*止まっている 1.*走っている 1.*片付け候補 1/)
-  assert.match(f.text(), /item3.*この機械.*review.*作業を終えました3/)
+  assert.match(f.text(), /1 件があなた待ち/)
+  const [card] = rows()
+  assert.equal(card.className, 'card')
+  assert.match(f.label(card), /マージするか決める item3 作業を終えました3/)
   assert.equal(f.elements('p')[0].title, '作業を終えました3')
-  assert.doesNotMatch(f.text(), /ready|Resume|#7|30m|コピー|item[0124]/)
+  assert.doesNotMatch(f.text(), /ready|Resume|#7|30m|コピー|item[0124]|タイムアウト/)
+  assert.match(f.text(), /止まっている.*1 Actions の課金 review.*見なくてよい.*1 走っている.*1 片付けてよい.*1 常設/)
+  assert.match(f.text(), /1 読めなかったもの.*直近の PR 300件のみ.*この機械 3 · dev-box 2/)
+
   f.button('詳細').onclick()
   assert.deepEqual(f.calls, [['board.get', {}]])
   for (const value of ['<strong>ready</strong>', '端末', 'Resume', '#7 OPEN', '30m', 'コピー'])
@@ -121,26 +124,50 @@ test('boardView', async () => {
   f.button('詳細を閉じる').onclick()
   assert.equal(f.button('コピー'), undefined)
   assert.deepEqual(f.calls, [['board.get', {}]])
+
   await f.button('item3').onclick()
   assert.deepEqual(f.calls.at(-1), ['board.jump', { workerId: 'first', key: '3', generation: 4 }])
   assert.match(f.text(), /アクセス拒否/)
-  f.button('常設を表示').onclick()
-  assert.equal(rows().length, 2)
-  f.button('走っている 1').onclick()
-  f.button('片付け候補 1').onclick()
-  f.button('マージ済み 1件').onclick()
-  assert.equal(rows().length, 4)
+
+  for (const name of ['Actions の課金', '走っている', '片付けてよい', '常設', '読めなかったもの']) f.fold(name).onclick()
+  assert.deepEqual(rows().map((r) => r.className), ['card', 'item', 'item', 'item', 'item'])
+  assert.match(f.text(), /item4 +dev-box/)
+  assert.match(f.text(), /item0 +マージ済み/)
+  assert.match(f.text(), /この機械 · item0 · 画面 タイムアウト/)
   assert.equal(f.elements('p').length, 1)
+
   await f.button('更新').onclick()
-  assert.deepEqual(
-    f.calls.filter(([name]) => name === 'board.refresh'),
-    [['board.refresh', {}]]
-  )
-  f.receive({ ...f.board, generation: 4, rows: [] })
-  f.receive(f.board)
-  assert.equal(rows().length, 0)
-  assert.match(f.text(), /あなたの番の workspace はありません/)
+  assert.deepEqual(f.calls.filter(([name]) => name === 'board.refresh'), [['board.refresh', {}]])
 })
+
+test('あなた待ちが無い・読めていない・一覧を読めないを見分ける', async () => {
+  const f = await setup()
+  f.receive({ ...f.board, generation: 4, rows: f.board.rows.filter((r) => r.group !== 'yours') })
+  assert.match(f.text(), /0 件があなた待ち.*あなた待ちの workspace はありません/)
+  f.receive({ ...f.board, generation: 5, rows: [], failures: ['local · 一覧 タイムアウト'] })
+  assert.match(f.text(), /まだ読めていません/)
+  assert.doesNotMatch(f.text(), /件があなた待ち/)
+  assert.deepEqual(f.elements('aside').map((e) => e.textContent), ['この機械 · 一覧 タイムアウト'])
+  f.receive({ ...f.board, generation: 6, rows: [], failures: [], collectedAt: null, refreshing: true })
+  assert.match(f.text(), /読み込み中…/)
+  f.receive({ ...f.board, generation: 7, rows: [], failures: [] })
+  assert.match(f.text(), /0 件があなた待ち/)
+})
+
+test('札は急ぎの頼みを先に並べ、頼みの言葉を原因から決める', async () => {
+  const f = await setup()
+  const base = f.board.rows[3]
+  const rows = [['instructions', '返事をする'], ['review', 'マージするか決める'], ['approval', '承認するか決める'], ['resume', '再開のしかたを選ぶ（1 か 2）'], ['input', '入力する']]
+    .map(([cause], i) => ({ ...base, cause, key: 'y' + i, name: 'y' + i, title: cause === 'review' ? '注文の取消' : undefined, machine: i ? 'local' : 'dev-box' }))
+  f.receive({ ...f.board, generation: 4, rows })
+  const cards = f.elements('article')
+  assert.deepEqual(cards.map((c) => c.all().find((e) => e.className === 'ask').textContent),
+    ['承認するか決める', '再開のしかたを選ぶ（1 か 2）', '入力する', 'マージするか決める', '返事をする'])
+  assert.deepEqual(cards.map((c) => c.className), ['card urgent', 'card urgent', 'card urgent', 'card', 'card'])
+  assert.match(f.label(cards[3]), /注文の取消.*y1/)
+  assert.match(f.label(cards[4]), /y0 .*dev-box/)
+})
+
 test('copyGesture', async () => {
   const f = await setup()
   f.button('詳細').onclick()
@@ -222,8 +249,7 @@ test('row feedback survives redraw within one worker', async () => {
   const f = await setup()
   f.button('詳細').onclick()
   await f.button('コピー').onclick()
-  f.button('片付け候補 1').onclick()
-  f.button('マージ済み 1件').onclick()
+  f.fold('片付けてよい').onclick()
   await f.button('item0').onclick()
   f.receive({ ...f.board, generation: 4 })
   assert.match(f.text(), /コピーしました/)
@@ -259,26 +285,32 @@ test('同じ行でコマンドが変わると、選んでいた古いコマン�
   assert.equal(f.button('コピー').title, 'tidy item3')
 })
 
-test('cause counts and expansion follow the worker', async () => {
+test('止まっている原因の件数と開閉は worker に従う', async () => {
   const f = await setup()
   const extra = { ...f.board.rows[4], key: '5', name: 'item5' }
-  const board = { ...f.board, rows: [...f.board.rows, extra, { ...extra, key: '6', name: 'item6', cause: 'conflict' }] }
+  const board = { ...f.board, rows: [...f.board.rows, extra, { ...extra, key: '6', name: 'item6', cause: 'conflict', next: 'main を取り込む' }] }
   f.receive(board)
-  assert.ok(f.button('止まっている 3'))
-  f.button('止まっている 3').onclick()
-  assert.equal(f.elements('button').filter((b) => b.textContent === 'Actions の課金 2件').length, 1)
-  assert.ok(f.button('マージ先と衝突 1件'))
+  const folds = f.elements('button').filter((b) => b.className === 'fold').map(f.label)
+  assert.deepEqual(folds.slice(0, 2), ['2 Actions の課金 review', '1 マージ先と衝突 main を取り込む'])
   assert.equal(f.button('item4'), undefined)
-  f.button('Actions の課金 2件').onclick()
-  f.button('詳細').onclick()
+  f.fold('Actions の課金').onclick()
+  f.elements('button').filter((b) => b.textContent === '詳細').at(-1).onclick()
   f.receive({ ...board, generation: 4 })
   assert.ok(f.button('item4') && f.button('item5') && !f.button('item6'))
   assert.equal(f.elements('p').length, 1)
+  assert.equal(f.fold('Actions の課金').ariaExpanded, 'true')
   await f.button('item5').onclick()
   assert.equal(f.calls.at(-1)[1].key, '5')
   f.receive({ ...board, workerId: 'new' })
   assert.equal(f.button('item4'), undefined)
   assert.equal(f.button('コピー'), undefined)
+})
+
+test('止まっている原因の次の一手は、行ごとに違えば出さない', async () => {
+  const f = await setup()
+  const stop = f.board.rows[4]
+  f.receive({ ...f.board, rows: [stop, { ...stop, key: '9', name: 'item9', next: '別の手' }] })
+  assert.equal(f.label(f.fold('Actions の課金')), '2 Actions の課金')
 })
 
 test('発言がない行は一段で、詳細ボタンのクリックが伝播しても移動しない', async () => {
@@ -325,9 +357,9 @@ test('並び替えても同じ行に詳細と手動コピーの選択を保つ',
   assert.ok(field.selected)
   field.selected = false
   await scan(['b', 'a'], 5)
-  const lines = f.elements('div').filter((el) => el.className === 'line')
-  assert.deepEqual(lines.map((line) => [line.children[0].textContent, line.children.at(-1).ariaExpanded]),
-    [['b', 'false'], ['a', 'true']])
+  const cards = f.elements('article')
+  assert.deepEqual(cards.map((card) => [card.all().find((e) => e.className === 't').textContent,
+    card.all().find((e) => e.className === 'more').ariaExpanded]), [['b', 'false'], ['a', 'true']])
   assert.equal(f.elements('textarea')[0], field)
   assert.ok(field.selected && field.readOnly)
   assert.equal(field.value, command)

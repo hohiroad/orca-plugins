@@ -2,7 +2,7 @@ import { basename, isAbsolute } from 'node:path'
 import { checkState, checks, classify } from './classify.ts'
 import { code, execute, limited, type Runner } from './io.ts'
 import { folder, ledger } from './ledger.ts'
-import { cleanMessage, clean, empty, type Agent, type Ledger, type Pr, type Target } from './model.ts'
+import { causes, cleanMessage, clean, empty, type Agent, type Ledger, type Pr, type Row, type Target } from './model.ts'
 import { environmentName, type Config } from './settings.ts'
 
 type Sources = {
@@ -36,8 +36,21 @@ type Tree = {
   agents: any[]
   main: boolean
   lastOutput?: number
+  parent?: string
+  title?: string
 }
 const limit = 300
+const titleLimit = 100
+// Agent titles that only say which step a worker is on name no work.
+const stepTitle = /^(?:worker-|executor r\d)|^[A-Z][a-z]+ .*\b(?:task|instructions|worker|title)\b/
+function workTitle(w: any, name: string) {
+  const candidates = [w.comment, ...(w.agents ?? []).flatMap((a: any) => [a?.taskTitle, a?.conversationName])]
+  for (const value of candidates) {
+    if (typeof value !== 'string') continue
+    const title = clean(value.replace(/\s+/g, ' ')).slice(0, titleLimit)
+    if (title && title !== name && !stepTitle.test(title)) return title
+  }
+}
 const validNumber = (n: any) => Number.isSafeInteger(n) && n > 0
 const validSlug = (s: any) =>
   typeof s === 'string' && /^[\w-]+\/[\w.-]+$/.test(s) && !['.', '..'].includes(s.split('/')[1])
@@ -181,6 +194,22 @@ function github(run: Runner, slugCache?: Map<string, string>) {
   return { slug, lookup }
 }
 
+const onScreen = new Set(['resume', 'approval', 'input', 'custom-waiting'])
+// A worker whose coordinator is on the board and still active waits for the coordinator, not for the user.
+function delegate(trees: Tree[], rows: Row[]) {
+  const groups = new Map(trees.map((t, i) => [JSON.stringify([t.env, t.id]), rows[i].group]))
+  trees.forEach((t, i) => {
+    const row = rows[i]
+    if (row.group !== 'yours' || onScreen.has(row.cause) || !t.parent) return
+    const parent = groups.get(JSON.stringify([t.env, t.parent]))
+    if (parent !== 'yours' && parent !== 'running') return
+    row.group = 'delegated'
+    row.cause = 'coordinated'
+    row.reason = causes.coordinated[1]
+    delete row.lastAssistantMessage
+  })
+}
+
 export async function collect(config: Config, options: Options = {}) {
   const board = empty()
   board.failures = [...config.failures]
@@ -241,12 +270,15 @@ export async function collect(config: Config, options: Options = {}) {
             : id.startsWith('folder:')
               ? id
               : 'id:' + id
+        const name = clean((typeof w.displayName === 'string' && w.displayName) || basename(w.path))
         trees.push({
           id,
           selector,
           path: w.path,
           env,
-          name: clean((typeof w.displayName === 'string' && w.displayName) || basename(w.path)),
+          name,
+          title: workTitle(w, name),
+          parent: typeof w.parentWorktreeId === 'string' && w.parentWorktreeId ? w.parentWorktreeId : undefined,
           repoId: typeof w.repoId === 'string' ? w.repoId : undefined,
           repo: typeof w.repo === 'string' ? w.repo : '',
           branch: typeof w.branch === 'string' ? w.branch.replace(/^refs\/heads\//, '') : '',
@@ -397,9 +429,10 @@ export async function collect(config: Config, options: Options = {}) {
         now()
       )
       targets.set(key, { environment: t.env, id: t.id, selector: t.selector, path: t.path, terminal: target })
-      return { ...decision, key, machine, name: t.name }
+      return { ...decision, key, machine, name: t.name, ...(t.title ? { title: t.title } : {}) }
     })
   )
+  delegate(trees, rows)
   board.rows = rows
   board.notes.push(...notes)
   board.collectedAt = now()

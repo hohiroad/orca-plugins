@@ -4,7 +4,7 @@
   "id": "workspace-board",
   "name": "Workspace Board",
   "version": "0.1.0",
-  "description": "ワークスペースごとに作業状況と PR、次にすることを確認します。",
+  "description": "あなた待ちのワークスペースを先に出し、ほかは原因ごとの件数にまとめて確認します。",
   "license": "MIT",
   "engines": {
     "orca": ">=1.4.291"
@@ -48,7 +48,7 @@
     "statusBarItems": [
       {
         "id": "counts",
-        "text": "あなたの番 0",
+        "text": "あなた待ち 0",
         "command": "workspace-board.refresh",
         "icon": "layers"
       }

@@ -45,9 +45,11 @@ export const causes = {
   'usage-limit': ['stopped', '利用上限'],
   'five-hour': ['stopped', '5 時間の枠'],
   'custom-stopped': ['stopped', '追加の停止条件'],
+  'after-merge': ['stopped', 'マージ後にも出力あり'],
   'ledger-old': ['stopped', '台帳が古い'],
   'fetch-failed': ['stopped', '取得失敗'],
   unchecked: ['stopped', 'まだ確かめていない'],
+  coordinated: ['delegated', 'coordinator が見ている'],
   working: ['running', '作業中'],
   'ci-running': ['running', 'CI 実行中'],
   'ledger-fresh': ['running', '台帳を更新'],
@@ -73,7 +75,7 @@ export type Decision = {
   age: string
   copyText?: string
 }
-export type Row = Omit<Decision, 'target'> & { key: string; machine: string; name: string }
+export type Row = Omit<Decision, 'target'> & { key: string; machine: string; name: string; title?: string }
 export type Snapshot = {
   workerId: string
   generation: number

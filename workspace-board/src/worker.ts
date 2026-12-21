@@ -86,7 +86,7 @@ export function start(api: OrcaWorkerApi, options: Parameters<typeof collect>[1]
     board = { ...snapshot, workerId, generation: board.generation + 1 }
     const yours = board.rows.filter((r) => r.group === 'yours').length
     const stopped = board.rows.filter((r) => r.group === 'stopped').length
-    const text = 'あなたの番 ' + yours + (stopped ? '・止まっている ' + stopped : '')
+    const text = 'あなた待ち ' + yours + (stopped ? '・止まっている ' + stopped : '')
     void api.host.call('statusBar.update', { id: 'counts', text }).catch(() => {
       if (!disposed) api.log('ステータスバーを更新できませんでした')
     })
