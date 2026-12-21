@@ -157,9 +157,23 @@ test('target priority across rules', () => {
   assert.equal(row({ agents: [agent] }).target, 'term_a')
   assert.equal(row({ agents: [first], pr: open }).target, 'term_a')
   assert.equal(row({ agents: [first, live], pr: open }).target, 'term_b')
-  assert.equal(row({ agents: [agent, wait] }).target, 'term_c')
-  assert.equal(row({ main: true, agents: [first, live, wait, resume] }).target, 'term_d')
+  const pick = (r) => [r.rule, r.state, r.cause, r.target]
+  assert.deepEqual(pick(row({ agents: [agent, wait] })), ['R2', 'Running', 'working', 'term_c'])
+  assert.deepEqual(pick(row({ agents: [wait, agent] })), ['R2', 'Running', 'working', 'term_c'])
+  assert.deepEqual(pick(row({ main: true, agents: [first, live, wait, resume] })), ['R0', 'Permanent', 'main', 'term_d'])
+  assert.deepEqual(pick(row({ missing: true, agents: [resume] })), ['R0', 'Done', 'folder-missing', 'term_d'])
   assert.equal(row().target, undefined)
+})
+
+test('理由が重なったときは、規則の順で前のものを選ぶ', () => {
+  const reused = { pr: { ...open, state: 'MERGED', endedAt: now - 5 * 3600000 }, lastOutput: now }
+  const old = { ledger: { mtime: 0, last: '確認' } }
+  for (const [data, cause] of [
+    [{ ...reused, prFailed: true }, 'after-merge'],
+    [{ ...old, failed: true, unchecked: true }, 'ledger-old'],
+    [{ failed: true, unchecked: true }, 'fetch-failed']
+  ])
+    assert.equal(row(data).cause, cause, JSON.stringify(data))
 })
 
 test('working agents ignore only stopped patterns', () => {

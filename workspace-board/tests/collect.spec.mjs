@@ -63,6 +63,16 @@ function fixture(overrides = {}) {
   const find = (op) => calls.filter((c) => c.args.join(' ').startsWith(op))
   return { get, find, calls, responses }
 }
+test('Orca が作業中・入力待ちと伝える端末は、状態の値がそれ以外でも作業中・入力待ちとして分ける', async () => {
+  for (const [program, screen, cause] of [['working', '5h 3% · 7d 100%', 'working'], ['waiting', 'sample', 'input']]) {
+    const f = fixture({
+      'worktree ps': ok({ worktrees: [{ ...work, agents: [{ ...agent, state: 'idle', programStatus: { state: program } }] }] }),
+      'terminal read': ok({ terminal: { status: 'running', tail: [screen] } })
+    })
+    const r = (await f.get()).rows[0]
+    assert.deepEqual([r.rule, r.cause], ['R2', cause], program)
+  }
+})
 test('scopedEvidence', async () => {
   const f = fixture({
     'worktree ps': ok({
