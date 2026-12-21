@@ -219,6 +219,26 @@ test('pairedJump', async (t) => {
   assert.equal((await f.jump('1')).ok, false)
   assert.deepEqual(f.calls, [])
 })
+test('読み取りの許可を 1 つでも外したら、移動の前も途中も Orca を動かさない', async (t) => {
+  for (const drop of ['workspace:read', 'terminal:read', 'agent:read', 'settings:own'])
+  for (const during of [false, true]) {
+    const f = await setup(t)
+    const input = { workerId: f.get().workerId, generation: f.get().generation, key: '1' }
+    const withdraw = () => {
+      f.api.grantedCapabilities = f.api.grantedCapabilities.filter((c) => c !== drop)
+    }
+    if (during) {
+      f.opts.switch = { ok: false, error: { code: 'terminal_not_found' } }
+      f.opts.onSwitch = withdraw
+    } else withdraw()
+    f.calls.length = 0
+    const result = await f.requests['board.jump'](input)
+    assert.equal(result.ok, false, drop)
+    assert.equal(f.count('orca terminal switch'), during ? 1 : 0, drop)
+    assert.equal(f.count('orca worktree activate'), 0, drop)
+    f.stop()
+  }
+})
 test('snapshotIsolation', async (t) => {
   const f = await setup(t)
   assert.equal(f.get().rows.length, 2)
