@@ -389,3 +389,10 @@ test('札のボタン以外の所を押しても、その workspace へ移る', 
   await tick()
   assert.deepEqual(f.calls.at(-1), ['board.jump', { workerId: 'first', key: '3', generation: 3 }])
 })
+
+test('機械の名前に区切りの文字が入っていても、一覧の失敗は全体の失敗として出す', async () => {
+  const f = await setup()
+  f.receive({ ...f.board, rows: [f.board.rows[0]], failures: ['Dev · Box · 一覧 アクセス拒否'] })
+  assert.match(f.text(), /読めた範囲には、あなた待ちの workspace はありません/)
+  assert.deepEqual(f.elements('aside').map((e) => e.textContent), ['Dev · Box · 一覧 アクセス拒否'])
+})

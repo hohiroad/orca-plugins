@@ -170,6 +170,7 @@ export function classify(e: Evidence, now: number): Decision {
     return result('R3', 'Done', 'merged', '片付ける', agents.length ? 'マージ済み・端末あり' : undefined)
   if (!reused && p?.state === 'CLOSED') return result('R3', 'Done', 'closed', '中身を確認して片付ける')
   if (reused) return result('R3', 'Stopped', 'after-merge', '続きか片付けかを確かめる')
+  if (e.prFailed) return result('R3', 'Stopped', 'fetch-failed', '更新')
   const l = e.ledger
   if (l?.closed) return result('R4', 'Done', 'ledger-closed', '片付ける')
   if (l && now - l.mtime <= (e.freshHours ?? 2) * 3600000)

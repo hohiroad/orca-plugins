@@ -256,3 +256,9 @@ test('マージ後に出力がある branch は、台帳が終了でも片付け
 test('文末の端末の番号を除いても、句点を残して 2 文で切る', () => {
   assert.equal(brief('Sent to term_7. Done. Next.'), 'Sent to 端末. Done.')
 })
+
+test('PR を読めなかった行は、台帳が終了でも片付けを勧めない', () => {
+  const r = expect({ prFailed: true, ledger: { mtime: now - 60000, closed: true, last: 'ok' }, cleanup: 'tidy <name>' },
+    'R3', 'Stopped', /取得失敗/, /更新/)
+  assert.equal(r.copyText, undefined)
+})

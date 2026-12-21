@@ -42,13 +42,13 @@ type Tree = {
 const limit = 300
 const titleLimit = 100
 // Agent titles that only say which step a worker is on name no work.
-const stepTitle = /^(?:worker-|executor r\d)|^[A-Z][a-z]+ .*\b(?:task|instructions|worker|title)\b/
+const stepTitle = /^(?:worker-|executor r\d)|^[A-Z][a-z]+(?: (?:the|your|this))?(?: (?:task|worker))? (?:task|instructions|worker|title)s?$/
 function workTitle(w: any, name: string) {
   const candidates = [w.comment, ...(w.agents ?? []).flatMap((a: any) => [a?.taskTitle, a?.conversationName])]
   for (const value of candidates) {
     if (typeof value !== 'string') continue
     const title = clean(value.replace(/\s+/g, ' ')).slice(0, titleLimit)
-    if (title && title !== name && !stepTitle.test(title)) return title
+    if (title && title !== name && (value === w.comment || !stepTitle.test(title))) return title
   }
 }
 const validNumber = (n: any) => Number.isSafeInteger(n) && n > 0
@@ -108,8 +108,7 @@ function github(run: Runner, slugCache?: Map<string, string>) {
             validNumber(p?.number) &&
             ['OPEN', 'MERGED', 'CLOSED'].includes(p.state) &&
             typeof p.headRefName === 'string' &&
-            Number.isFinite(Date.parse(p.updatedAt)) &&
-            (p.state === 'OPEN' || Number.isFinite(Date.parse(p.state === 'MERGED' ? p.mergedAt : p.closedAt)))
+            Number.isFinite(Date.parse(p.updatedAt))
         )
     )
     const order = ['OPEN', 'MERGED', 'CLOSED']
@@ -176,11 +175,12 @@ function github(run: Runner, slugCache?: Map<string, string>) {
         item.headRepository.nameWithOwner.toLowerCase() === repo.toLowerCase()
     )
     if (!match) return
+    const end = Date.parse(match.state === 'MERGED' ? match.mergedAt : match.closedAt)
+    requireData(match.state === 'OPEN' || Number.isFinite(end))
     repo = match.headRepository.nameWithOwner
     s.pr = { slug: repo, number: match.number, state: match.state }
-    if (match.state !== 'OPEN') {
-      s.pr.endedAt = Date.parse(match.state === 'MERGED' ? match.mergedAt : match.closedAt)
-    } else {
+    if (match.state !== 'OPEN') s.pr.endedAt = end
+    else {
       try {
         const { detail, errors } = await view(repo + ':' + match.number)
         Object.assign(s.pr, detail)

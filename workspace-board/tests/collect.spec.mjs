@@ -851,6 +851,8 @@ test('大文字と小文字だけが違う repository の PR 一覧は 1 回だ�
   })
   await f.get()
   assert.equal(f.find('pr list').length, 1)
+  f.responses['pr list'] = Array.from({ length: 300 }, (_, i) => ({ ...pr, number: i + 1, headRefName: 'other' }))
+  assert.deepEqual((await f.get()).notes, ['example/app · 直近の PR 300件のみ'])
 })
 
 test('フォルダの有無は実物で見て、無いときだけ消えたとみなす', async (t) => {
@@ -862,4 +864,31 @@ test('フォルダの有無は実物で見て、無いときだけ消えたと�
   assert.equal(await folder(dir), true)
   assert.equal(await folder(join(dir, 'missing')), false)
   await assert.rejects(folder(file), /unavailable/)
+})
+
+test('終わった日時を読めないのが別の branch の PR なら、この行の判定は変えない', async () => {
+  const good = { ...pr, state: 'MERGED' }
+  const bad = { ...good, mergedAt: 'invalid' }
+  const later = { ...work, lastOutputAt: '2026-01-02T00:00Z' }
+  const ledger = { mtime: 1, lines: ['Closed'] }
+  const raw = { environments: '["dev-box"]', sshHosts: '{"dev-box":"dev-ssh"}', ledgerPath: '/notes/<name>/ledger',
+    ledgerClosed: '^Closed$', cleanup: 'tidy <name>' }
+  const scan = (list) => fixture({
+    'worktree ps': (a) => ok({ worktrees: a.includes('--environment') ? [later] : [] }), 'pr list': list, ssh: ledger
+  }).get(raw)
+  for (const list of [[good], [good, { ...bad, number: 8, headRefName: 'other' }]]) {
+    const b = await scan(list)
+    assert.deepEqual([b.rows[0].cause, b.rows[0].copyText, b.failures], ['after-merge', undefined, []])
+  }
+  const b = await scan([bad])
+  assert.deepEqual([b.rows[0].cause, b.rows[0].copyText], ['fetch-failed', undefined])
+  assert.equal(b.failures.length, 1)
+})
+
+test('人が書いた Orca のコメントは、段取りに似た語を含んでも題に使う', async () => {
+  const w = { ...work, comment: 'Fix duplicate task notifications', agents: [{ ...agent, state: 'waiting', taskTitle: 'Fallback' }] }
+  const b = await fixture({ 'worktree ps': ok({ worktrees: [w] }) }).get()
+  assert.equal(b.rows[0].title, 'Fix duplicate task notifications')
+  const v = { ...work, agents: [{ ...agent, state: 'waiting', taskTitle: 'Fix duplicate task notifications' }] }
+  assert.equal((await fixture({ 'worktree ps': ok({ worktrees: [v] }) }).get()).rows[0].title, 'Fix duplicate task notifications')
 })
