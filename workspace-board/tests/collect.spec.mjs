@@ -552,7 +552,10 @@ test('読めないワークスペースは失敗として出し、移動先に�
     { ...work, worktreeId: '' },
     { ...work, worktreeId: 'path', path: 7 },
     ...['branch', 'repo', 'repoId', 'displayName', 'parentWorktreeId'].map((k) => ({ ...work, worktreeId: k, [k]: ['x'] })),
-    { ...work, worktreeId: 'main', isMainWorktree: 'true' }
+    { ...work, worktreeId: 'main', isMainWorktree: 'true' },
+    ...[null, 'term_a', [], { hasLivePty: 'true' }, { address: 7 }, { state: ['waiting'] }, { lastAssistantMessage: 7 },
+      { programStatus: 'working' }, { programStatus: [] }, { programStatus: { state: ['working'] } }]
+      .map((a, i) => ({ ...work, worktreeId: 'agent' + i, agents: [a && typeof a === 'object' && !Array.isArray(a) ? { ...agent, ...a } : a] }))
   ]
   const f = fixture({ 'worktree ps': ok({ worktrees: [...bad, work] }) })
   const board = await f.get()

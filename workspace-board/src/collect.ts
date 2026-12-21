@@ -70,6 +70,14 @@ function dateText(v: unknown) {
   return Date.parse(v as string)
 }
 const optional = (v: unknown, type: string) => v == null || typeof v === type
+const validAgent = (a: any) =>
+  a != null &&
+  typeof a === 'object' &&
+  !Array.isArray(a) &&
+  optional(a.hasLivePty, 'boolean') &&
+  ['address', 'state', 'lastAssistantMessage'].every((k) => optional(a[k], 'string')) &&
+  (a.programStatus == null ||
+    (typeof a.programStatus === 'object' && !Array.isArray(a.programStatus) && optional(a.programStatus.state, 'string')))
 const validSlug = (s: any) =>
   typeof s === 'string' && /^[\w-]+\/[\w.-]+$/.test(s) && !['.', '..'].includes(s.split('/')[1])
 function omittedEnvironment(selector: unknown) {
@@ -272,7 +280,7 @@ export async function collect(config: Config, options: Options = {}) {
           /^[-\s]|[\x00-\x1f]/.test(id) ||
           typeof w.path !== 'string' ||
           !isAbsolute(w.path) ||
-          (w.agents != null && !Array.isArray(w.agents)) ||
+          (w.agents != null && !(Array.isArray(w.agents) && w.agents.every(validAgent))) ||
           !['branch', 'repo', 'repoId', 'displayName', 'parentWorktreeId'].every((k) => optional(w[k], 'string')) ||
           !optional(w.isMainWorktree, 'boolean')
         ) {
