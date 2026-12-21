@@ -61,10 +61,17 @@ export const defaultOrcaCliRunner: OrcaCliRunner = async (args, timeoutMs) => {
       lastErr = err
       const code = (err as NodeJS.ErrnoException)?.code
       if (code === 'ENOENT') continue
-      throw new Error(formatExecError(err))
+      throw execFailure(err)
     }
   }
-  throw new Error(formatExecError(lastErr ?? 'orca CLI not found'))
+  throw execFailure(lastErr ?? 'orca CLI not found')
+}
+
+/** A failed CLI run; `cliCode` is the CLI's own error code, read from its JSON answer on stdout only. */
+function execFailure(err: unknown): Error & { cliCode?: string } {
+  const stdout = (err as { stdout?: unknown } | null)?.stdout
+  const cliCode = typeof stdout === 'string' ? cliErrorCode(stdout) : undefined
+  return Object.assign(new Error(formatExecError(err)), cliCode ? { cliCode } : {})
 }
 
 function parseJsonSafe(stdout: string): Record<string, unknown> | null {
@@ -426,7 +433,11 @@ export async function showPairedTerminal(
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
-    return { found: false, gone: isGoneTerminal(msg), message: describeCliFailure(msg, target.environment) }
+    // Only the CLI's own answer says the terminal is gone; words in an error message (stderr
+    // included) do not.
+    const cliCode = (err as { cliCode?: unknown } | null)?.cliCode
+    const gone = cliCode === 'terminal_handle_stale' || cliCode === 'terminal_not_found'
+    return { found: false, gone, message: describeCliFailure(msg, target.environment) }
   }
 }
 

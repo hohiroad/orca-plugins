@@ -1301,7 +1301,7 @@ test('orca-cli-bridge: sends a reply to a paired terminal once and reports stale
   let staleCalls = 0
   const staleRunner = async () => {
     staleCalls += 1
-    throw new Error('{\n  "ok": false,\n  "error": {\n    "code": "terminal_handle_stale",\n    "message": "terminal_handle_stale"')
+    throw Object.assign(new Error('{\n  "ok": false,\n  "error": {\n    "code": "terminal_handle_stale",\n    "message": "terminal_handle_stale"'), { cliCode: 'terminal_handle_stale' })
   }
   const stale = await sendViaPairedCli({ environment: 'dev-box', terminalId: 'term_gone', text: 'x' }, staleRunner)
   assert.equal(stale.ok, false)
@@ -1368,6 +1368,15 @@ test('orca-cli-bridge: a failed CLI keeps its error code even when its output is
   try {
     const shown = await showPairedTerminal({ environment: 'dev-box', terminalId: 'term_gone' })
     assert.deepEqual([shown.found, shown.gone], [false, true])
+    // The code on stderr, with no answer on stdout, is not the CLI saying so.
+    await fs.writeFile(fake, `#!/usr/bin/env node\nprocess.stderr.write(JSON.stringify({ ok: false, error: { code: 'terminal_not_found' } }))\nprocess.stdout.write('connection lost')\nprocess.exit(1)\n`, { mode: 0o755 })
+    const unsure = await showPairedTerminal({ environment: 'dev-box', terminalId: 'term_r' })
+    assert.deepEqual([unsure.found, unsure.gone], [false, false])
+    // Nor is a message that only reads like one.
+    const worded = await showPairedTerminal({ environment: 'dev-box', terminalId: 'term_r' }, async () => {
+      throw new Error('{"ok":false,"error":{"code":"terminal_not_found"}}')
+    })
+    assert.equal(worded.gone, false)
   } finally {
     if (saved === undefined) delete process.env.ORCA_CLI_COMMAND
     else process.env.ORCA_CLI_COMMAND = saved
