@@ -172,13 +172,10 @@ function github(run: Runner, slugCache?: Map<string, string>) {
   async function lookup(repo: string, branch: string, s: Sources) {
     const items = await list(repo.toLowerCase())
     if (items.length >= limit) s.truncated = repo.toLowerCase()
-    // A PR on this branch whose head repository is unknown could be this row's, so an older PR must not stand in for it.
-    const match = items.find((item) => {
-      if (item.headRefName !== branch) return false
-      const owner = item.headRepository?.nameWithOwner
-      requireData(typeof owner === 'string')
-      return owner.toLowerCase() === repo.toLowerCase()
-    })
+    // A PR on this branch whose head repository is unknown could be this row's, so no other PR may stand in for it.
+    const same = items.filter((item) => item.headRefName === branch)
+    requireData(same.every((item) => validSlug(item.headRepository?.nameWithOwner)))
+    const match = same.find((item) => item.headRepository.nameWithOwner.toLowerCase() === repo.toLowerCase())
     if (!match) return
     const end = Date.parse(match.state === 'MERGED' ? match.mergedAt : match.closedAt)
     requireData(match.state === 'OPEN' || Number.isFinite(end))

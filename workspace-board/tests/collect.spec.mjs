@@ -949,9 +949,17 @@ test('同じ branch の PR の持ち主が読めないときは、古い PR で�
   const merged = { ...pr, number: 1, state: 'MERGED' }
   const scan = (list) => fixture({ 'pr list': list, 'pr view': { ...detail, mergeStateStatus: 'CLEAN', statusCheckRollup: [] } })
     .get({ cleanup: 'tidy <name>' })
-  const unknown = await scan([merged, { ...pr, number: 2, headRepository: {} }])
-  assert.deepEqual(unknown.rows.map((r) => [r.cause, r.copyText]), unknown.rows.map(() => ['fetch-failed', undefined]))
-  assert.equal(unknown.failures.length, unknown.rows.length)
+  const later = { ...pr, number: 2, updatedAt: '2026-02-01T00:00Z' }
+  for (const other of [
+    { ...later, headRepository: {} },
+    { ...later, headRepository: null, state: 'CLOSED', mergedAt: null },
+    { ...later, headRepository: { nameWithOwner: '' } },
+    { ...later, headRepository: { nameWithOwner: 'app' } }
+  ]) {
+    const unknown = await scan([merged, other])
+    assert.deepEqual(unknown.rows.map((r) => [r.cause, r.copyText]), unknown.rows.map(() => ['fetch-failed', undefined]))
+    assert.equal(unknown.failures.length, unknown.rows.length)
+  }
   const fork = await scan([merged, { ...pr, number: 2, headRepository: { nameWithOwner: 'fork/app' } }])
   assert.equal(fork.rows[0].pr, '#1 マージ済み')
   const elsewhere = await scan([merged, { ...pr, number: 2, headRefName: 'other', headRepository: {} }])
