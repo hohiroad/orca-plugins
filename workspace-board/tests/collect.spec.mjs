@@ -550,7 +550,9 @@ test('読めないワークスペースは失敗として出し、移動先に�
     { ...work, worktreeId: 'rel', path: 'work/topic' },
     { ...work, worktreeId: 'agents', agents: {} },
     { ...work, worktreeId: '' },
-    { ...work, worktreeId: 'path', path: 7 }
+    { ...work, worktreeId: 'path', path: 7 },
+    ...['branch', 'repo', 'repoId', 'displayName', 'parentWorktreeId'].map((k) => ({ ...work, worktreeId: k, [k]: ['x'] })),
+    { ...work, worktreeId: 'main', isMainWorktree: 'true' }
   ]
   const f = fixture({ 'worktree ps': ok({ worktrees: [...bad, work] }) })
   const board = await f.get()
@@ -1178,13 +1180,13 @@ test('追加の待機条件は、200 字と 20 件までを使い、超えた分
 test('PR の時刻が文字列の日時でなければ、PR を読めなかったとして片付けを勧めない', async () => {
   const worktrees = [{ ...work, lastOutputAt: '2026-02-01T00:00Z' }]
   for (const state of ['MERGED', 'CLOSED'])
-    for (const end of [[2027], 2027, 'invalid']) {
+    for (const end of [[2027], 2027, 'invalid', 'not a date 2027', '2026-02-30T00:00:00Z', '2026-01-01', '2026-01-01T24:00Z']) {
       const p = { ...pr, state, mergedAt: null, closedAt: null, [state === 'MERGED' ? 'mergedAt' : 'closedAt']: end }
       const board = await fixture({ 'worktree ps': ok({ worktrees }), 'pr list': [p] }).get({ cleanup: 'tidy <name>' })
       assert.deepEqual([board.rows[0].cause, board.rows[0].copyText], ['fetch-failed', undefined], state + ' ' + JSON.stringify(end))
       assert.ok(board.failures.includes('local · topic-coord · PR 解析失敗'))
     }
-  for (const updatedAt of [[2027], 2027]) {
+  for (const updatedAt of [[2027], 2027, 'not a date 2027', '2026-02-30T00:00:00Z']) {
     const board = await fixture({ 'worktree ps': ok({ worktrees }), 'pr list': [{ ...pr, state: 'MERGED', updatedAt }, { ...pr, state: 'MERGED', number: 8 }] })
       .get({ cleanup: 'tidy <name>' })
     assert.deepEqual([board.rows[0].pr, board.rows[0].copyText], ['取得失敗', undefined], JSON.stringify(updatedAt))
@@ -1195,12 +1197,12 @@ test('最終出力の時刻が読めないときは、行の失敗として出�
   for (const state of ['MERGED', 'CLOSED']) {
     const scan = (lastOutputAt) => fixture({ 'worktree ps': ok({ worktrees: [{ ...work, lastOutputAt }] }), 'pr list': [{ ...pr, state }] })
       .get({ cleanup: 'tidy <name>' })
-    for (const value of ['invalid', -1e20, 1e20, [2020], {}, true]) {
+    for (const value of ['invalid', -1e20, 1e20, [2020], {}, true, '2025-02-29T00:00Z', 'Dec 1 2025']) {
       const bad = await scan(value)
       assert.deepEqual([bad.rows[0].cause, bad.rows[0].copyText], ['fetch-failed', undefined], state + ' ' + JSON.stringify(value))
       assert.ok(bad.failures.includes('local · topic-coord · 最終出力 解析失敗'), state + ' ' + JSON.stringify(value))
     }
-    for (const value of [Date.parse('2025-12-01T00:00Z'), '2025-12-01T00:00Z']) {
+    for (const value of [Date.parse('2025-12-01T00:00Z'), '2025-12-01T00:00Z', '2025-12-01T09:00:00.5+09:00', '2024-02-29T23:59:59Z']) {
       const good = await scan(value)
       assert.deepEqual([good.rows[0].cause, good.failures], [state === 'MERGED' ? 'merged' : 'closed', []], JSON.stringify(value))
     }

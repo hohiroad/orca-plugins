@@ -57,8 +57,19 @@ function workTitle(w: any, rawName: string) {
   }
 }
 const validNumber = (n: any) => Number.isSafeInteger(n) && n > 0
-// Date.parse turns any value into text first, so an array such as [2027] would read as a year.
-const dateText = (v: unknown) => (typeof v === 'string' ? Date.parse(v) : NaN)
+// GitHub and Orca send ISO 8601 times. Date.parse alone also accepts text that merely holds a year, rolls
+// 2026-02-30 over into March, and turns an array such as [2027] into text first.
+const isoTime = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/
+function dateText(v: unknown) {
+  const m = typeof v === 'string' ? isoTime.exec(v) : null
+  if (!m) return NaN
+  const [year, month, day, hour, minute, second] = m.slice(1).map((part) => Number(part ?? 0))
+  const date = new Date(Date.UTC(year, month - 1, day))
+  if (date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day || hour > 23 || minute > 59 || second > 59)
+    return NaN
+  return Date.parse(v as string)
+}
+const optional = (v: unknown, type: string) => v == null || typeof v === type
 const validSlug = (s: any) =>
   typeof s === 'string' && /^[\w-]+\/[\w.-]+$/.test(s) && !['.', '..'].includes(s.split('/')[1])
 function omittedEnvironment(selector: unknown) {
@@ -261,7 +272,9 @@ export async function collect(config: Config, options: Options = {}) {
           /^[-\s]|[\x00-\x1f]/.test(id) ||
           typeof w.path !== 'string' ||
           !isAbsolute(w.path) ||
-          (w.agents != null && !Array.isArray(w.agents))
+          (w.agents != null && !Array.isArray(w.agents)) ||
+          !['branch', 'repo', 'repoId', 'displayName', 'parentWorktreeId'].every((k) => optional(w[k], 'string')) ||
+          !optional(w.isMainWorktree, 'boolean')
         ) {
           board.failures.push(machine + ' · ワークスペースの解析失敗')
           continue
