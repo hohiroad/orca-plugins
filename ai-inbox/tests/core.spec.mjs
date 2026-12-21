@@ -1248,6 +1248,17 @@ test('reply route: a line that names a new terminal moves the note there, and a 
   // A replayed line (not newer than the newest seen) does not.
   assert.equal(ingest({ ...line, createdAt: 100 }, followed)[0].terminalId, 'term_live')
 
+  // A line without a send time cannot be ordered against one with it, so once a timed line has named
+  // the terminal, a timeless one read again does not take the note back to its own.
+  const timeless = { ...line, dedupeKey: 'mixed', terminalId: 'term_first', terminalTitle: undefined }
+  const timed = { ...timeless, terminalId: 'term_closed', terminalTitle: 'lead', createdAt: 200 }
+  let mixed = ingest(timed, ingest(timeless))
+  for (const step of ['read again', 'after the pick']) {
+    mixed = ingest(timed, ingest(timeless, mixed))
+    assert.equal(mixed[0].terminalId, step === 'read again' ? 'term_closed' : 'term_pick', step)
+    if (step === 'read again') mixed = [{ ...mixed[0], terminalId: 'term_pick', movedFrom: 'term_closed' }]
+  }
+
   // The terminal's workspace comes with it, and an older line read again takes neither back.
   const B = { ...L, id: 'b', name: 'b', path: '/home/dev/work/b' }
   const R = { ...L, id: 'r', name: 'r', path: '/home/dev/work/r', hostId: 'runtime:dev-box', environment: 'dev-box', worktreeSelector: 'id:r' }

@@ -325,10 +325,13 @@ export function upsertNote(
     const sameText =
       normalizeTextForDedupe(prev.title) === normalizeTextForDedupe(candidate.title) &&
       normalizeTextForDedupe(prev.body) === normalizeTextForDedupe(candidate.body)
+    // A polled line without a send time cannot be ordered against one with it, so once a timed line
+    // has named where the note's terminal is, a timeless one does not move it.
+    const unordered = replayed || (polled && sentAt === undefined && prev.lastSentAt !== undefined)
     // A replied note may have been moved to the terminal that took the place of its closed one; the
     // sender's line naming the closed terminal, read again, must not move it back.
     const newTerminal =
-      !replayed &&
+      !unordered &&
       candidate.terminalId !== undefined &&
       candidate.terminalId !== prev.movedFrom &&
       (prev.terminalId !== candidate.terminalId ||
@@ -338,7 +341,7 @@ export function upsertNote(
     // for a note without a terminal, a line without one. A replayed line, or one naming the closed
     // terminal the note was moved from, leaves both as they are.
     const takesPlace =
-      !replayed &&
+      !unordered &&
       (candidate.terminalId === undefined ? prev.terminalId === undefined : newTerminal || candidate.terminalId === prev.terminalId)
     const placeChanged = takesPlace && PLACE_FIELDS.some((key) => candidate[key] !== undefined && candidate[key] !== prev[key])
     const withDestination = (note: InboxNote): InboxNote => {
