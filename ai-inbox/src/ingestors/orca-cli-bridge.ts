@@ -397,9 +397,9 @@ function isGoneCode(code: unknown): boolean {
   return code === 'terminal_handle_stale' || code === 'terminal_not_found'
 }
 
-/** `code`: the CLI's own error code when the answer came with a failed run (`cliCode`). */
-function describeCliFailure(raw: string, environment: string, code?: unknown): string {
-  if (isGoneCode(code ?? cliErrorCode(raw))) {
+/** `code`: the CLI's own error code, from its answer (`cliErrorCode`) or a failed run (`cliCode`). */
+function describeCliFailure(raw: string, environment: string, code: unknown): string {
+  if (isGoneCode(code)) {
     return `Terminal not found on ${environment} (it may have been closed).`
   }
   // The CLI prints its error as JSON on stdout; a failed exec folds that into the message.
@@ -423,7 +423,7 @@ export async function showPairedTerminal(
       | Record<string, unknown>
       | undefined
     if (parsed?.ok !== true || !terminal) {
-      return { found: false, gone: isGoneCode(cliErrorCode(stdout)), message: describeCliFailure(stdout, target.environment) }
+      return { found: false, gone: isGoneCode(cliErrorCode(stdout)), message: describeCliFailure(stdout, target.environment, cliErrorCode(stdout)) }
     }
     return {
       found: true,
@@ -464,7 +464,7 @@ export async function listPairedTerminals(
   }
   const listed = parseJsonSafe(terminalOut)
   const result = listed?.result as Record<string, unknown> | undefined
-  if (listed?.ok !== true) return { ok: false, message: describeCliFailure(terminalOut, target.environment) }
+  if (listed?.ok !== true) return { ok: false, message: describeCliFailure(terminalOut, target.environment, cliErrorCode(terminalOut)) }
   if (!Array.isArray(result?.terminals)) {
     return { ok: false, message: `Could not list the terminals of this workspace on ${target.environment}.` }
   }
@@ -526,7 +526,7 @@ export async function sendViaPairedCli(
     if (parsed?.ok === true && send?.accepted === true) {
       return { ok: true, message: `Sent to ${target.terminalId} on ${target.environment}` }
     }
-    return { ok: false, message: describeCliFailure(stdout, target.environment) }
+    return { ok: false, message: describeCliFailure(stdout, target.environment, cliErrorCode(stdout)) }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
     if (msg.includes('"ok": false') || msg.includes('terminal_handle_stale')) {

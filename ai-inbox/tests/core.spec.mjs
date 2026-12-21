@@ -885,7 +885,7 @@ test('worker integration: end-to-end event capture, HTTP push, jump, and status 
         'feat/payments',
         '--json'
       ],
-      { timeout: 5000 }
+      { timeout: 5000, env: { ...process.env, ORCA_INBOX_URL: '', ORCA_INBOX_TOKEN: '' } }
     )
     const listState = JSON.parse(listStateOut)
     assert.equal(listState.ok, true)
@@ -910,7 +910,7 @@ test('worker integration: end-to-end event capture, HTTP push, jump, and status 
         'feat/payments',
         '--json'
       ],
-      { timeout: 5000 }
+      { timeout: 5000, env: { ...process.env, ORCA_INBOX_URL: '', ORCA_INBOX_TOKEN: '' } }
     )
     const repeatReceipt = JSON.parse(repeatOut)
     assert.equal(repeatReceipt.transports[0].response.suppressed, 1)
@@ -1377,6 +1377,7 @@ test('orca-cli-bridge: a failed CLI keeps its error code even when its output is
       throw new Error('{"ok":false,"error":{"code":"terminal_not_found"}}')
     })
     assert.equal(worded.gone, false)
+    assert.doesNotMatch(worded.message, /not found/)
     // An answer cut short is not the CLI saying so either, whether the run failed or not.
     await fs.writeFile(fake, `#!/usr/bin/env node\nprocess.stdout.write('{"ok":false,"error":{"code":"terminal_not_found"')\nprocess.exit(1)\n`, { mode: 0o755 })
     assert.equal((await showPairedTerminal({ environment: 'dev-box', terminalId: 'term_r' })).gone, false)
@@ -1766,7 +1767,7 @@ test('sender read: CLI --read and --level done put read on the wire, and the JSO
     const { stdout } = await execFileAsync(
       process.execPath,
       [cliPath, '--marker', '--json', '--read', '--title', 'Nothing to do', '--cwd', tmpDir],
-      { timeout: 5000 }
+      { timeout: 5000, env: { ...process.env, ORCA_INBOX_URL: '', ORCA_INBOX_TOKEN: '' } }
     )
     const receipt = JSON.parse(stdout.trim().split('\n').pop())
     assert.equal(receipt.note.read, true)
@@ -1774,7 +1775,7 @@ test('sender read: CLI --read and --level done put read on the wire, and the JSO
     assert.equal(marker[0].read, true)
 
     const file = path.join(tmpDir, 'inbox.jsonl')
-    const send = (args) => execFileAsync(process.execPath, [cliPath, '--file', file, '--cwd', tmpDir, ...args], { timeout: 5000 })
+    const send = (args) => execFileAsync(process.execPath, [cliPath, '--file', file, '--cwd', tmpDir, ...args], { timeout: 5000, env: { ...process.env, ORCA_INBOX_URL: '', ORCA_INBOX_TOKEN: '' } })
     await send(['--title', 'Ack only', '--read'])
     await send(['--title', 'Finished', '--level', 'done'])
     await send(['--title', 'Finished but look', '--level', 'done', '--reopen'])
@@ -2559,10 +2560,12 @@ if (args.join(' ') === 'terminal show --terminal term_here --json') {
 `,
       { mode: 0o755 }
     )
+    // Marker only: an inbox URL set in the environment would get the test notes.
+    const noInbox = { ORCA_INBOX_URL: '', ORCA_INBOX_TOKEN: '' }
     const send = async (args, env) => {
       const { stdout } = await execFileAsync(process.execPath, [cliPath, '--marker', '--json', '--title', 'Q', '--cwd', tmpDir, ...args], {
         timeout: 5000,
-        env: { ...process.env, ORCA_CLI_COMMAND: fakeOrca, ...env }
+        env: { ...process.env, ...noInbox, ORCA_CLI_COMMAND: fakeOrca, ...env }
       })
       return JSON.parse(stdout.trim().split('\n').pop()).note
     }
@@ -2578,7 +2581,7 @@ if (args.join(' ') === 'terminal show --terminal term_here --json') {
     assert.equal((await send(['--terminal-title', 'lead'], {})).terminalTitle, undefined)
 
     // A `]]` in a title, the note's title or a tag does not end the marker early.
-    const { stdout: markerOut } = await execFileAsync(process.execPath, [cliPath, '--marker', '--title', 'Q ]] x', '--tags', 'a,b]', '--terminal', 'term_7', '--terminal-title', '[agent [lead]]', '--cwd', tmpDir], { timeout: 5000 })
+    const { stdout: markerOut } = await execFileAsync(process.execPath, [cliPath, '--marker', '--title', 'Q ]] x', '--tags', 'a,b]', '--terminal', 'term_7', '--terminal-title', '[agent [lead]]', '--cwd', tmpDir], { timeout: 5000, env: { ...process.env, ...noInbox } })
     const marked = extractTerminalMarkers([markerOut.split('\n')[0]])
     assert.deepEqual(marked.map((n) => [n.title, n.terminalTitle, n.tags]), [['Q ]] x', '[agent [lead]]', ['a', 'b]']]])
   } finally {
