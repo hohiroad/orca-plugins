@@ -235,6 +235,9 @@ test('画面から最後の発言を拾い、道具の呼び出しと入力欄�
   assert.equal(lastWords(['⏺ Starting checks.', '⏺ sample - list_items (MCP)(limit: 5)', '❯ ']), 'Starting checks.')
   for (const said of ['Read 2 proposals and choose one.', 'Should we enable Model Context Protocol (MCP) for this project?'])
     assert.equal(lastWords(['⏺ Starting checks.', '⏺ ' + said, '❯ ']), said)
+  for (const said of ['Read(report.md) returned no rows. Should I retry?', 'sample - list_items (MCP) is disabled. Should I enable it?'])
+    assert.equal(lastWords(['⏺ Starting checks.', '⏺ ' + said, '❯ ']), said)
+  assert.equal(lastWords(['⏺ Starting checks.', '⏺ Bash(pnpm test --filter (a)', '  ⎿  ok', '❯ ']), 'Starting checks.')
   const choices = ['⏺ Starting checks.', '⏺ Here are the choices:', '', '- A', '- B', '', 'Which should I deploy?', '❯ ']
   assert.equal(lastWords(choices), 'Which should I deploy?')
   assert.equal(lastWords(['⏺ 変更点:', '  * foo を直した', '  * bar を直した', '', '  このまま進めてよいですか？', '❯ ']),
@@ -276,4 +279,12 @@ test('PR を読めなかった行は、台帳が終了でも片付けを勧め�
   const r = expect({ prFailed: true, ledger: { mtime: now - 60000, closed: true, last: 'ok' }, cleanup: 'tidy <name>' },
     'R3', 'Stopped', /取得失敗/, /更新/)
   assert.equal(r.copyText, undefined)
+})
+
+test('最終出力の時刻を読めない行は、マージ済みでも片付けを勧めない', () => {
+  for (const state of ['MERGED', 'CLOSED']) {
+    const r = expect({ pr: { ...open, state, endedAt: now - 5 * 3600000 }, outputUnknown: true, cleanup: 'tidy <name>' },
+      'R3', 'Stopped', /取得失敗/, /更新/)
+    assert.equal(r.copyText, undefined)
+  }
 })

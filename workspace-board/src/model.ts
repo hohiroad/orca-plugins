@@ -27,6 +27,7 @@ export type Evidence = {
   ledger?: Ledger
   freshHours?: number
   lastOutput?: number
+  outputUnknown?: boolean
   failed?: boolean
   cleanup?: string
   prFailed?: boolean

@@ -988,3 +988,15 @@ test('追加の待機条件は、200 字と 20 件までを使い、超えた分
   assert.deepEqual([of(Array(21).fill(p('x'))).patterns.length - base, of(Array(21).fill(p('x'))).failures],
     [20, ['設定 · patterns が無効です']])
 })
+
+test('最終出力の時刻が読めないときは、行の失敗として出し、片付けを勧めない', async () => {
+  const merged = { ...pr, state: 'MERGED' }
+  const scan = (lastOutputAt) => fixture({ 'worktree ps': ok({ worktrees: [{ ...work, lastOutputAt }] }), 'pr list': [merged] })
+    .get({ cleanup: 'tidy <name>' })
+  const bad = await scan('invalid')
+  assert.deepEqual([bad.rows[0].cause, bad.rows[0].copyText], ['fetch-failed', undefined])
+  assert.match(bad.failures.join(), /最終出力 解析失敗/)
+  const none = await scan(undefined)
+  assert.equal(none.rows[0].cause, 'merged')
+  assert.deepEqual(none.failures, [])
+})

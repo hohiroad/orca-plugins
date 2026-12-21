@@ -46,7 +46,7 @@ const screens: (Pattern & { cause: Cause })[] = [
 // Claude Code marks what the agent says, and each tool call, with ⏺ at the start of a line.
 // A call puts its arguments in parentheses right after the tool name, an MCP call reads "server - tool (MCP)",
 // and a folded group of calls ends with the "(ctrl+o to expand)" hint.
-const toolCall = /^⏺ (?:[\w-]+\(|[\w.-]+ - [\w.-]+ \(MCP\)|.*\(ctrl\+o to expand\)$)/
+const toolCall = /^⏺ (?:[\w-]+\((?:[^)]*|.*\))|[\w.-]+ - [\w.-]+ \(MCP\)(?:\(.*)?|.*\(ctrl\+o to expand\))$/
 const blockEnd = /^[⎿✻❯─✳·⏺]/
 const ascii = /[\x21-\x7e]/
 
@@ -174,6 +174,8 @@ export function classify(e: Evidence, now: number): Decision {
         return result('R3', 'Stopped', 'fetch-failed', '更新')
     }
   }
+  // Without a readable last output time a reused branch cannot be told apart, so it must not become a cleanup candidate.
+  if (e.outputUnknown && (p?.state === 'MERGED' || p?.state === 'CLOSED')) return result('R3', 'Stopped', 'fetch-failed', '更新')
   if (!reused && p?.state === 'MERGED')
     return result('R3', 'Done', 'merged', '片付ける', agents.length ? 'マージ済み・端末あり' : undefined)
   if (!reused && p?.state === 'CLOSED') return result('R3', 'Done', 'closed', '中身を確認して片付ける')

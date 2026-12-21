@@ -36,6 +36,7 @@ type Tree = {
   agents: any[]
   main: boolean
   lastOutput?: number
+  outputUnknown?: boolean
   parent?: string
   title?: string
 }
@@ -288,7 +289,8 @@ export async function collect(config: Config, options: Options = {}) {
           branch: typeof w.branch === 'string' ? w.branch.replace(/^refs\/heads\//, '') : '',
           main: w.isMainWorktree === true,
           agents: w.agents ?? [],
-          lastOutput: Number.isFinite(last) ? last : undefined
+          lastOutput: Number.isFinite(last) ? last : undefined,
+          outputUnknown: w.lastOutputAt != null && !Number.isFinite(last)
         })
       }
     } catch (error) {
@@ -353,7 +355,7 @@ export async function collect(config: Config, options: Options = {}) {
         rowKeys.set(scopeKey, key)
       }
       const s = sources.get(t)!
-      const errors: string[] = []
+      const errors: string[] = t.outputUnknown ? ['最終出力 解析失敗'] : []
       const machine = t.env ?? 'local'
       const candidates = t.agents.map((agent) => ({
         agent,
@@ -419,6 +421,7 @@ export async function collect(config: Config, options: Options = {}) {
           agents,
           firstAssistantMessage: candidates.find((c) => c.message)?.message,
           lastOutput: t.lastOutput,
+          outputUnknown: t.outputUnknown,
           pr: s.pr,
           unchecked: s.unchecked,
           prFailed: s.prFailed,
