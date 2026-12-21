@@ -263,7 +263,9 @@ export async function collect(config: Config, options: Options = {}) {
       const data = response?.result
       requireData(response?.ok === true && Array.isArray(data?.worktrees))
       if (!env && config.auto) {
-        const omitted = data.hostScope?.omittedHostSelectors ?? []
+        const scope = data.hostScope
+        requireData(scope == null || (typeof scope === 'object' && !Array.isArray(scope)))
+        const omitted = scope?.omittedHostSelectors ?? []
         requireData(Array.isArray(omitted))
         for (const item of omitted) {
           const name = omittedEnvironment(item?.selector)
