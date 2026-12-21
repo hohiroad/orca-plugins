@@ -49,13 +49,20 @@ const screens: (Pattern & { cause: Cause })[] = [
 const callHead = /^⏺ (?:[\w-]+(?=\()|[\w.-]+ - [\w.-]+ \(MCP\))/
 
 // The arguments of a call either close at the end of the line or are still open because the call wraps.
+// Parentheses inside quoted strings do not count; an apostrophe inside a word (user's) opens no string.
 function argumentsFillLine(rest: string) {
   if (!rest) return true
   if (rest[0] !== '(') return false
   let depth = 0
+  let quote = ''
   for (let i = 0; i < rest.length; i++) {
-    if (rest[i] === '(') depth++
-    else if (rest[i] === ')' && --depth === 0) return i === rest.length - 1
+    const c = rest[i]
+    if (quote) {
+      if (c === '\\') i++
+      else if (c === quote) quote = ''
+    } else if (c === '"' || c === '`' || (c === "'" && !/\w/.test(rest[i - 1]))) quote = c
+    else if (c === '(') depth++
+    else if (c === ')' && --depth === 0) return i === rest.length - 1
   }
   return true
 }

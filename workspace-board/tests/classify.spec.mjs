@@ -242,13 +242,21 @@ test('画面から最後の発言を拾い、道具の呼び出しと入力欄�
     ['⏺ Bash(echo $(date) &&', '  echo done)'],
     ['⏺ sample - list_items (MCP)'],
     ['⏺ sample - list_items (MCP)(limit: 5)'],
-    ['⏺ sample - list_items (MCP)(query: "a",', '  limit: 5)']
+    ['⏺ sample - list_items (MCP)(query: "a",', '  limit: 5)'],
+    ['⏺ Bash(echo ")")'],
+    ['⏺ sample - list_items (MCP)(query: ")")'],
+    ['⏺ Bash(echo "a\\")")'],
+    ['⏺ Bash(echo "it\'s', '  done")']
   ])
     assert.equal(lastWords(['⏺ Starting checks.', ...call, '  ⎿  ok', '❯ ']), 'Starting checks.', call[0])
   for (const said of [
     'sample - list_items (MCP)(limit: 5) returned no rows. Should I retry?',
     'sample - list_items (MCP) returned no rows. Should I retry?',
-    'Read(report.md) returned no rows (see log)'
+    'Read(report.md) returned no rows (see log)',
+    'Bash(echo $(date)) finished. Retry?',
+    'sample - list_items (MCP)(query: "(") returned no rows. Retry?',
+    "Bash(echo '(') finished. Retry?",
+    "Read(the user's notes) is empty. Retry?"
   ])
     assert.equal(lastWords(['⏺ Starting checks.', '⏺ ' + said, '❯ ']), said)
   const choices = ['⏺ Starting checks.', '⏺ Here are the choices:', '', '- A', '- B', '', 'Which should I deploy?', '❯ ']
