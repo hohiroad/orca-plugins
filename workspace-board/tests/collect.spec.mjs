@@ -91,6 +91,7 @@ test('受け取った値が崩れていたら、その段の取得失敗とし�
     ['ps omitted', { 'worktree ps': ok({ worktrees: [work], hostScope: { omittedHostSelectors: {} } }) }, 'local · 一覧 解析失敗'],
     ['ps scope text', { 'worktree ps': ok({ worktrees: [work], hostScope: 'bad' }) }, 'local · 一覧 解析失敗'],
     ['ps scope list', { 'worktree ps': ok({ worktrees: [work], hostScope: [] }) }, 'local · 一覧 解析失敗'],
+    ['ps scope null', { 'worktree ps': ok({ worktrees: [work], hostScope: null }) }, 'local · 一覧 解析失敗'],
     ['ps denied', { 'worktree ps': { ok: false } }, 'local · 一覧 アクセス拒否'],
     ['omitted selector', { 'worktree ps': ok({ worktrees: [work], hostScope: { omittedHostSelectors: [{ selector: 7 }] } }) }, 'local · 環境指定が無効です'],
     ['terminal ok', { 'worktree ps': ok({ worktrees: [{ ...work, agents: [agent] }] }), 'terminal read': { ok: false, result: { terminal: { status: 'running', tail: [] } } } }, 'local · topic-coord · 画面 解析失敗'],
@@ -557,7 +558,7 @@ test('読めないワークスペースは失敗として出し、移動先に�
     { ...work, worktreeId: 'main', isMainWorktree: 'true' },
     ...[null, 'term_a', [], { hasLivePty: 'true' }, { address: 7 }, { state: ['waiting'] }, { lastAssistantMessage: 7 },
       { programStatus: 'working' }, { programStatus: [] }, { programStatus: { state: ['working'] } }]
-      .map((a, i) => ({ ...work, worktreeId: 'agent' + i, agents: [agent, a && typeof a === 'object' && !Array.isArray(a) ? { ...agent, ...a } : a] }))
+      .map((a, i) => ({ ...work, worktreeId: 'agent' + i, agents: [agent, a && typeof a === 'object' && !Array.isArray(a) ? { ...agent, ...a } : a, agent] }))
   ]
   const f = fixture({ 'worktree ps': ok({ worktrees: [...bad, work] }) })
   const board = await f.get()
