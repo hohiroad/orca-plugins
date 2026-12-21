@@ -108,7 +108,8 @@ function github(run: Runner, slugCache?: Map<string, string>) {
             validNumber(p?.number) &&
             ['OPEN', 'MERGED', 'CLOSED'].includes(p.state) &&
             typeof p.headRefName === 'string' &&
-            Number.isFinite(Date.parse(p.updatedAt))
+            Number.isFinite(Date.parse(p.updatedAt)) &&
+            (p.state === 'OPEN' || Number.isFinite(Date.parse(p.state === 'MERGED' ? p.mergedAt : p.closedAt)))
         )
     )
     const order = ['OPEN', 'MERGED', 'CLOSED']
@@ -166,8 +167,8 @@ function github(run: Runner, slugCache?: Map<string, string>) {
     return { detail: { ci, billing, dirty: data.mergeStateStatus === 'DIRTY', baseRefName, draft: data.isDraft }, errors }
   })
   async function lookup(repo: string, branch: string, s: Sources) {
-    const items = await list(repo)
-    if (items.length >= limit) s.truncated = repo
+    const items = await list(repo.toLowerCase())
+    if (items.length >= limit) s.truncated = repo.toLowerCase()
     const match = items.find(
       (item) =>
         item.headRefName === branch &&
@@ -178,8 +179,7 @@ function github(run: Runner, slugCache?: Map<string, string>) {
     repo = match.headRepository.nameWithOwner
     s.pr = { slug: repo, number: match.number, state: match.state }
     if (match.state !== 'OPEN') {
-      const end = Date.parse(match.state === 'MERGED' ? match.mergedAt : match.closedAt)
-      if (Number.isFinite(end)) s.pr.endedAt = end
+      s.pr.endedAt = Date.parse(match.state === 'MERGED' ? match.mergedAt : match.closedAt)
     } else {
       try {
         const { detail, errors } = await view(repo + ':' + match.number)

@@ -25,7 +25,9 @@ const pr = {
   number: 7,
   state: 'OPEN',
   headRefName: 'topic',
-  updatedAt: '2026-01-01T00:00Z'
+  updatedAt: '2026-01-01T00:00Z',
+  mergedAt: '2026-01-01T00:00Z',
+  closedAt: '2026-01-01T00:00Z'
 }
 const detail = {
   state: 'OPEN',
@@ -829,4 +831,35 @@ test('動いている coordinator の下の worker は、coordinator が見て�
 
   const orphan = await rows(undefined, {}, [child])
   assert.equal(orphan.child.group, 'yours')
+})
+
+for (const state of ['MERGED', 'CLOSED']) {
+  test('終わった日時を読めない ' + state + ' の PR は、片付けの候補にせず読めなかったと出す', async () => {
+    const f = fixture({ 'pr list': [{ ...pr, state, mergedAt: 'invalid', closedAt: null }] })
+    const board = await f.get({ cleanup: 'tidy <name>' })
+    assert.ok(board.rows.every((r) => r.state !== 'Done' && r.copyText === undefined))
+    assert.ok(board.failures.length > 0)
+  })
+}
+
+test('大文字と小文字だけが違う repository の PR 一覧は 1 回だけ読む', async () => {
+  const f = fixture({
+    'worktree ps': ok({ worktrees: [work, { ...work, worktreeId: 'key-b', path: '/home/dev/work/other' }] }),
+    'repo view': (args, options) => ({ nameWithOwner: options.cwd.endsWith('other') ? 'Example/App' : 'example/app' }),
+    'pr list': [pr],
+    'pr view': { ...detail, mergeStateStatus: 'CLEAN', statusCheckRollup: [] }
+  })
+  await f.get()
+  assert.equal(f.find('pr list').length, 1)
+})
+
+test('フォルダの有無は実物で見て、無いときだけ消えたとみなす', async (t) => {
+  const { folder } = await import('../src/ledger.ts')
+  const dir = await mkdtemp(join(tmpdir(), 'wb-folder-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const file = join(dir, 'file')
+  await writeFile(file, '')
+  assert.equal(await folder(dir), true)
+  assert.equal(await folder(join(dir, 'missing')), false)
+  await assert.rejects(folder(file), /unavailable/)
 })

@@ -365,3 +365,27 @@ test('並び替えても同じ行に詳細と手動コピーの選択を保つ',
   assert.equal(field.value, command)
   assert.match(f.text(), /⌘C \/ Ctrl\+C/)
 })
+
+test('自分で足した待ちの画面も、レビュー待ちより先に並べる', async () => {
+  const f = await setup()
+  const review = f.board.rows[3]
+  f.receive({ ...f.board, rows: [review, { ...review, cause: 'custom-waiting', name: 'prompt', key: 'p' }] })
+  assert.deepEqual(f.elements('article').map((e) => e.children[1].textContent), ['prompt', 'item3'])
+})
+
+test('一部の機械の一覧を読めないときは、待ちが無いと言い切らない', async () => {
+  const f = await setup()
+  f.receive({ ...f.board, rows: [f.board.rows[0]], failures: ['dev-box · 一覧 タイムアウト'] })
+  assert.match(f.text(), /0 件があなた待ち（読めた範囲）/)
+  assert.match(f.text(), /読めた範囲には、あなた待ちの workspace はありません/)
+  f.receive({ ...f.board, rows: [f.board.rows[0]], failures: [] })
+  assert.doesNotMatch(f.text(), /読めた範囲/)
+})
+
+test('札のボタン以外の所を押しても、その workspace へ移る', async () => {
+  const f = await setup()
+  const [card] = f.elements('article')
+  card.onclick({ target: { closest: () => null } })
+  await tick()
+  assert.deepEqual(f.calls.at(-1), ['board.jump', { workerId: 'first', key: '3', generation: 3 }])
+})

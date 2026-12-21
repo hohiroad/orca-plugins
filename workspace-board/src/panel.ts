@@ -59,7 +59,7 @@ const asks: Partial<Record<Row['cause'], string>> = {
   instructions: '返事をする',
   'custom-waiting': '確かめる'
 }
-const urgent = new Set<Row['cause']>(['resume', 'approval', 'input'])
+const urgent = new Set<Row['cause']>(['resume', 'approval', 'input', 'custom-waiting'])
 const rank = (row: Row) => (urgent.has(row.cause) ? 0 : row.cause === 'review' || row.cause === 'no-checks' ? 1 : 2)
 const quiet = { delegated: 'coordinator が見ている', running: '走っている', cleanup: '片付けてよい', permanent: '常設' }
 // Per-row failures read "machine · workspace · what failed"; anything shorter is about the whole board.
@@ -134,7 +134,7 @@ export function mount(root: HTMLElement, doc: Document, plugin: Bridge, clipboar
     const top = element('div', '', 'top')
     if (board.collectedAt === null || (!board.rows.length && whole.length)) {
       top.append(element('span', board.refreshing ? '読み込み中…' : 'まだ読めていません'))
-    } else top.append(element('b', String(yours.length)), element('span', '件があなた待ち'))
+    } else top.append(element('b', String(yours.length)), element('span', whole.length ? '件があなた待ち（読めた範囲）' : '件があなた待ち'))
     const stamp = board.collectedAt === null ? '' : new Date(board.collectedAt).toTimeString().slice(0, 5)
     top.append(element('em', stamp + (board.refreshing ? ' 更新中…' : '')), refresh)
     root.replaceChildren(element('style', styles), top, message)
@@ -229,7 +229,7 @@ export function mount(root: HTMLElement, doc: Document, plugin: Bridge, clipboar
     }
 
     if (board.collectedAt !== null && board.rows.length && !yours.length)
-      root.append(element('small', 'あなた待ちの workspace はありません'))
+      root.append(element('small', whole.length ? '読めた範囲には、あなた待ちの workspace はありません' : 'あなた待ちの workspace はありません'))
     for (const row of yours) showRow(row, true)
 
     const stopped = new Map<Row['cause'], Row[]>()

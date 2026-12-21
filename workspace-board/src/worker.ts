@@ -130,7 +130,8 @@ export function start(api: OrcaWorkerApi, options: Parameters<typeof collect>[1]
         return
       }
       targets = next
-      cache = sources
+      // An event scan sees only the rows listed right now; keep the full scan's evidence for rows that drop out briefly.
+      cache = mode === 'event' && cache ? new Map([...cache, ...sources]) : sources
       publish(snapshot)
     } catch (error) {
       if (current()) clear('収集 ' + code(error))

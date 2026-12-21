@@ -94,7 +94,7 @@ async function setup(t, overrides = {}) {
         return { nameWithOwner: 'example/app' }
       case 'pr list':
         await opts.listWait
-        return []
+        return opts.prs ?? []
       default:
         throw Error('unexpected')
     }
@@ -624,3 +624,18 @@ for (const stale of [false, true]) {
     assert.equal(result.ok, true)
   })
 }
+
+test('event で一度消えて戻った行も、前の全体の読み取りの PR を保つ', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const merged = { number: 7, state: 'MERGED', headRefName: 'topic', updatedAt: '2026-01-01T00:00Z',
+    mergedAt: '2026-01-01T00:00Z', headRepository: { nameWithOwner: 'example/app' } }
+  const f = await setup(t, { paired: [], prs: [merged] })
+  assert.match(f.get().rows[0].pr, /#7/)
+  for (const rows of [[], [work]]) {
+    f.opts.local = rows
+    f.events['agent.status.changed']()
+    t.mock.timers.tick(500)
+    await tick()
+  }
+  assert.match(f.get().rows[0].pr, /#7/)
+})

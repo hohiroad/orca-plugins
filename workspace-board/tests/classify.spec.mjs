@@ -244,3 +244,15 @@ test('あなた待ちの行だけ、Orca に発言がなければ画面の発言
   const busy = row({ agents: [{ ...agent, tail: words }] })
   assert.deepEqual([busy.group, busy.lastAssistantMessage], ['running', undefined])
 })
+
+test('マージ後に出力がある branch は、台帳が終了でも片付けを勧めない', () => {
+  const pr = { ...open, state: 'MERGED', endedAt: now - 5 * 3600000 }
+  const ledger = { mtime: now - 60000, closed: true, last: 'ok' }
+  const r = expect({ pr, lastOutput: now, ledger, cleanup: 'tidy <name>' }, 'R3', 'Stopped', /マージ後/, /続きか片付け/)
+  assert.equal(r.copyText, undefined)
+  expect({ pr: { ...pr, state: 'CLOSED' }, lastOutput: now, ledger }, 'R3', 'Stopped', /マージ後/, /続きか片付け/)
+})
+
+test('文末の端末の番号を除いても、句点を残して 2 文で切る', () => {
+  assert.equal(brief('Sent to term_7. Done. Next.'), 'Sent to 端末. Done.')
+})

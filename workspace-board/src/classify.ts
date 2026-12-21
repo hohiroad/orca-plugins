@@ -64,7 +64,7 @@ export function lastWords(tail: string[]) {
 
 const briefLimit = 160
 export function brief(text: string) {
-  const plain = text.replace(/\*\*|`/g, '').replace(/\bterm_[\w.-]+/g, '端末').replace(/\s+/g, ' ').trim()
+  const plain = text.replace(/\*\*|`/g, '').replace(/\bterm_[\w-]+(?:\.[\w-]+)*/g, '端末').replace(/\s+/g, ' ').trim()
   const two = plain.split(/(?<=[。！？])|(?<=[.!?])\s+/).slice(0, 2).join(plain.includes('。') ? '' : ' ')
   return two.length > briefLimit ? two.slice(0, briefLimit - 1) + '…' : two
 }
@@ -169,11 +169,11 @@ export function classify(e: Evidence, now: number): Decision {
   if (!reused && p?.state === 'MERGED')
     return result('R3', 'Done', 'merged', '片付ける', agents.length ? 'マージ済み・端末あり' : undefined)
   if (!reused && p?.state === 'CLOSED') return result('R3', 'Done', 'closed', '中身を確認して片付ける')
+  if (reused) return result('R3', 'Stopped', 'after-merge', '続きか片付けかを確かめる')
   const l = e.ledger
   if (l?.closed) return result('R4', 'Done', 'ledger-closed', '片付ける')
   if (l && now - l.mtime <= (e.freshHours ?? 2) * 3600000)
     return result('R4', 'Running', 'ledger-fresh', '完了を待つ', l.last)
-  if (reused) return result('R3', 'Stopped', 'after-merge', '続きか片付けかを確かめる')
   if (live) return result('R5', 'Stopped', 'instructions', '最後の発言を確認')
   if (l) return result('R6', 'Stopped', 'ledger-old', '終了か再開を確認', l.last + ' · ' + new Date(l.mtime).toISOString())
   if (e.failed) return result('R6', 'Stopped', 'fetch-failed', '更新')
