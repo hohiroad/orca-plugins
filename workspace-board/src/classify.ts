@@ -44,9 +44,10 @@ const screens: (Pattern & { cause: Cause })[] = [
 ]
 
 // Claude Code marks what the agent says, and each tool call, with ⏺ at the start of a line.
-// A call shows its arguments in parentheses, an MCP call ends in "(MCP)", and a folded group counts what it did.
-const toolCall = /^⏺ (?:[\w-]+\(|.*\(MCP\)|(?:Read|Searched|Search|Wrote|Updated|Edited|Ran|Listed|Fetched|Called) \d+ |.*\(ctrl\+o to expand\)$)/
-const blockEnd = /^(?:[⎿✻❯─✳·⏺]|[-*] )/
+// A call puts its arguments in parentheses right after the tool name, an MCP call reads "server - tool (MCP)",
+// and a folded group of calls ends with the "(ctrl+o to expand)" hint.
+const toolCall = /^⏺ (?:[\w-]+\(|[\w.-]+ - [\w.-]+ \(MCP\)|.*\(ctrl\+o to expand\)$)/
+const blockEnd = /^[⎿✻❯─✳·⏺]/
 const ascii = /[\x21-\x7e]/
 
 export function lastWords(tail: string[]) {

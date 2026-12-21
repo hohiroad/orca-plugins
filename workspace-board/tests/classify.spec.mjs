@@ -231,6 +231,15 @@ test('画面から最後の発言を拾い、道具の呼び出しと入力欄�
     'Read the report and choose a release date.')
   assert.equal(lastWords(['⏺ Starting checks.', '⏺ Read(report.md)', '❯ ']), 'Starting checks.')
   assert.equal(lastWords(['⏺ Starting checks.', '⏺ Read 2 files (ctrl+o to expand)', '❯ ']), 'Starting checks.')
+  assert.equal(lastWords(['⏺ Starting checks.', '⏺ Searched for 3 patterns (ctrl+o to expand)', '❯ ']), 'Starting checks.')
+  assert.equal(lastWords(['⏺ Starting checks.', '⏺ sample - list_items (MCP)(limit: 5)', '❯ ']), 'Starting checks.')
+  for (const said of ['Read 2 proposals and choose one.', 'Should we enable Model Context Protocol (MCP) for this project?'])
+    assert.equal(lastWords(['⏺ Starting checks.', '⏺ ' + said, '❯ ']), said)
+  const choices = ['⏺ Starting checks.', '⏺ Here are the choices:', '', '- A', '- B', '', 'Which should I deploy?', '❯ ']
+  assert.equal(lastWords(choices), 'Which should I deploy?')
+  assert.equal(lastWords(['⏺ 変更点:', '  * foo を直した', '  * bar を直した', '', '  このまま進めてよいですか？', '❯ ']),
+    'このまま進めてよいですか？')
+  assert.equal(lastWords(['⏺ 選択肢:', '  1. A案', '  2. B案', '', '  どちらにしますか？', '❯ ']), 'どちらにしますか？')
 })
 
 test('発言は先頭の 2 文までにし、印と端末の番号を除いて 160 字で切る', () => {
