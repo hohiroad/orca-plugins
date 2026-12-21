@@ -371,7 +371,7 @@ export function upsertNote(
     const applySenderRead = senderRead && (!polled || (sentAt !== undefined ? !replayed : contentChanged))
 
     if (applySenderRead && !contentChanged && !prev.read) {
-      const next = replaceAt(existing, matchIdx, { ...prev, read: true, lastSentAt, updatedAt: now })
+      const next = replaceAt(existing, matchIdx, { ...prev, read: true, ...(lastSentAt !== undefined ? { lastSentAt } : {}), updatedAt: now })
       return { notes: pruneNotes(next, maxItems), added: null, updated: true, outcome: 'updated', existingId: prev.id }
     }
 
@@ -381,7 +381,7 @@ export function upsertNote(
     // read; a reply still goes to the terminal (and its place) the sender's line now names.
     if (prev.read && sameText && !reopen) {
       if (!newTerminal && !placeChanged) return unchanged('suppressed_read')
-      const next = replaceAt(existing, matchIdx, withDestination({ ...prev, lastSentAt, updatedAt: now }))
+      const next = replaceAt(existing, matchIdx, withDestination({ ...prev, ...(lastSentAt !== undefined ? { lastSentAt } : {}), updatedAt: now }))
       return { notes: next, added: null, updated: true, outcome: 'suppressed_read', existingId: prev.id }
     }
 

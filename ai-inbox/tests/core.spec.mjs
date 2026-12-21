@@ -1358,6 +1358,20 @@ test('orca-cli-bridge: a failed CLI keeps its error code even when its output is
   }
 })
 
+test('store: a note changed by a line without a send time carries no undefined field, which storage refuses', () => {
+  const undefinedKeys = (note) => Object.entries(note).filter(([, v]) => v === undefined).map(([k]) => k)
+  const line = { source: 'http', dedupeKey: 'k', title: 'Q', body: 'B', terminalId: 'term_1' }
+  const unread = upsertNote([], line, 20, 1000).notes
+
+  const readBySender = upsertNote(unread, { ...line, read: true }, 20, 2000).notes
+  assert.equal(readBySender[0].read, true)
+  assert.deepEqual(undefinedKeys(readBySender[0]), [])
+
+  const moved = upsertNote(readBySender, { ...line, terminalId: 'term_2' }, 20, 3000).notes
+  assert.equal(moved[0].terminalId, 'term_2')
+  assert.deepEqual(undefinedKeys(moved[0]), [])
+})
+
 test('reply: the terminal offered first in place of a closed one is the only one with its title, else the only agent', () => {
   const t = (terminalId, title, agent = false) => ({ terminalId, ...(title ? { title } : {}), agent })
 
