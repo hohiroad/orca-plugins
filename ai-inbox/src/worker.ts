@@ -273,7 +273,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (fitted.length < notes.length) {
       orca.log(`Removed ${notes.length - fitted.length} old note(s): the inbox was close to Orca's storage limit.`)
     }
-    const nextGone = rememberGone(gone, [...savedNotes, ...notes, ...notifyNewNotes], fitted, linesOf)
+    const nextGone = rememberGone(gone, [...savedNotes, ...notifyNewNotes], fitted, linesOf)
     const goneChanged = nextGone !== gone
     gone = nextGone
     notes = fitted
@@ -1335,7 +1335,6 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (key === STORAGE_KEY_NOTES) {
       const stored = await orca.storage.get(STORAGE_KEY_NOTES)
       notes = deserializeNotes(stored)
-      savedNotes = notes
       await updateStatusBar()
     } else if (key === STORAGE_KEY_DELETED) {
       const storedDeleted = await orca.storage.get(STORAGE_KEY_DELETED)

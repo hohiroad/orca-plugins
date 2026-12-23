@@ -1992,7 +1992,7 @@ test('an unread note a peer still holds, for which there is no room here, is not
   try {
     const host = mockHost({
       settings: { ...REPLY_SETTINGS, notifyOnPriority: 'all', syncPeers: `http://127.0.0.1:${port}` },
-      storage: { [STORAGE_KEY_NOTES]: nearlyFullInbox(60, { read: false }) as never },
+      storage: { [STORAGE_KEY_NOTES]: nearlyFullInbox(64, { read: false }) as never },
       results: { ...REPLY_RESULTS, 'notifications.show': { delivered: true } }
     })
     worker = await mountWorker(main, { host })
@@ -2003,5 +2003,37 @@ test('an unread note a peer still holds, for which there is no room here, is not
     assert.ok(!titles.includes('no_room'))
   } finally {
     await new Promise<void>((resolve) => peer.close(() => resolve()))
+  }
+})
+
+test('pinned notes near the limit do not make unread and new notes vanish', async () => {
+  const pinned = nearlyFullInbox(62, { pinned: true })
+  const unread = { ...nearlyFullInbox(1)[0], id: 'unread', body: '', read: false }
+  assert.ok(JSON.stringify([...pinned, unread]).length > 240 * 1024)
+  const host = mockHost({
+    settings: { ...REPLY_SETTINGS, notifyOnPriority: 'all' },
+    storage: { [STORAGE_KEY_NOTES]: [...pinned, unread] as never },
+    results: { ...REPLY_RESULTS, 'notifications.show': { delivered: true } }
+  })
+  worker = await mountWorker(main, { host })
+  const snap = (await worker.request('inbox.add', { title: 'New ask', level: 'blocker' })) as InboxSnapshot
+  assert.equal(snap.notes.length, 64)
+  assert.equal(host.callsOf('notifications.show').length, 1)
+})
+
+test('a line without a send time stays away when its note is deleted before the line is read again', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-inbox-gone-'))
+  const file = path.join(dir, 'ai-inbox.jsonl')
+  try {
+    // The note is from before a restart; its line shows up only after the note was deleted.
+    const old = { ...nearlyFullInbox(1)[0], id: 'hand_id', dedupeKey: 'hand', title: 'By hand', body: 'first', level: 'warn', source: 'file' }
+    const { mounted, sync, announced } = await fileWorker(file, [old])
+    await sync()
+    await mounted.request('inbox.delete', { id: 'hand_id' })
+    await fs.writeFile(file, `${JSON.stringify({ key: 'hand', title: 'By hand', body: 'first', level: 'warn' })}\n`)
+    assert.deepEqual((await sync()).notes, [])
+    assert.equal(announced(), 0)
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
   }
 })

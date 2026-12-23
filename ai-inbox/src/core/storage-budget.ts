@@ -2,10 +2,9 @@ import type { InboxNote, NewNoteInput } from '../protocol.ts'
 import { normalizeDroppedReplies, withThread } from './reply.ts'
 import { createNoteFromInput, REPLAYED_SOURCES } from './store.ts'
 
-/**
- * Orca refuses a stored value over 262144 bytes of JSON, and then nothing is saved or announced. The
- * notes stay below that by a margin.
- */
+/** Orca refuses a stored value over this many bytes of JSON, and then nothing is saved or announced. */
+export const MAX_STORED_BYTES = 262144
+/** Old notes the user is done with go already here, some way below what Orca takes. */
 export const MAX_NOTES_BYTES = 240 * 1024
 /** More than the lines of a full inbox file, which is read up to 512 KB; at most about 150 KB. */
 const MAX_GONE_MARKS = 5000
@@ -32,11 +31,13 @@ function withShorterThread(note: InboxNote): InboxNote {
 }
 
 /**
- * Makes the notes fit the storage: archived notes go first, then read ones, the least recently changed
- * first. Only when unread and pinned notes alone are too much are their longest threads halved,
- * again and again down to the last answer, and after that the oldest unread notes go. Pinned notes always stay. Returns the same array when it fits.
+ * Makes the notes fit the storage. Over `maxBytes`, archived notes go first, then read ones, the least
+ * recently changed first. Only when unread and pinned notes alone are over `maxStored` are their longest threads halved,
+ * again and again down to the last answer, and after that the oldest unread notes go. Pinned notes
+ * and the newest unread one always stay; if those are too much, nothing goes and saving fails, so that the
+ * sender hears of it. Returns the same array when nothing goes.
  */
-export function fitNotes(notes: InboxNote[], maxBytes = MAX_NOTES_BYTES): InboxNote[] {
+export function fitNotes(notes: InboxNote[], maxBytes = MAX_NOTES_BYTES, maxStored = MAX_STORED_BYTES): InboxNote[] {
   // Each note is counted with one separator; the brackets take the place of the last one.
   let total = 1
   const sizes = new Map<string, number>()
@@ -48,17 +49,17 @@ export function fitNotes(notes: InboxNote[], maxBytes = MAX_NOTES_BYTES): InboxN
   if (total <= maxBytes) return notes
 
   const kept = new Map(notes.map((n) => [n.id, n]))
-  const drop = (candidates: InboxNote[]): void => {
-    for (const n of candidates.sort(byAge)) {
-      if (total <= maxBytes) return
+  const drop = (candidates: InboxNote[], limit: number): void => {
+    for (const n of candidates) {
+      if (total <= limit) return
       kept.delete(n.id)
       total -= sizes.get(n.id) ?? 0
     }
   }
-  drop(notes.filter((n) => !n.pinned && n.archived))
-  drop(notes.filter((n) => !n.pinned && !n.archived && n.read))
+  drop(notes.filter((n) => !n.pinned && n.archived).sort(byAge), maxBytes)
+  drop(notes.filter((n) => !n.pinned && !n.archived && n.read).sort(byAge), maxBytes)
 
-  while (total > maxBytes) {
+  while (total > maxStored) {
     let longest: InboxNote | null = null
     let longestBytes = 0
     for (const n of kept.values()) {
@@ -77,7 +78,8 @@ export function fitNotes(notes: InboxNote[], maxBytes = MAX_NOTES_BYTES): InboxN
     kept.set(longest.id, shorter)
   }
 
-  drop([...kept.values()].filter((n) => !n.pinned))
+  drop([...kept.values()].filter((n) => !n.pinned).sort(byAge).slice(0, -1), maxStored)
+  if (total > maxStored) return notes
   return notes.flatMap((n) => kept.get(n.id) ?? [])
 }
 
@@ -102,14 +104,23 @@ export type LineMarks = [mark: string, sentAt: number][]
 export function lineMarks(input: NewNoteInput): LineMarks {
   const note = createNoteFromInput(input)
   if (!note || !REPLAYED_SOURCES.has(note.source)) return []
-  const id = input.id === undefined ? undefined : note.id
   if (typeof input.createdAt !== 'number' || input.createdAt !== note.createdAt) {
-    return [[hashed('line', JSON.stringify([id, note.dedupeKey, note.title, note.body, note.level])), 0]]
+    return [contentMark(note)]
   }
-  return ownMarks(id, note.dedupeKey, note.createdAt)
+  return timedMarks(input.id === undefined ? undefined : note.id, note.dedupeKey, note.createdAt)
 }
 
-function ownMarks(id: string | undefined, dedupeKey: string | undefined, sentAt: number): LineMarks {
+function contentMark(note: InboxNote): [string, number] {
+  return [hashed('line', JSON.stringify([note.dedupeKey ?? note.id, note.title, note.body, note.level])), 0]
+}
+
+/** The marks a note itself gives: those of its newest line, also when that was read before a restart. */
+function ownMarks(note: InboxNote): LineMarks {
+  if (note.lastSentAt !== undefined) return timedMarks(note.id, note.dedupeKey, note.lastSentAt)
+  return REPLAYED_SOURCES.has(note.source) ? [contentMark(note)] : []
+}
+
+function timedMarks(id: string | undefined, dedupeKey: string | undefined, sentAt: number): LineMarks {
   return [
     ...(id === undefined ? [] : [[hashed('id', id), sentAt] as [string, number]]),
     ...(dedupeKey === undefined ? [] : [[hashed('key', dedupeKey), sentAt] as [string, number]])
@@ -127,7 +138,7 @@ export function deserializeGone(raw: unknown): Record<string, number> {
 
 /**
  * Remembers the lines of the notes of `before` that are not in `after`: every line in `linesOf`, as
- * lines with other keys may have gone into one note, and the note's own id and key. Returns the same
+ * lines with other keys may have gone into one note, and the note's own. Returns the same
  * record when none left. The newest marks come last and stay longest.
  */
 export function rememberGone(
@@ -139,10 +150,7 @@ export function rememberGone(
   const ids = new Set(after.map((n) => n.id))
   const marks = before
     .filter((n) => !ids.has(n.id))
-    .flatMap((n) => [
-      ...(linesOf.get(n.id) ?? []),
-      ...(n.lastSentAt === undefined ? [] : ownMarks(n.id, n.dedupeKey, n.lastSentAt))
-    ])
+    .flatMap((n) => [...(linesOf.get(n.id) ?? []), ...ownMarks(n)])
   if (marks.length === 0) return gone
   const next = new Map(Object.entries(gone))
   for (const [mark, sentAt] of marks) {

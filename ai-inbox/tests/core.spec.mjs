@@ -2758,31 +2758,38 @@ test('notes that fit are left alone, up to the exact number of bytes, counted as
   const size = Buffer.byteLength(JSON.stringify(notes), 'utf8')
   assert.equal(fitNotes(notes, size), notes)
   assert.equal(fitNotes(notes, size - 1).length, 1)
-  assert.ok(MAX_NOTES_BYTES < 262144)
 })
 
 test('archived notes go first, then read ones by last change; unread and pinned notes stay', () => {
   const notes = [
     sizedNote('pinned', { pinned: true, read: true, archived: true, updatedAt: 1 }),
+    sizedNote('pinned-read', { pinned: true, read: true, updatedAt: 1 }),
     sizedNote('unread', { updatedAt: 1 }),
+    sizedNote('unread-new', { updatedAt: 2 }),
     sizedNote('read-new', { read: true, createdAt: 1, updatedAt: 9000 }),
     sizedNote('read-old', { read: true, createdAt: 8000, updatedAt: 8000 }),
     sizedNote('archived', { read: true, archived: true, updatedAt: 9999 })
   ]
-  const ids = (keep) => fitNotes(notes, jsonBytes(notes.slice(0, keep)) + 20).map((n) => n.id)
-  assert.deepEqual(ids(4), ['pinned', 'unread', 'read-new', 'read-old'])
-  assert.deepEqual(ids(3), ['pinned', 'unread', 'read-new'])
-  assert.deepEqual(ids(2), ['pinned', 'unread'])
-  assert.deepEqual(ids(1), ['pinned'])
+  const all = notes.map((n) => n.id)
+  const ids = (maxBytes, maxStored) => fitNotes(notes, maxBytes, maxStored).map((n) => n.id)
+  const size = (keep) => jsonBytes(notes.slice(0, keep)) + 20
+  assert.deepEqual(ids(size(6)), all.slice(0, 6))
+  assert.deepEqual(ids(size(5)), all.slice(0, 5))
+  // Unread and pinned notes stay as long as Orca takes them.
+  assert.deepEqual(ids(1), all.slice(0, 4))
+  assert.deepEqual(ids(1, size(4)), all.slice(0, 4))
+  assert.deepEqual(ids(1, size(3)), ['pinned', 'pinned-read', 'unread-new'])
+  // No room for the pinned notes and the newest one: nothing is lost, and saving fails.
+  assert.equal(fitNotes(notes, 1, size(2)), notes)
 })
 
 test('when unread notes alone are too much, the longest thread loses its oldest answers before any note goes', () => {
   const replies = Array.from({ length: 8 }, (_, i) => ({ id: `r${i}`, from: 'ai', at: 1000 + i, text: 'y'.repeat(400) }))
-  const notes = [sizedNote('talk', { replies }), sizedNote('quiet', { replies: replies.slice(0, 1) })]
-  const fitted = fitNotes(notes, jsonBytes(notes) - 500)
-  assert.deepEqual(fitted.map((n) => n.id), ['talk', 'quiet'])
-  assert.deepEqual(fitted[0].replies.map((r) => r.id), ['r4', 'r5', 'r6', 'r7'])
-  assert.equal(fitted[1].replies.length, 1)
+  const notes = [sizedNote('quiet', { replies: replies.slice(0, 2) }), sizedNote('talk', { replies }), sizedNote('calm', { replies: replies.slice(0, 2) })]
+  const fitted = fitNotes(notes, 1, jsonBytes(notes) - 500)
+  assert.deepEqual(fitted.map((n) => n.id), ['quiet', 'talk', 'calm'])
+  assert.deepEqual(fitted[1].replies.map((r) => r.id), ['r4', 'r5', 'r6', 'r7'])
+  assert.deepEqual([fitted[0].replies.length, fitted[2].replies.length], [2, 2])
   assert.ok(jsonBytes(fitted) <= jsonBytes(notes) - 500)
 
   // A peer that still holds the whole thread does not bring the dropped answers back.
@@ -2821,7 +2828,7 @@ test('an old line of a note that left is known by id or key, until a later one i
 
 test('a line without a send time is known by its whole content', () => {
   const line = { dedupeKey: 'deploy', title: 'Deploy', body: 'first', level: 'warn', source: 'marker' }
-  const note = sizedNote('n1', { dedupeKey: 'deploy', source: 'marker' })
+  const note = sizedNote('n1', { dedupeKey: 'deploy', source: 'http' })
   const gone = rememberGone({}, [note], [], new Map([['n1', new Map(lineMarks(line))]]))
   assert.equal(isLineOfGoneNote(line, [], gone), true)
   assert.equal(isLineOfGoneNote({ ...line, body: 'second' }, [], gone), false)
@@ -2840,4 +2847,23 @@ test('the record of gone lines keeps the newest 5000 marks and ignores what is n
   assert.ok(jsonBytes(gone) < 262144)
   assert.deepEqual(deserializeGone({ a: 1, b: 'x', c: null }), { a: 1 })
   assert.deepEqual(deserializeGone([1]), {})
+})
+
+test('a gone line keeps its newest time, and moves to the end of the record', () => {
+  const note = (id, lastSentAt) => sizedNote(id, { source: 'file', lastSentAt })
+  const first = rememberGone({}, [note('a', 5000), note('b', 5000)], [], new Map())
+  const again = rememberGone(first, [note('a', 3000)], [], new Map())
+  assert.deepEqual(Object.values(again), [5000, 5000])
+  assert.deepEqual(Object.keys(again), Object.keys(first).reverse())
+})
+
+test('answers cut from a thread for space stay out when their lines are read again, however many', () => {
+  const now = 2_000_000
+  const lines = Array.from({ length: 450 }, (_, i) => ({ id: `r${i}`, noteId: 'talk', text: 'y'.repeat(400), at: 1_000_000 + i, source: 'file' }))
+  const readAll = (notes) => lines.reduce((acc, line) => applyAiReply(acc, line, now).notes, notes)
+  const [cut] = fitNotes(readAll([sizedNote('talk')]), 1, 15_000)
+  assert.equal(cut.replies.length, 13)
+  const seen = [{ ...cut, read: true }]
+  assert.deepEqual(readAll(seen), seen)
+  assert.equal(applyAiReply(seen, { ...lines[0], id: 'new', at: 1_500_000 }, now).result.outcome, 'added')
 })
