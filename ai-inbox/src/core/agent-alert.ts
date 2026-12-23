@@ -37,6 +37,8 @@ const HINT = /^(?:tip:|[↑↓]|(?:esc|enter|tab|ctrl\+\w|shift\+tab|press enter
 const PERMISSION =
   /^(?:allow access to this (?:file|folder|directory)|do you want to (?:proceed|(?:make|create|overwrite|edit|write|delete)\b.*|allow claude to fetch this content)|would you like to (?:run the following command|make the following edits?))\?/i
 const LIMIT_NOTICE = /^\W*you(?:['’]ve| have) hit your (weekly |session |5-hour |usage )?limit\b/i
+/** A reset time: an hour, or a day before it. */
+const CLOCK = /^(?:\d{1,2}(?::\d\d|\s*[ap]\.?m\b)|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|mon|tue|wed|thu|fri|sat|sun)[a-z]*\b)/i
 const LIMIT_MENU = /^[❯›>]?\s*\d+\.\s*switch to usage credits/i
 const SIGNING_IN = /\bnot signed in\b|^\W*signing in\b/i
 const WORKING = /\bworking \(|\besc to interrupt\b/i
@@ -93,20 +95,25 @@ function breaksInto(row: Row, next: Row): boolean {
   return row.end + next.text.split(' ', 1)[0].length > row.width - 4
 }
 
-/**
- * What a dialog names under its heading. A path broken over rows is joined; a command that goes on is
- * marked with "…", because the screen does not tell where its rows were broken or its description starts.
- */
-function namedUnder(block: readonly Row[]): string | undefined {
+/** The path under a heading, joined when it is broken over rows. */
+function pathUnder(block: readonly Row[]): string | undefined {
   if (block.length === 0) return undefined
   let target = block[0].text
-  let i = 1
-  while (i < block.length && !/\s/.test(target + block[i].text) && breaksInto(block[i - 1], block[i])) {
+  for (let i = 1; i < block.length && breaksInto(block[i - 1], block[i]); i += 1) {
+    if (/\s/.test(target + block[i].text)) return `${target}…`
     target += block[i].text
-    i += 1
   }
-  const goesOn = i < block.length && (breaksInto(block[i - 1], block[i]) || block.length - i > 1)
-  return goesOn && !target.endsWith('…') ? `${target}…` : target
+  return target
+}
+
+/**
+ * The rows of a command as they stand, because the screen does not tell a broken row from a new line or
+ * from the description below the command. "…" says that the terminal shows more.
+ */
+function commandRows(rows: readonly Row[]): string | undefined {
+  const texts = rows.filter((row) => row.text && !row.rule && !APPROVAL_NOTE.test(row.text)).map((row) => row.text)
+  if (texts.length === 0) return undefined
+  return texts.slice(0, 2).join(' ⏎ ') + (texts.length > 2 ? '…' : '')
 }
 
 /** The dialog above a question: its heading, and what it names under the heading. */
@@ -119,15 +126,19 @@ function dialogAbove(rows: readonly Row[], question: number): { heading: string;
     const heading = inside.findIndex((row) => row.text && !row.rule)
     if (heading >= 0 && actionOf(inside[heading].text)) {
       const under = inside.slice(heading + 1)
+      if (!NAMES_FILE.test(inside[heading].text)) return { heading: inside[heading].text, first: commandRows(under) }
       const block = under.slice(Math.max(0, under.findIndex((row) => row.text && !row.rule)))
       const end = block.findIndex((row) => !row.text || row.rule)
-      return { heading: inside[heading].text, first: namedUnder(end < 0 ? block : block.slice(0, end)) }
+      return { heading: inside[heading].text, first: pathUnder(end < 0 ? block : block.slice(0, end)) }
     }
     top -= 1
     while (top >= 0 && !rows[top].rule) top -= 1
   }
   return null
 }
+
+const NAMES_FILE = /^(?:read|search|list|edit|create|write|overwrite|update|delete)\b/i
+const APPROVAL_NOTE = /^this command requires approval\.?$/i
 
 function actionOf(heading: string): string | undefined {
   if (/^(?:bash|shell|powershell) command\b/i.test(heading)) return 'コマンドの実行'
@@ -138,15 +149,12 @@ function actionOf(heading: string): string | undefined {
   return undefined
 }
 
-/** The command Codex shows after `$`, which goes on over the rows below it. */
+/** The command Codex shows after `$`, which goes on down to the options. */
 function commandBelow(rows: readonly Row[], question: number): string | undefined {
   const start = rows.findIndex((row, i) => i > question && /^\$\s+\S/.test(row.text))
   if (start < 0) return undefined
-  const parts = [rows[start].text.replace(/^\$\s+/, '')]
-  for (let i = start + 1; i < rows.length && rows[i].text && !FIRST_OPTION.test(rows[i].text); i += 1) {
-    parts.push(rows[i].text)
-  }
-  return parts.join(' ')
+  const length = rows.slice(start).findIndex((row) => FIRST_OPTION.test(row.text))
+  return commandRows(rows.slice(start, length < 0 ? undefined : start + length))?.replace(/^\$\s+/, '')
 }
 
 /** The question as it stands on the screen, without the cursor a person moves over its options. */
@@ -181,9 +189,20 @@ function readPermission(rows: readonly Row[], at: number): ScreenReading {
 
   const dialog = dialogAbove(rows, at)
   const named = /^do you want to (?:make this edit to|create|overwrite|edit|write|delete) (.+)\?$/i.exec(question)?.[1]
-  if (named) return need('ファイルの書き込み', dialog?.first ?? named)
+  if (named) {
+    const shown = dialog?.first
+    return need('ファイルの書き込み', shown && (shown.endsWith(named) || shown.endsWith('…')) ? shown : named)
+  }
   if (/^do you want to make/i.test(question)) return need('ファイルの書き込み', dialog?.first)
   return need((dialog && actionOf(dialog.heading)) ?? '操作の実行', dialog?.first)
+}
+
+/** Whether the row stands between a question and its first option, where Codex shows the command it asks about. */
+function partOfCommand(rows: readonly Row[], at: number): boolean {
+  for (let i = at; i > 0 && !FIRST_OPTION.test(rows[i].text); i -= 1) {
+    if (PERMISSION.test(rows[i - 1].text)) return rows.slice(at).some((row) => FIRST_OPTION.test(row.text))
+  }
+  return false
 }
 
 function inputBoxBelow(rows: readonly Row[], at: number): boolean {
@@ -201,7 +220,7 @@ function readLimit(rows: readonly Row[], at: number): ScreenReading {
   let until: string | undefined
   for (const text of near) {
     const time = /\bresets?\s+(?:at\s+)?([^·|()]*\d[^·|()]*)/i.exec(text) ?? /\bautomatically at\s+([^·|()]*\d[^·|()]*)/i.exec(text)
-    if (time) until = time[1].trim().replace(/(\d|[ap]m)\.$/i, '$1').slice(0, 40)
+    if (time && CLOCK.test(time[1].trim())) until = time[1].trim().replace(/(\d|[ap]m)\.$/i, '$1').slice(0, 40)
   }
   return {
     kind: 'limit',
@@ -219,6 +238,7 @@ export function readAgentScreen(lines: readonly string[]): ScreenReading {
   const rows = toRows(lines)
   for (let i = rows.length - 1; i >= 0; i -= 1) {
     const { text } = rows[i]
+    if (partOfCommand(rows, i)) continue
     if (WORKING.test(text)) return { kind: 'working' }
     if (PERMISSION.test(text)) return readPermission(rows, i)
     if (LIMIT_MENU.test(text) || LIMIT_NOTICE.test(text)) return readLimit(rows, i)
@@ -228,8 +248,13 @@ export function readAgentScreen(lines: readonly string[]): ScreenReading {
     const hint = MENU_HINT.test(text)
     // Some menus, such as the approval of a plan, show no hint.
     if (hint || (OPTION_AT_CURSOR.test(text) && [rows[i - 1], rows[i + 1]].some((row) => row && OPTION.test(row.text)))) {
-      const above = rows.slice(Math.max(0, i - MENU_ROWS), i)
-      const known = [...above, ...rows.slice(i)].some((row) => PERMISSION.test(row.text) || LIMIT_MENU.test(row.text))
+      const from = Math.max(0, i - MENU_ROWS)
+      const above = rows.slice(from, i)
+      // A known question belongs to this menu only when no other menu starts below it.
+      const known = rows.slice(from).some((row, at, shown) => {
+        const menusBelow = shown.slice(at + 1).filter((below) => FIRST_OPTION.test(below.text)).length
+        return (PERMISSION.test(row.text) && menusBelow <= 1) || (LIMIT_MENU.test(row.text) && menusBelow === 0)
+      })
       if (!known && (!hint || above.some((row) => MENU_CURSOR.test(row.text)))) {
         let end = i
         for (let j = i + 1; j < rows.length; j += 1) if (OPTION.test(rows[j].text)) end = j

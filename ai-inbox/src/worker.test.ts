@@ -1528,9 +1528,9 @@ async function alertWorker(lines: string[], agent: string | null = null, setting
 for (const [name, agent, title, body, level] of [
   ['gitAccess', 'antigravity', 'api の Gemini: ファイルの読み書きの許可待ち', 'ファイルの読み書きの許可を求めている: /srv/work/a-long-directory-name/that-the-terminal-breaks/cloudflare-deploy/.git', 'blocker'],
   ['weeklyLimit', 'claude', 'api の Claude: 週の上限で止まった', '週の上限で止まった（1pm に戻る）。/restart で別のアカウントへ', 'blocker'],
-  ['bash', null, 'api の エージェント: コマンドの実行の許可待ち', 'コマンドの実行の許可を求めている: git push origin main', 'blocker'],
+  ['bash', null, 'api の エージェント: コマンドの実行の許可待ち', 'コマンドの実行の許可を求めている: git push origin main ⏎ Push the branch', 'blocker'],
   ['edit', 'claude', 'api の Claude: ファイルの書き込みの許可待ち', 'ファイルの書き込みの許可を求めている: src/app.ts', 'blocker'],
-  ['codexRun', null, 'api の Codex: コマンドの実行の許可待ち', 'コマンドの実行の許可を求めている: rm -rf /repo/build /repo/dist', 'blocker'],
+  ['codexRun', null, 'api の Codex: コマンドの実行の許可待ち', 'コマンドの実行の許可を求めている: rm -rf /repo/build ⏎ /repo/dist', 'blocker'],
   ['trust', 'claude', 'api の Claude: 止まっている', 'api の Claude が止まっている。端末を見て', 'warn']
 ] as const) {
   test(`an agent stopped at the "${name}" screen gives one readable line, not a piece of the screen`, async () => {
@@ -1585,13 +1585,15 @@ test('one terminal keeps one note: going back and forth adds none, and a new req
 })
 
 const LIBRARY_MENU = ['Which library should the parser use?', '❯ 1. A', '  2. B', 'Enter to select · Esc to cancel']
-const LONG_COMMAND = (last: string) => [RULE_ROW, ' Bash command', '', '   cd app &&', `   ${last}`, '   Run it', '', ' Do you want to proceed?', ' ❯ 1. Yes', '   2. No']
+const BASH_ROWS = (...rows: string[]) => [RULE_ROW, ' Bash command', '', ...rows, '', ' Do you want to proceed?', ' ❯ 1. Yes', '   2. No']
+const LONG_COMMAND = (last: string) => [RULE_ROW, ' Bash command', '', '   cd app &&', '   ls &&', `   ${last}`, '', ' Do you want to proceed?', ' ❯ 1. Yes', '   2. No']
 
 for (const [name, first, second] of [
   ['another menu', SCREENS.trust, LIBRARY_MENU],
+  ['a command with one more row', BASH_ROWS('git status'), BASH_ROWS('git status', '', 'rm -rf data')],
   ['another command that is cut at the same place', LONG_COMMAND('ls'), LONG_COMMAND('rm -rf build')]
 ] as const) {
-  test(`${name} right after the first was dealt with reopens the note, though the words are the same`, async () => {
+  test(`${name} right after the first was dealt with reopens the note`, async () => {
     const { host, screen, emit, notes } = await alertWorker([...first], 'claude')
     await emit('waiting')
     const [note] = await notes()
@@ -1605,7 +1607,7 @@ for (const [name, first, second] of [
     await emit('working')
     screen.lines = [...second]
     await emit('waiting')
-    assert.deepEqual((await notes()).map((n) => [n.id, n.body, n.archived, n.read]), [[note.id, note.body, false, false]])
+    assert.deepEqual((await notes()).map((n) => [n.id, n.body, n.archived, n.read]), [[note.id, name === 'a command with one more row' ? `${note.body} ⏎ rm -rf data` : note.body, false, false]])
     assert.equal(host.callsOf('notifications.show').length, 2)
   })
 }
@@ -1650,7 +1652,7 @@ test('two agents of one workspace stopped at the same question keep a note each'
 
 for (const [label, later, expected] of [
   ['still signing in', SCREENS.signingIn, ['ログインが要る']],
-  ['now asking', SCREENS.bash, ['コマンドの実行の許可を求めている: git push origin main']],
+  ['now asking', SCREENS.bash, ['コマンドの実行の許可を求めている: git push origin main ⏎ Push the branch']],
   ['still not known', SCREENS.odd, []]
 ] as const) {
   test(`a screen that said nothing is read once more after a while: ${label}`, async () => {
@@ -1669,6 +1671,24 @@ for (const [label, later, expected] of [
     assert.deepEqual((await notes()).map((n) => n.body), expected)
   })
 }
+
+test('a second look dropped for a question can be set again later in the same state', async () => {
+  const { screen, emit, notes } = await alertWorker(SCREENS.signingIn)
+  await notes()
+  mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    await emit('blocked')
+    screen.lines = SCREENS.trust
+    await emit('blocked')
+    screen.lines = SCREENS.signingIn
+    await emit('blocked')
+    mock.timers.tick(45_000)
+    for (let i = 0; i < 50; i += 1) await new Promise((resolve) => setImmediate(resolve))
+  } finally {
+    mock.timers.reset()
+  }
+  assert.deepEqual((await notes()).map((n) => n.body), ['ログインが要る'])
+})
 
 test('repeated events do not push the second look back', async () => {
   const { emit, notes } = await alertWorker(SCREENS.signingIn)

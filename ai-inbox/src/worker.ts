@@ -792,6 +792,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       return
     }
     clearTimeout(run.recheck)
+    run.recheck = undefined
     await raiseAgentAlert(event, run, reading, lines ?? [])
   }
 
