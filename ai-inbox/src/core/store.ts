@@ -11,7 +11,8 @@ import { normalizePathVariants } from './workspace-match.ts'
 import { normalizeDroppedReplies, normalizeReplies } from './reply.ts'
 
 const VALID_LEVELS = new Set<NoteLevel>(['info', 'warn', 'blocker', 'done'])
-const REPLAYED_SOURCES = new Set<NoteSource>(['file', 'ssh', 'marker'])
+/** Sources whose lines are read again on every sync. */
+export const REPLAYED_SOURCES = new Set<NoteSource>(['file', 'ssh', 'marker'])
 const VALID_SOURCES = new Set<NoteSource>(['http', 'file', 'ssh', 'marker', 'agent-event', 'manual'])
 
 const MAX_TITLE_LEN = 200

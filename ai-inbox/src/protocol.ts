@@ -264,6 +264,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
 
 export const STORAGE_KEY_NOTES = 'inbox.notes.v1'
 export const STORAGE_KEY_DELETED = 'inbox.deleted.v1'
+export const STORAGE_KEY_GONE = 'inbox.gone.v1'
 
 declare module 'orca' {
   interface PluginRequests {
