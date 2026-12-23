@@ -36,7 +36,7 @@ const RULE = /^\s*[\u2500-\u259f]{3,}/
 const HINT = /^(?:tip:|[↑↓]|(?:esc|enter|tab|ctrl\+\w|shift\+tab|press enter|\? for)\b)/i
 const PERMISSION =
   /^(?:allow access to this (?:file|folder|directory)|do you want to (?:proceed|(?:make|create|overwrite|edit|write|delete)\b.*|allow claude to fetch this content)|would you like to (?:run the following command|make the following edits?))\?/i
-const LIMIT_NOTICE = /^\W*you(?:['’]ve| have) (?:hit|reached) your (weekly |session |5-hour |usage )?limit\b/i
+const LIMIT_NOTICE = /^\W*you(?:['’]ve| have) (?:hit|reached) your ([\w-]+ )?limit\b/i
 /** When a limit ends, in the words of Claude Code ("resets", "automatically at") and of Codex ("try again at"). */
 const HOUR = String.raw`\d{1,2}(?::\d\d(?:\s*[ap]\.?m\b)?|\s*[ap]\.?m\b)`
 const DAY =
@@ -82,12 +82,17 @@ function pathAbove(rows: readonly Row[], end: number): string | undefined {
   for (let i = end - 1; i >= 0 && i >= end - 8; i -= 1) {
     const { text, rule } = rows[i]
     if (!text || rule) return undefined
+    // Two short rows are two things, not one path.
+    if (tail && !breaksInto(rows[i], rows[i + 1])) return undefined
     const start = PATH_AT_END.exec(text)
     if (start) {
       // A row broken right before a slash looks like a path of its own; the row above it tells.
-      const above = i > 0 && !rows[i - 1].rule ? rows[i - 1].text : ''
-      const continues = start[1] === text && above.length >= text.length && PATH_AT_END.test(above)
-      if (!continues) return start[1] + tail
+      const above = i > 0 && !rows[i - 1].rule ? rows[i - 1] : undefined
+      const continues = start[1] === text && above && PATH_AT_END.test(above.text) && breaksInto(above, rows[i])
+      if (!continues) {
+        const path = start[1] + tail
+        return path.endsWith(')') && !path.includes('(') ? path.slice(0, -1) : path
+      }
     } else if (/\s/.test(text)) return undefined
     tail = text + tail
   }
