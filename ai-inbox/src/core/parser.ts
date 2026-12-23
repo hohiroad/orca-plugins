@@ -202,16 +202,3 @@ export function extractTerminalRecords(
   }
   return { notes, replies }
 }
-
-export function summarizeTerminalTail(lines: readonly string[], maxLines = 6, maxChars = 420): string {
-  const cleaned: string[] = []
-  for (let i = lines.length - 1; i >= 0 && cleaned.length < maxLines; i -= 1) {
-    const line = lines[i].replace(/\s+$/g, '').trim()
-    if (!line) continue
-    if (line.includes(NOTE_MARKER_PREFIX)) continue
-    cleaned.unshift(line)
-  }
-  const joined = cleaned.join('\n')
-  if (joined.length <= maxChars) return joined
-  return `…${joined.slice(joined.length - (maxChars - 1))}`
-}

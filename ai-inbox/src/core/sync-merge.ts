@@ -72,6 +72,7 @@ export interface MergeSyncResult {
   notes: InboxNote[]
   deleted: Record<string, number>
   changed: boolean
+  /** Notes new to this side, and automatic alerts the peer reopened for a new request. */
   addedNotes: InboxNote[]
   /** Agent answers this side had not seen, on notes that are still unread here after the merge. */
   addedReplies: { note: InboxNote; reply: NoteReply }[]
@@ -131,6 +132,10 @@ export function mergePeerState(
       const lastSentAt = Math.max(existing.lastSentAt ?? 0, rn.lastSentAt ?? 0)
       if (lastSentAt > 0) winner.lastSentAt = lastSentAt
       byId.set(targetId, winner)
+      // Only a new request moves the time of an automatic alert, which keeps one note per terminal.
+      if (winner.source === 'agent-event' && winner.createdAt > existing.createdAt && !winner.read && !winner.archived) {
+        addedNotes.push(winner)
+      }
     }
   }
 

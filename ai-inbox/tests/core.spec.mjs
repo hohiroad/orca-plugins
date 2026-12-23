@@ -25,9 +25,9 @@ import {
   extractTerminalRecords,
   parseJsonlNotes,
   parseJsonlRecords,
-  parseRawNoteObject,
-  summarizeTerminalTail
+  parseRawNoteObject
 } from '../src/core/parser.ts'
+import { describeAlert, readAgentScreen } from '../src/core/agent-alert.ts'
 import { enrichNoteWithWorkspace, matchWorkspace } from '../src/core/workspace-match.ts'
 import { isLoopbackHost, MAX_SYNC_BODY_BYTES, startHttpReceiver } from '../src/ingestors/http-server.ts'
 import { readLocalJsonlFile, watchLocalInboxFile } from '../src/ingestors/local-file.ts'
@@ -250,10 +250,6 @@ test('parser: parses JSONL, extracts terminal markers, and summarizes terminal t
   assert.equal(markers[0].title, 'API breaking change')
   assert.equal(markers[0].filePath, 'src/routes.ts')
   assert.equal(markers[0].terminalId, 'term_1')
-
-  const tail = summarizeTerminalTail(termLines)
-  assert.ok(tail.includes('Error: waiting on confirmation'))
-  assert.ok(!tail.includes('[[ORCA_NOTE:'))
 })
 
 test('workspace-match: matches remote notes by nested path, host, and branch', () => {
@@ -755,7 +751,9 @@ test('worker integration: end-to-end event capture, HTTP push, jump, and status 
           return {
             lines: [
               '[[ORCA_NOTE:{"title":"Marker Note","body":"Found in terminal","level":"info"}]]',
-              'Need permission for deploy script'
+              'Would you like to run the following command?',
+              '$ ./deploy.sh',
+              '› 1. Yes, proceed (y)'
             ],
             truncated: false
           }
@@ -2594,4 +2592,137 @@ if (args.join(' ') === 'terminal show --terminal term_here --json') {
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true })
   }
+})
+
+const RULE_40 = '─'.repeat(40)
+const DIFF_40 = '╌'.repeat(40)
+const ANSWERS = [' ❯ 1. Yes', '   2. No']
+const IDLE_BOX = [RULE_40, '❯', RULE_40]
+const BASH_HEAD = [RULE_40, ' Bash command', '']
+const permission = (action, target) => ({ kind: 'permission', action, target })
+
+for (const [name, lines, expected] of [
+  ['a path of an edit broken over rows is joined',
+    [RULE_40, ' Edit file', ' packages/server/src/features/billing/in', 'voice-settlement.ts', DIFF_40, ' 1 +x', DIFF_40, ' Do you want to make this edit?', ...ANSWERS],
+    permission('ファイルの書き込み', 'packages/server/src/features/billing/invoice-settlement.ts')],
+  ['a broken row of a command shows where it is broken',
+    [...BASH_HEAD, '   git push --force-with-lease origin fea', 'ture/x:main', '', ' Do you want to proceed?', ...ANSWERS],
+    permission('コマンドの実行', 'git push --force-with-lease origin fea ⏎ ture/x:main')],
+  ['a command of more than two rows is marked as cut',
+    [...BASH_HEAD, '   cd app &&', '   rm -rf build', '   Clean up', '', ' Do you want to proceed?', ...ANSWERS],
+    permission('コマンドの実行', 'cd app && ⏎ rm -rf build…')],
+  ['the row below a command is shown too: it can be a description or a second command',
+    [...BASH_HEAD, '   git status', '   rm -rf data', '', ' This command requires approval', '', ' Do you want to proceed?', ...ANSWERS],
+    permission('コマンドの実行', 'git status ⏎ rm -rf data')],
+  ['a command row that starts with ">" is not an input box',
+    ['Would you like to run the following command?', '', '$ cat notes.txt', '> /repo/out.txt', '', '› 1. Yes, proceed (y)', '  2. No'],
+    permission('コマンドの実行', 'cat notes.txt ⏎ > /repo/out.txt')],
+  ['a command of Codex that goes on below an empty row',
+    ['Would you like to run the following command?', '', '$ echo start', '', 'rm -rf data', '', '› 1. Yes, proceed (y)', '  2. No'],
+    permission('コマンドの実行', 'echo start ⏎ rm -rf data')],
+  ['words of a state inside a command of Codex',
+    ['Would you like to run the following command?', '', '$ grep -r "not signed in" logs', 'echo "Working (" > x', '', '› 1. Yes, proceed (y)', '  2. No'],
+    permission('コマンドの実行', 'grep -r "not signed in" logs ⏎ echo "Working (" > x')],
+  ['an edit that shows no path is named by its question',
+    [RULE_40, ' Edit file', DIFF_40, ' 1 -const a = 1', DIFF_40, ' Do you want to make this edit to app.ts?', ...ANSWERS],
+    permission('ファイルの書き込み', 'app.ts')],
+  ['a new menu below an answered permission',
+    [...BASH_HEAD, '   git status', '', ' Do you want to proceed?', ...ANSWERS, '⏺ Done.', 'Which library?', '❯ 1. A', '  2. B', 'Enter to select'], { kind: 'choice' }],
+  ['a new menu below an answered limit menu',
+    ['  1. Stop and wait', '  3. Switch to usage credits', 'Which library?', '❯ 1. A', '  2. B', 'Enter to select'], { kind: 'choice' }],
+  ['a limit of Codex in its own words',
+    ["You've hit your usage limit. Visit the settings page to purchase more credits or try", 'again at 3:05 PM.'], { kind: 'limit', limit: 'other', until: '3:05 PM', restart: false }],
+  ['a limit of Codex that ends on another day',
+    ["You've reached your usage limit. Try again at Dec 25th, 2026 3:05 PM."], { kind: 'limit', limit: 'other', until: 'Dec 25th, 2026 3:05 PM', restart: false }],
+  ['a path below another path that is not broken',
+    [RULE_40, '⏺ Listed /repo/src', '/repo/.git/config', '', 'Allow access to this file?', '> 1. Yes', '  2. No'], permission('ファイルの読み書き', '/repo/.git/config')],
+  ['a name below a path that is not broken',
+    [RULE_40, '⏺ Ran in /repo/app', '.env', '', 'Allow access to this file?', '> 1. Yes', '  2. No'], permission('ファイルの読み書き', undefined)],
+  ['a path broken right before a slash',
+    [RULE_40, 'Read /repo/a-long-directory/another-one-', '/config', '', 'Allow access to this file?', '> 1. Yes', '  2. No'], permission('ファイルの読み書き', '/repo/a-long-directory/another-one-/config')],
+  ['a path the agent shortened',
+    [RULE_40, 'Read …/app/.git', '', 'Allow access to this file?', '> 1. Yes', '  2. No'], permission('ファイルの読み書き', '…/app/.git')],
+  ['a path in brackets',
+    [RULE_40, 'Read(/repo/.git/config)', '', 'Allow access to this file?', '> 1. Yes', '  2. No'], permission('ファイルの読み書き', '/repo/.git/config')],
+  ['the limit of one model', ["You've hit your Opus limit · resets 3pm"], { kind: 'limit', limit: 'other', until: '3pm', restart: true }],
+  ['a limit the agent has worked on after',
+    ["⎿ You've hit your weekly limit · resets 1pm", '❯ continue', '⏺ Fixed the test.', ...IDLE_BOX], { kind: 'unknown' }],
+  ['a limit whose menu was closed',
+    ["⎿ You've hit your weekly limit · resets 1pm", '❯ /rate-limit-options', ...IDLE_BOX], { kind: 'limit', limit: 'weekly', until: '1pm', restart: true }],
+  ['a command that starts with the name of a key',
+    [...BASH_HEAD, '   enter-env production', '   tab -e /etc/hosts', '', ' Do you want to proceed?', ...ANSWERS], permission('コマンドの実行', 'enter-env production ⏎ tab -e /etc/hosts')],
+  ['a limit without a name', ["You've hit your limit · resets 3pm"], { kind: 'limit', limit: 'other', until: '3pm', restart: true }],
+  ['a limit menu without its notice', ['❯ 1. Stop and wait', '  3. Switch to usage credits'], { kind: 'limit', limit: 'weekly', restart: true }],
+  ['arrow and enter hints below a command',
+    [...BASH_HEAD, '   ls', '   ↑/↓ Navigate', '   Press enter to confirm', '', ' Do you want to proceed?', ...ANSWERS], permission('コマンドの実行', 'ls…')],
+  ['a key hint below a command',
+    [...BASH_HEAD, '   ls', '   (ctrl+e to explain)', '', ' Do you want to proceed?', ...ANSWERS], permission('コマンドの実行', 'ls…')],
+  ['a command that prints a note marker',
+    [...BASH_HEAD, '   echo "[[ORCA_NOTE:{}]]"; rm -rf data', '   Print a note', '', ' Do you want to proceed?', ...ANSWERS],
+    permission('コマンドの実行', 'echo "[[ORCA_NOTE:{}]]"; rm -rf data ⏎ Print a note')],
+  ['a note marker that quotes a state', ['[[ORCA_NOTE:{"title":"It is not signed in"}]]'], { kind: 'unknown' }],
+  ['a reset that is not a time', ["You've hit your weekly limit · resets 1pm", 'the cache resets 42 entries'], { kind: 'limit', limit: 'weekly', until: '1pm', restart: true }],
+  ['a reset on another day', ["You've hit your weekly limit · resets Dec 25 at 1pm"], { kind: 'limit', limit: 'weekly', until: 'Dec 25 at 1pm', restart: true }],
+  ['a frame around the dialog is not quoted',
+    ['╭' + '─'.repeat(38) + '╮', '│ Bash command                         │', '│                                      │', '│   git status                         │', '│                                      │', '│ Do you want to proceed?              │', '│ ❯ 1. Yes                             │', '│   2. No                              │', '╰' + '─'.repeat(38) + '╯'],
+    permission('コマンドの実行', 'git status')],
+  ['a key hint is not a target',
+    [RULE_40, ' Tool use', ' Tab to amend', '', ' Do you want to proceed?', ...ANSWERS],
+    permission('ツールの実行', undefined)],
+  ['a page to fetch',
+    [RULE_40, ' Fetch', '', '   https://example.com/a', '', ' Do you want to allow Claude to fetch this content?', ...ANSWERS],
+    permission('Web ページの読み取り', 'https://example.com/a')],
+  ['a menu without a key hint', ['Here is the plan. Would you like to proceed?', '', '❯ 1. Yes', '  2. No, keep planning'], { kind: 'choice' }],
+  ['a menu whose cursor is on its last option', ['Which one?', '  1. A', '❯ 2. B'], { kind: 'choice' }],
+  ['an answered permission above an input box', ['Do you want to proceed?', '  1. Yes', '  2. No', ...IDLE_BOX], { kind: 'unknown' }],
+  ['a question without options', ['Do you want to proceed?', 'Tell me.'], { kind: 'unknown' }],
+  ['an answered limit menu above an input box', ['  1. Stop and wait', '  3. Switch to usage credits', ...IDLE_BOX], { kind: 'unknown' }],
+  ['an old limit notice', ["You've hit your weekly limit · resets 1pm", ...Array(16).fill('later output')], { kind: 'unknown' }],
+  ['an old sign-in banner above an input box', ['You are currently not signed in.', 'Done.', ...IDLE_BOX], { kind: 'unknown' }],
+  ['a key hint quoted above an input box', ['❯ explain the dialog', '⏺ It says "esc to cancel".', ...IDLE_BOX], { kind: 'unknown' }],
+  ['a numbered list a person typed', ['❯ 1. fix this', '  2. fix that', 'Done.', ...IDLE_BOX], { kind: 'unknown' }],
+  ['work going on below an old question', ['Do you want to proceed?', ...ANSWERS, '• Working (3s • esc to interrupt)'], { kind: 'working' }],
+  ['a limit of Codex', ["You've hit your usage limit. Try again later or continue automatically at 3:05 PM."], { kind: 'limit', limit: 'other', until: '3:05 PM', restart: false }]
+]) {
+  test(`readAgentScreen: ${name}`, () => {
+    const { asked: _asked, ...reading } = { target: undefined, ...readAgentScreen(lines) }
+    assert.deepEqual(reading, { target: undefined, ...expected })
+  })
+}
+
+test('describeAlert: a usage limit without /restart, and a default title behind a sign', () => {
+  const limit = describeAlert({ kind: 'limit', limit: 'other', restart: false }, { title: '✳ Claude Code', workspaceName: 'api', agent: 'Codex' }, 'waiting')
+  assert.deepEqual([limit.title, limit.body], ['api の Codex: 利用の上限で止まった', '利用の上限で止まった'])
+})
+
+for (const [name, screen] of [
+  ['a framed menu', (above, last) => [above, RULE_40, 'Which one?', '', '❯ 1. A', `  2. ${last}`, 'Enter to select']],
+  ['a menu without a frame', (above, last) => [above, '', 'Which one?', '', '❯ 1. A', `  2. ${last}`, 'Enter to select']],
+  ['a menu without numbers', (above, last) => [above, '', 'Trust it?', '❯ No, exit', `  ${last}`, 'enter to confirm']],
+  ['a file permission', (above, last) => [above, 'Read /repo/.git', '', 'Allow access to this file?', '> 1. Yes', `  2. ${last}`]],
+  ['a command of Codex', (above, last) => [above, 'Would you like to run the following command?', '$ ls', '› 1. Yes', `  2. ${last}`]]
+]) {
+  test(`readAgentScreen: ${name} stays the same question while the output above it changes`, () => {
+    const asked = (...args) => readAgentScreen(screen(...args)).asked
+    assert.ok(asked('Running (12s)', 'B'))
+    assert.equal(asked('Running (12s)', 'B'), asked('Running (13s)', 'B'))
+    assert.notEqual(asked('Running (12s)', 'B'), asked('Running (12s)', 'C'))
+  })
+}
+
+test('an automatic alert a peer reopened for a new request is announced here too, and only then', () => {
+  const alert = { title: 'T', body: 'one', level: 'blocker', source: 'agent-event', dedupeKey: 'agent:t:waiting', reopen: true }
+  const first = upsertNote([], { ...alert, createdAt: 1000 }, 20, 1000).notes
+  const again = upsertNote(first, { ...alert, body: 'two', createdAt: 2000 }, 20, 2000).notes
+  const merge = (local, remote) => mergePeerState({ notes: local, deleted: {} }, { notes: remote, deleted: {} }, 20, 3000).addedNotes
+  assert.deepEqual(merge(first, again).map((n) => n.body), ['two'])
+  assert.deepEqual(merge(again, first), [])
+  assert.deepEqual(merge(again, again), [])
+  assert.deepEqual(merge(first, setNoteField(again, again[0].id, { read: true }, 2500)), [])
+  assert.deepEqual(merge(first, setNoteField(again, again[0].id, { archived: true }, 2500)), [])
+})
+
+test('readAgentScreen: a framed menu is told apart by everything in its frame', () => {
+  const asked = (plan) => readAgentScreen([RULE_40, plan, '', 'Shall I go on?', '', '❯ 1. Yes', '  2. No']).asked
+  assert.notEqual(asked('Rename a file'), asked('Delete a table'))
 })

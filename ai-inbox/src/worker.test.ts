@@ -3,6 +3,7 @@ import http from 'node:http'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
+import { mock } from 'node:test'
 import { afterEach, assert, mockHost, mountWorker, test, type TestWorker } from 'orca/testing'
 import * as main from './worker.ts'
 import { STORAGE_KEY_NOTES, type InboxSnapshot, type JumpResult, type ReplyResult, type ReplyTarget } from './protocol.ts'
@@ -43,7 +44,9 @@ test('captures blocked agent alerts, terminal markers, and jumps to remote works
         lines: [
           'Running migrations...',
           '[[ORCA_NOTE:{"title":"Confirm column default","body":"Check users.role","level":"warn","filePath":"db/schema.sql"}]]',
-          'Waiting for approval to run psql'
+          'Would you like to run the following command?',
+          '$ psql -f db/schema.sql',
+          '› 1. Yes, proceed (y)'
         ],
         truncated: false
       },
@@ -1424,4 +1427,407 @@ test('a paired note whose terminal closed suggests the terminal with the same ti
       delete process.env.FAKE_ORCA_AGENTS
     }
   })
+})
+
+const RULE_ROW = '─'.repeat(80)
+const LOGO_ROWS = ['      ▄▀▀▄', '     ▀▀▀▀▀▀', '    ▀▀▀▀▀▀▀▀', '   ▄▀▀    ▀▀▄']
+const SCREENS = {
+  signingIn: [...LOGO_ROWS, 'Welcome to the Antigravity CLI. You are currently not signed in.', '⣷  Signing in...'],
+  gitAccess: [
+    'Read /srv/work/a-long-directory-name/that-the-terminal-breaks/cloudfl',
+    'are-deploy/.git',
+    '',
+    'Allow access to this file?',
+    '> 1. Yes, allow access',
+    '  2. No, deny access',
+    '↑/↓ Navigate',
+    'esc to cancel                                 auto · Gemini Carbon · high'
+  ],
+  codexWorking: [
+    '• Working (3m 11s • esc to interrupt)',
+    '  └ Tip: Use /hooks to view and manage lifecycle hooks.',
+    '› Ask Codex to do anything',
+    'GPT-6.3-Astra medium · /repo'
+  ],
+  weeklyLimit: [
+    "  ⎿  You've hit your weekly limit · resets 1pm (Asia/Tokyo)",
+    '▔'.repeat(80),
+    'What do you want to do?',
+    '❯ 1. Stop and wait for limit to reset',
+    '  2. Wait here, then continue automatically at 1pm',
+    '  3. Switch to usage credits',
+    'enter to confirm · esc to cancel'
+  ],
+  bash: [
+    RULE_ROW,
+    ' Bash command',
+    '',
+    '   git push origin main',
+    '   Push the branch',
+    '',
+    ' Do you want to proceed?',
+    ' ❯ 1. Yes',
+    '   2. No',
+    ' esc to cancel · Tab to amend'
+  ],
+  edit: [
+    RULE_ROW,
+    ' Edit file',
+    ' src/app.ts',
+    '╌'.repeat(80),
+    ' 1 -const a = 1',
+    ' 1 +const a = 2',
+    '╌'.repeat(80),
+    ' Do you want to make this edit to app.ts?',
+    ' ❯ 1. Yes',
+    '   2. No'
+  ],
+  codexRun: [
+    '  Would you like to run the following command?',
+    '',
+    '  $ rm -rf /repo/build',
+    '    /repo/dist',
+    '',
+    '› 1. Yes, proceed (y)',
+    '  2. No, and tell Codex what to do differently (esc)',
+    '  Press enter to confirm or esc to cancel'
+  ],
+  trust: ['Quick safety check: Is this a project you created?', '❯ No, exit', '  Yes', 'enter to confirm · esc to cancel'],
+  inputBox: ['Do you want to proceed?', '  1. Yes', RULE_ROW, '❯', RULE_ROW, '⏵⏵ auto mode on (shift+tab to cycle)'],
+  odd: ['▀▄▀▄', 'Tip: try /help', 'some output nobody can classify']
+}
+
+async function alertWorker(lines: string[], agent: string | null = null, settings = {}) {
+  const screen = { lines, truncated: false }
+  const host = mockHost({
+    settings: { ...REPLY_SETTINGS, scanTerminalMarkers: false, notifyOnPriority: 'warn', ...settings },
+    results: {
+      ...REPLY_RESULTS,
+      'agents.list': { agents: [{ terminalId: 'term_5', title: null, agent, state: 'waiting', stateStartedAt: 1 }] },
+      'terminal.read': screen,
+      'notifications.show': { delivered: true },
+      'statusBar.update': { ok: true }
+    }
+  })
+  worker = await mountWorker(main, { host })
+  const emit = (state: 'working' | 'blocked' | 'waiting' | 'done', extra = {}) =>
+    worker!.emit('agent.status.changed', {
+      workspaceId: 'repo-1::/home/dev/work/api',
+      workspaceListId: 'repo-1::/home/dev/work/api',
+      paneKey: 'tab-1:pane-1',
+      terminalId: 'term_5',
+      title: 'Terminal 5',
+      state,
+      receivedAt: Date.now(),
+      ...extra
+    })
+  const notes = async () => ((await worker!.request('inbox.snapshot')) as InboxSnapshot).notes
+  return { host, screen, emit, notes }
+}
+
+for (const [name, agent, title, body, level] of [
+  ['gitAccess', 'antigravity', 'api の Gemini: ファイルの読み書きの許可待ち', 'ファイルの読み書きの許可を求めている: /srv/work/a-long-directory-name/that-the-terminal-breaks/cloudflare-deploy/.git', 'blocker'],
+  ['weeklyLimit', 'claude', 'api の Claude: 週の上限で止まった', '週の上限で止まった（1pm に戻る）。/restart で別のアカウントへ', 'blocker'],
+  ['bash', null, 'api の エージェント: コマンドの実行の許可待ち', 'コマンドの実行の許可を求めている: git push origin main ⏎ Push the branch', 'blocker'],
+  ['edit', 'claude', 'api の Claude: ファイルの書き込みの許可待ち', 'ファイルの書き込みの許可を求めている: src/app.ts', 'blocker'],
+  ['codexRun', null, 'api の Codex: コマンドの実行の許可待ち', 'コマンドの実行の許可を求めている: rm -rf /repo/build ⏎ /repo/dist', 'blocker'],
+  ['trust', 'claude', 'api の Claude: 止まっている', 'api の Claude が止まっている。端末を見て', 'warn']
+] as const) {
+  test(`an agent stopped at the "${name}" screen gives one readable line, not a piece of the screen`, async () => {
+    const { host, emit, notes } = await alertWorker(SCREENS[name], agent)
+    await emit('waiting')
+    const all = await notes()
+    assert.deepEqual(all.map((n) => [n.title, n.body, n.level]), [[title, body, level]])
+    assert.equal(host.callsOf('notifications.show').length, 1)
+  })
+}
+
+for (const name of ['signingIn', 'codexWorking', 'inputBox', 'odd'] as const) {
+  test(`the "${name}" screen adds nothing to the inbox when the agent is reported as stopped`, async () => {
+    const { emit, notes } = await alertWorker(SCREENS[name])
+    await emit('blocked')
+    await emit('waiting')
+    assert.deepEqual(await notes(), [])
+  })
+}
+
+test('nothing is told about a stopped or finished agent when its setting is off', async () => {
+  const { emit, notes } = await alertWorker(SCREENS.bash, 'claude', { autoCaptureAgentAlerts: false, captureDoneAlerts: false })
+  await emit('blocked')
+  await emit('waiting')
+  await emit('done')
+  assert.deepEqual(await notes(), [])
+})
+
+test('an agent whose screen cannot be read is still reported, by name only', async () => {
+  const { emit, notes } = await alertWorker([])
+  await emit('blocked', { terminalId: undefined })
+  assert.deepEqual((await notes()).map((n) => [n.body, n.level]), [['api の エージェント が止まっている。端末を見て', 'blocker']])
+})
+
+test('a terminal a person named keeps its name in front', async () => {
+  const { emit, notes } = await alertWorker(SCREENS.bash, 'claude')
+  await emit('waiting', { title: 'release notes' })
+  assert.equal((await notes())[0].title, 'release notes: コマンドの実行の許可待ち')
+})
+
+test('one terminal keeps one note: going back and forth adds none, and a new request reopens and announces it', async () => {
+  const { host, screen, emit, notes } = await alertWorker(SCREENS.bash, 'claude')
+  await emit('waiting')
+  await emit('waiting')
+  const [first] = await notes()
+  await worker!.request('inbox.setArchived', { id: first.id, archived: true })
+
+  await emit('working')
+  await emit('waiting')
+  assert.deepEqual((await notes()).map((n) => [n.id, n.archived]), [[first.id, true]])
+  assert.equal(host.callsOf('notifications.show').length, 1)
+
+  await emit('working')
+  screen.lines = SCREENS.edit
+  await emit('waiting')
+  const after = await notes()
+  assert.deepEqual(after.map((n) => [n.id, n.archived, n.read]), [[first.id, false, false]])
+  assert.match(after[0].body, /src\/app\.ts$/)
+  assert.equal(host.callsOf('notifications.show').length, 2)
+})
+
+const LIBRARY_MENU = ['Which library should the parser use?', '❯ 1. A', '  2. B', 'Enter to select · Esc to cancel']
+const BASH_ROWS = (...rows: string[]) => [RULE_ROW, ' Bash command', '', ...rows, '', ' Do you want to proceed?', ' ❯ 1. Yes', '   2. No']
+const LONG_COMMAND = (last: string) => [RULE_ROW, ' Bash command', '', '   cd app &&', '   ls &&', `   ${last}`, '', ' Do you want to proceed?', ' ❯ 1. Yes', '   2. No']
+
+for (const [name, first, second] of [
+  ['another menu', SCREENS.trust, LIBRARY_MENU],
+  ['a command with one more row', BASH_ROWS('git status'), BASH_ROWS('git status', '', 'rm -rf data')],
+  ['another command that is cut at the same place', LONG_COMMAND('ls'), LONG_COMMAND('rm -rf build')]
+] as const) {
+  test(`${name} right after the first was dealt with reopens the note`, async () => {
+    const { host, screen, emit, notes } = await alertWorker([...first], 'claude')
+    await emit('waiting')
+    const [note] = await notes()
+    await worker!.request('inbox.setArchived', { id: note.id, archived: true })
+
+    await emit('working')
+    screen.lines = [...first]
+    await emit('waiting')
+    assert.equal((await notes())[0].archived, true)
+
+    await emit('working')
+    screen.lines = [...second]
+    await emit('waiting')
+    assert.deepEqual((await notes()).map((n) => [n.id, n.body, n.archived, n.read]), [[note.id, name === 'a command with one more row' ? `${note.body} ⏎ rm -rf data` : note.body, false, false]])
+    assert.equal(host.callsOf('notifications.show').length, 2)
+  })
+}
+
+test('a different question is announced even while the note of the one before is unread', async () => {
+  const { host, screen, emit, notes } = await alertWorker(SCREENS.trust, 'claude')
+  await emit('waiting')
+  await emit('working')
+  await emit('waiting')
+  assert.equal(host.callsOf('notifications.show').length, 1)
+  await emit('working')
+  screen.lines = LIBRARY_MENU
+  await emit('waiting')
+  assert.equal((await notes()).length, 1)
+  assert.equal(host.callsOf('notifications.show').length, 2)
+})
+
+test('another edit of the same file is a new request, and output above the same dialog is not', async () => {
+  const { host, screen, emit, notes } = await alertWorker(SCREENS.edit, 'claude')
+  await emit('waiting')
+  await worker!.request('inbox.setArchived', { id: (await notes())[0].id, archived: true })
+  screen.lines = ['Running 2 agents (12s)', ...SCREENS.edit]
+  await emit('waiting')
+  await emit('working')
+  await emit('waiting')
+  assert.equal(host.callsOf('notifications.show').length, 1)
+  await emit('working')
+  screen.lines = SCREENS.edit.map((line) => line.replace('const a = 2', 'const a = 3'))
+  await emit('waiting')
+  assert.deepEqual((await notes()).map((n) => n.archived), [false])
+  assert.equal(host.callsOf('notifications.show').length, 2)
+})
+
+test('an agent whose screen cannot be read is told again once the note was dealt with, but not while it is unread', async () => {
+  const { host, emit, notes } = await alertWorker([])
+  const stop = async () => {
+    await emit('working', { terminalId: undefined })
+    await emit('waiting', { terminalId: undefined })
+  }
+  await stop()
+  await stop()
+  assert.equal(host.callsOf('notifications.show').length, 1)
+  await worker!.request('inbox.setRead', { id: (await notes())[0].id, read: true })
+  await stop()
+  assert.deepEqual((await notes()).map((n) => n.read), [false])
+  assert.equal(host.callsOf('notifications.show').length, 2)
+})
+
+test('the same request long after the first one is a new request', async () => {
+  const { emit, notes } = await alertWorker(SCREENS.bash, 'claude')
+  await emit('waiting')
+  const [first] = await notes()
+  await worker!.request('inbox.setArchived', { id: first.id, archived: true })
+  await emit('working')
+  const later = Date.now() + 10 * 60 * 1000
+  mock.method(Date, 'now', () => later)
+  try {
+    await emit('waiting')
+  } finally {
+    mock.restoreAll()
+  }
+  assert.deepEqual((await notes()).map((n) => [n.id, n.archived, n.createdAt]), [[first.id, false, later]])
+})
+
+for (const patch of ['read', 'archived'] as const) {
+  test(`the same request long after the first one is new even when the note was just marked ${patch}`, async () => {
+    const { host, emit, notes } = await alertWorker(SCREENS.bash, 'claude')
+    await emit('waiting')
+    const [first] = await notes()
+    await emit('working')
+    const start = Date.now()
+    let minutes = 10
+    mock.method(Date, 'now', () => start + minutes * 60 * 1000)
+    try {
+      await worker!.request(patch === 'read' ? 'inbox.setRead' : 'inbox.setArchived', { id: first.id, [patch]: true } as never)
+      minutes = 11
+      await emit('waiting')
+    } finally {
+      mock.restoreAll()
+    }
+    assert.deepEqual((await notes()).map((n) => [n.id, n.read, n.archived]), [[first.id, false, false]])
+    assert.equal(host.callsOf('notifications.show').length, 2)
+  })
+}
+
+test('one stay at the same question is told once, however long it lasts', async () => {
+  const { host, emit } = await alertWorker(SCREENS.bash, 'claude')
+  await emit('waiting')
+  const later = Date.now() + 10 * 60 * 1000
+  mock.method(Date, 'now', () => later)
+  try {
+    await emit('waiting')
+  } finally {
+    mock.restoreAll()
+  }
+  assert.equal(host.callsOf('notifications.show').length, 1)
+})
+
+test('another limit right after the first was dealt with is a new request', async () => {
+  const { screen, emit, notes } = await alertWorker(["You've hit your weekly limit · resets 1pm"], 'claude')
+  await emit('waiting')
+  await worker!.request('inbox.setArchived', { id: (await notes())[0].id, archived: true })
+  await emit('working')
+  screen.lines = ["You've hit your weekly limit · resets 6pm"]
+  await emit('waiting')
+  assert.deepEqual((await notes()).map((n) => [n.body, n.archived]), [['週の上限で止まった（6pm に戻る）。/restart で別のアカウントへ', false]])
+})
+
+test('an agent that goes on while its screen is read is not reported', async () => {
+  const { emit, notes } = await alertWorker(SCREENS.bash, 'claude')
+  await notes()
+  await Promise.all([emit('waiting'), emit('working')])
+  assert.deepEqual(await notes(), [])
+})
+
+test('an agent that goes on while its kind is looked up is not reported', async () => {
+  const { host, emit, notes } = await alertWorker(SCREENS.bash, 'claude')
+  await notes()
+  const before = host.callsOf('agents.list').length
+  const waiting = emit('waiting')
+  for (let i = 0; i < 10_000 && host.callsOf('agents.list').length === before; i += 1) await Promise.resolve()
+  assert.equal(host.callsOf('agents.list').length, before + 1)
+  await Promise.all([waiting, emit('working')])
+  assert.deepEqual(await notes(), [])
+})
+
+test('two agents of one workspace stopped at the same question keep a note each', async () => {
+  const { emit, notes } = await alertWorker(SCREENS.trust)
+  await emit('waiting')
+  await emit('waiting', { terminalId: 'term_6' })
+  assert.deepEqual((await notes()).map((n) => n.terminalId).sort(), ['term_5', 'term_6'])
+})
+
+for (const [label, later, expected] of [
+  ['still signing in', SCREENS.signingIn, ['ログインが要る']],
+  ['now asking', SCREENS.bash, ['コマンドの実行の許可を求めている: git push origin main ⏎ Push the branch']],
+  ['still not known', SCREENS.odd, []]
+] as const) {
+  test(`a screen that said nothing is read once more after a while: ${label}`, async () => {
+    const { screen, emit, notes } = await alertWorker(SCREENS.signingIn)
+    await notes()
+    mock.timers.enable({ apis: ['setTimeout'] })
+    try {
+      await emit('blocked')
+      assert.deepEqual(await notes(), [])
+      screen.lines = [...later]
+      mock.timers.tick(45_000)
+      for (let i = 0; i < 50; i += 1) await new Promise((resolve) => setImmediate(resolve))
+    } finally {
+      mock.timers.reset()
+    }
+    assert.deepEqual((await notes()).map((n) => n.body), expected)
+  })
+}
+
+test('a second look dropped for a question can be set again later in the same state', async () => {
+  const { screen, emit, notes } = await alertWorker(SCREENS.signingIn)
+  await notes()
+  mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    await emit('blocked')
+    screen.lines = SCREENS.trust
+    await emit('blocked')
+    screen.lines = SCREENS.signingIn
+    await emit('blocked')
+    mock.timers.tick(45_000)
+    for (let i = 0; i < 50; i += 1) await new Promise((resolve) => setImmediate(resolve))
+  } finally {
+    mock.timers.reset()
+  }
+  assert.deepEqual((await notes()).map((n) => n.body), ['ログインが要る'])
+})
+
+test('repeated events do not push the second look back', async () => {
+  const { emit, notes } = await alertWorker(SCREENS.signingIn)
+  await notes()
+  mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    await emit('blocked')
+    mock.timers.tick(30_000)
+    await emit('blocked')
+    mock.timers.tick(15_000)
+    for (let i = 0; i < 50; i += 1) await new Promise((resolve) => setImmediate(resolve))
+  } finally {
+    mock.timers.reset()
+  }
+  assert.deepEqual((await notes()).map((n) => n.body), ['ログインが要る'])
+})
+
+test('an agent that went on before the second look is not reported', async () => {
+  const { emit, notes } = await alertWorker(SCREENS.signingIn)
+  await notes()
+  mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    await emit('blocked')
+    await emit('working')
+    mock.timers.tick(45_000)
+    for (let i = 0; i < 50; i += 1) await new Promise((resolve) => setImmediate(resolve))
+  } finally {
+    mock.timers.reset()
+  }
+  assert.deepEqual(await notes(), [])
+})
+
+test('a finished agent is told without its screen, and again each time it finishes', async () => {
+  const { host, emit, notes } = await alertWorker(SCREENS.odd, 'codex', { captureDoneAlerts: true, notifyOnPriority: 'all' })
+  await emit('done')
+  const [first] = await notes()
+  assert.deepEqual([first.title, first.body], ['api の Codex: 作業が終わった', 'api の Codex の作業が終わった'])
+  await worker!.request('inbox.setRead', { id: first.id, read: true })
+  await emit('working')
+  await emit('done')
+  assert.deepEqual((await notes()).map((n) => [n.id, n.read]), [[first.id, false]])
+  assert.equal(host.callsOf('notifications.show').length, 2)
 })
