@@ -38,6 +38,7 @@ Examples:
 - Keep each plugin in its own top-level directory (`<plugin-id>/`) with its own `orca-plugin.json`.
 - Do not commit generated or local-only files such as `.orca/`, `node_modules/`, or logs.
 - Always work on a topic branch and merge changes via Pull Request (never push directly to `main`).
+- Write everything published here in English: PR titles, bodies and comments, commit messages, and docs. Text in another language is fine only as test data.
 - Before opening or updating a PR for a plugin, run:
   - `orca plugin validate ./<plugin-id> --json`
   - Plugin tests (`node --test <plugin-id>/tests/*.spec.mjs` and, on Orca Desktop, `orca plugin test ./<plugin-id> --json` / `orca plugin check ./<plugin-id> --json`)
