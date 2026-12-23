@@ -63,6 +63,7 @@ import { mergePeerState, recordDeletedIds } from '../src/core/sync-merge.ts'
 import {
   deserializeGone,
   fitNotes,
+  isCopyOfGoneNote,
   isLineOfGoneNote,
   jsonBytes,
   lineMarks,
@@ -2819,6 +2820,7 @@ test('an old line of a note that left is known by id or key, until a later one i
   const isGone = (fields, notes = [stays]) => isLineOfGoneNote(line(fields), notes, gone)
   assert.equal(isGone({ dedupeKey: 'deploy', createdAt: 5000 }), true)
   assert.equal(isGone({ id: 'n1', createdAt: 4000 }), true)
+  assert.equal(isGone({ dedupeKey: 'deploy', createdAt: 5000.5 }), true)
   assert.equal(isGone({ dedupeKey: 'deploy', createdAt: 5001 }), false)
   assert.equal(isGone({ dedupeKey: 'other', createdAt: 5000 }), false)
   assert.equal(isGone({ dedupeKey: 'deploy', createdAt: 5000, source: 'http' }), false)
@@ -2884,4 +2886,26 @@ test('a peer does not bring back a note that left, unless it changed there later
   const merge = (updatedAt) => mergePeerState({ notes: [], deleted: {} }, { notes: [sizedNote('n1', { updatedAt })], deleted: {} }, 20, 9000, gone)
   assert.deepEqual([merge(1000).changed, merge(1000).addedNotes, merge(5000).notes], [false, [], []])
   assert.deepEqual(merge(5001).notes.map((n) => n.read), [false])
+})
+
+test('a peer that read the same line into a note with another id does not bring it back either', () => {
+  const here = sizedNote('here', { dedupeKey: 'deploy', source: 'file', lastSentAt: 1000, read: true, updatedAt: 5000 })
+  const gone = rememberGone({}, [here], [], new Map())
+  const merge = (fields) =>
+    mergePeerState(
+      { notes: [], deleted: {} },
+      { notes: [sizedNote('there', { dedupeKey: 'deploy', source: 'file', lastSentAt: 1000, updatedAt: 1200, ...fields })], deleted: {} },
+      20,
+      9000,
+      gone
+    ).addedNotes.length
+  assert.equal(merge({}), 0)
+  assert.equal(merge({ lastSentAt: undefined }), 0)
+  assert.equal(merge({ updatedAt: 5001 }), 1)
+  assert.equal(merge({ dedupeKey: 'other' }), 1)
+  // It took a line sent later, which this side has not seen.
+  assert.equal(merge({ lastSentAt: 1001 }), 1)
+  const posted = rememberGone({}, [sizedNote('there', { read: true, updatedAt: 5000 })], [], new Map())
+  assert.equal(isCopyOfGoneNote(sizedNote('there', { updatedAt: 1200 }), posted), true)
+  assert.equal(isCopyOfGoneNote(sizedNote('there', { updatedAt: 1200, lastSentAt: 1 }), posted), false)
 })

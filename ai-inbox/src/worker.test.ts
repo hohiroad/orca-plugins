@@ -2069,3 +2069,23 @@ test('a note marked read and removed for space does not come back unread from a 
     await new Promise<void>((resolve) => peer.close(() => resolve()))
   }
 })
+
+test('a peer that pushes its old copy of a deleted note does not bring it back, also under another id', async () => {
+  const port = await freePort()
+  const host = mockHost({
+    settings: { ...REPLY_SETTINGS, httpEnabled: true, httpHost: '127.0.0.1', httpPort: port, httpToken: 's3cret', notifyOnPriority: 'all' },
+    storage: { [STORAGE_KEY_NOTES]: [{ ...nearlyFullInbox(1)[0], dedupeKey: 'deploy', read: false }] as never },
+    results: { ...REPLY_RESULTS, 'notifications.show': { delivered: true } }
+  })
+  worker = await mountWorker(main, { host })
+  await worker.request('inbox.delete', { id: 'old0' })
+  const copy = { ...nearlyFullInbox(1)[0], id: 'their_id', dedupeKey: 'deploy', read: false }
+  const res = await fetch(`http://127.0.0.1:${port}/sync`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: 'Bearer s3cret' },
+    body: JSON.stringify({ notes: [copy], deleted: {} })
+  })
+  assert.equal(res.status, 200)
+  assert.deepEqual(((await worker.request('inbox.snapshot')) as InboxSnapshot).notes, [])
+  assert.equal(host.callsOf('notifications.show').length, 0)
+})

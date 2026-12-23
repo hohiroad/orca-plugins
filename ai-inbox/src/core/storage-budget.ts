@@ -86,7 +86,7 @@ export function fitNotes(notes: InboxNote[], maxBytes = MAX_NOTES_BYTES, maxStor
 }
 
 /** Short stand-in for an id, a key or a whole line, which can be long. */
-function hashed(kind: 'id' | 'key' | 'line' | 'note', value: string): string {
+function hashed(kind: 'id' | 'key' | 'line' | 'note' | 'note-key', value: string): string {
   let a = 0x811c9dc5
   let b = 0x01000193
   for (let i = 0; i < value.length; i += 1) {
@@ -106,7 +106,7 @@ export type LineMarks = [mark: string, sentAt: number][]
 export function lineMarks(input: NewNoteInput): LineMarks {
   const note = createNoteFromInput(input)
   if (!note || !REPLAYED_SOURCES.has(note.source)) return []
-  if (typeof input.createdAt !== 'number' || input.createdAt !== note.createdAt) {
+  if (typeof input.createdAt !== 'number' || !Number.isFinite(input.createdAt) || input.createdAt <= 0) {
     return [contentMark(note)]
   }
   return timedMarks(input.id === undefined ? undefined : note.id, note.dedupeKey, note.createdAt)
@@ -152,7 +152,7 @@ export function rememberGone(
   const ids = new Set(after.map((n) => n.id))
   const marks = before
     .filter((n) => !ids.has(n.id))
-    .flatMap((n): LineMarks => [...(linesOf.get(n.id) ?? []), ...ownMarks(n), [hashed('note', n.id), n.updatedAt]])
+    .flatMap((n): LineMarks => [...(linesOf.get(n.id) ?? []), ...ownMarks(n), ...copyMarks(n)])
   if (marks.length === 0) return gone
   const next = new Map(Object.entries(gone))
   for (const [mark, sentAt] of marks) {
@@ -177,8 +177,22 @@ export function isLineOfGoneNote(
   return !notes.some((n) => n.id === note?.id || (n.dedupeKey !== undefined && n.dedupeKey === note?.dedupeKey))
 }
 
-/** Whether a peer's copy of a note is no newer than the one that left the inbox here. */
+/** By key as well: two machines that read the same line each give their note an id of its own. */
+function copyMarks(note: InboxNote): LineMarks {
+  return [
+    [hashed('note', note.id), note.updatedAt],
+    ...(note.dedupeKey === undefined ? [] : [[hashed('note-key', note.dedupeKey), note.updatedAt] as [string, number]])
+  ]
+}
+
+/**
+ * Whether a peer's copy of a note is no newer than the one that left the inbox here. A copy that took
+ * a line sent later than any known here is news, whenever the note here last changed.
+ */
 export function isCopyOfGoneNote(note: InboxNote, gone: Readonly<Record<string, number>>): boolean {
-  const mark = hashed('note', note.id)
-  return Object.hasOwn(gone, mark) && note.updatedAt <= gone[mark]
+  if (!copyMarks(note).some(([mark, at]) => Object.hasOwn(gone, mark) && at <= gone[mark])) return false
+  const sentAt = note.lastSentAt
+  if (sentAt === undefined) return true
+  const known = timedMarks(note.id, note.dedupeKey, sentAt).flatMap(([mark]) => (Object.hasOwn(gone, mark) ? [gone[mark]] : []))
+  return sentAt <= Math.max(...known)
 }
