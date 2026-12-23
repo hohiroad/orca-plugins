@@ -236,7 +236,7 @@ export function createActions(bridge: Bridge, store: Store): Actions {
           terminalId: target.terminalId,
           ...(target.environment ? { environment: target.environment } : {}),
           ...(target.chosen ? { chosen: true } : {})
-        })) as { ok: boolean; message: string; snapshot?: InboxSnapshot }
+        })) as { ok: boolean; message: string; warning?: string; snapshot?: InboxSnapshot }
         if (res.ok) {
           // The box stays, empty, for the next reply. The person may have opened another note
           // meanwhile; that note's draft is not this one's to clear.
@@ -250,7 +250,7 @@ export function createActions(bridge: Bridge, store: Store): Actions {
             ...(get().replyNoteId === note.id ? { replyDraft: '' } : {}),
             ...(sentTarget && (sentTarget.notice || sentTarget.chosen) ? { replyTarget: settled } : {}),
             savedDrafts,
-            feedback: null
+            feedback: res.warning ?? null
           })
         } else {
           set({ feedback: res.message })

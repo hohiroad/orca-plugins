@@ -1246,8 +1246,21 @@ export default function activate(orca: OrcaWorkerApi): void {
         }),
         by: settings.replyAuthorLabel.trim() || 'Orca Desktop'
       }, now)
-      const snapshot = await persistAndBroadcast()
-      return { ok: true, message: sent.message, snapshot }
+      try {
+        const snapshot = await persistAndBroadcast()
+        return { ok: true, message: sent.message, snapshot }
+      } catch (err) {
+        // The text is already in the agent's terminal. Reported as a failure, it would stay in the
+        // box and invite a second send.
+        const detail = err instanceof Error ? err.message : String(err)
+        orca.log(`Reply to note ${note.id} was sent but not saved: ${detail}`)
+        return {
+          ok: true,
+          message: sent.message,
+          warning: `The reply was sent, but the inbox could not save it (${detail}). Do not send it again.`,
+          snapshot: buildSnapshot()
+        }
+      }
     } finally {
       repliesInFlight.delete(note.id)
     }
