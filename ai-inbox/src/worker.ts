@@ -267,13 +267,22 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   async function persistAndBroadcast(
     notifyNewNotes: readonly InboxNote[] = [],
-    options: { pushPeers?: boolean; notifyReplies?: readonly { note: InboxNote; reply: NoteReply }[] } = {}
+    options: {
+      pushPeers?: boolean
+      notifyReplies?: readonly { note: InboxNote; reply: NoteReply }[]
+      removedNotes?: readonly InboxNote[]
+    } = {}
   ): Promise<InboxSnapshot> {
     const fitted = fitNotes(notes)
     if (fitted.length < notes.length) {
       orca.log(`Removed ${notes.length - fitted.length} old note(s): the inbox was close to Orca's storage limit.`)
     }
-    const nextGone = rememberGone(gone, [...savedNotes, ...notes, ...notifyNewNotes], fitted, linesOf)
+    const nextGone = rememberGone(
+      gone,
+      [...savedNotes, ...notes, ...notifyNewNotes, ...(options.removedNotes ?? [])],
+      fitted,
+      linesOf
+    )
     const goneChanged = nextGone !== gone
     gone = nextGone
     notes = fitted
@@ -363,7 +372,11 @@ export default function activate(orca: OrcaWorkerApi): void {
             if (merged.changed) {
               notes = merged.notes
               deleted = merged.deleted
-              await persistAndBroadcast(merged.addedNotes, { pushPeers: false, notifyReplies: merged.addedReplies })
+              await persistAndBroadcast(merged.addedNotes, {
+                pushPeers: false,
+                notifyReplies: merged.addedReplies,
+                removedNotes: merged.removedNotes
+              })
             }
           } catch (err) {
             errors.push(`peer ${peerUrl}: ${err instanceof Error ? err.message : String(err)}`)
@@ -661,7 +674,11 @@ export default function activate(orca: OrcaWorkerApi): void {
             if (merged.changed) {
               notes = merged.notes
               deleted = merged.deleted
-              await persistAndBroadcast(merged.addedNotes, { pushPeers: false, notifyReplies: merged.addedReplies })
+              await persistAndBroadcast(merged.addedNotes, {
+                pushPeers: false,
+                notifyReplies: merged.addedReplies,
+                removedNotes: merged.removedNotes
+              })
             }
             return { notes, deleted }
           },

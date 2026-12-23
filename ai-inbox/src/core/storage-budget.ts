@@ -40,7 +40,7 @@ function withShorterThread(note: InboxNote): InboxNote {
  * pinned notes alone are over `maxStored` are their longest threads halved, again and again down to the
  * last answer, and after that the oldest unread notes go. Pinned notes
  * and the newest unread one always stay; if those are too much, nothing goes and saving fails, so that the
- * sender hears of it. Returns the same array when nothing goes.
+ * sender hears of it. Returns the same array when they fit below `maxBytes`, or not at all.
  */
 export function fitNotes(notes: InboxNote[], maxBytes = MAX_NOTES_BYTES, maxStored = MAX_STORED_BYTES): InboxNote[] {
   // Each note is counted with one separator; the brackets take the place of the last one.

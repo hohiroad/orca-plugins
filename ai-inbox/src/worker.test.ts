@@ -2089,3 +2089,58 @@ test('a peer that pushes its old copy of a deleted note does not bring it back, 
   assert.deepEqual(((await worker.request('inbox.snapshot')) as InboxSnapshot).notes, [])
   assert.equal(host.callsOf('notifications.show').length, 0)
 })
+
+for (const way of ['pull', 'push'] as const) {
+  test(`a note removed for space in the same sync that brought a peer's newer copy stays out (${way})`, async () => {
+    const small = { ...nearlyFullInbox(1)[0], id: 'small', title: 'Small', body: 'x'.repeat(200), read: false, updatedAt: 10 }
+    const stored = [small, ...nearlyFullInbox(64, { read: false })]
+    const size = JSON.stringify(stored).length
+    assert.ok(size > 259_000 && size < 262_144, String(size))
+    // Room for the new note takes more than the small one, so that there is space for it again.
+    const fresh = { ...nearlyFullInbox(1, { read: false })[0], id: 'fresh', title: 'Fresh', updatedAt: 9000 }
+    const state = JSON.stringify({ notes: [{ ...small, updatedAt: 20 }, fresh], deleted: {} })
+    const peer = http.createServer((req, res) => {
+      req.resume()
+      req.on('end', () => {
+        res.setHeader('content-type', 'application/json')
+        res.end(state)
+      })
+    })
+    await new Promise<void>((resolve) => peer.listen(0, '127.0.0.1', () => resolve()))
+    const addr = peer.address()
+    const peerPort = typeof addr === 'object' && addr ? addr.port : 0
+    const port = await freePort()
+    try {
+      const host = mockHost({
+        settings: {
+          ...REPLY_SETTINGS,
+          notifyOnPriority: 'all',
+          ...(way === 'pull'
+            ? { syncPeers: `http://127.0.0.1:${peerPort}` }
+            : { httpEnabled: true, httpHost: '127.0.0.1', httpPort: port, httpToken: 's3cret' })
+        },
+        storage: { [STORAGE_KEY_NOTES]: stored as never },
+        results: { ...REPLY_RESULTS, 'notifications.show': { delivered: true } }
+      })
+      worker = await mountWorker(main, { host })
+      // Answered once the worker is up, its receiver included.
+      await worker.request('inbox.snapshot')
+      for (let round = 0; round < 3; round += 1) {
+        if (way === 'pull') await worker.request('inbox.sync')
+        else {
+          const res = await fetch(`http://127.0.0.1:${port}/sync`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', authorization: 'Bearer s3cret' },
+            body: state
+          })
+          assert.equal(res.status, 200)
+        }
+        const ids = ((await worker.request('inbox.snapshot')) as InboxSnapshot).notes.map((n) => n.id)
+        assert.deepEqual([ids.includes('fresh'), ids.includes('small')], [true, false])
+      }
+      assert.deepEqual(host.callsOf('notifications.show').map((c) => (c as { title: string }).title), ['Fresh'])
+    } finally {
+      await new Promise<void>((resolve) => peer.close(() => resolve()))
+    }
+  })
+}

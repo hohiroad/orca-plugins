@@ -71,6 +71,8 @@ function pickNewerNote(a: InboxNote, b: InboxNote): InboxNote {
 
 export interface MergeSyncResult {
   notes: InboxNote[]
+  /** Those there was no room for, as merged: the peer's newer copy, not the one this side had. */
+  removedNotes: InboxNote[]
   deleted: Record<string, number>
   changed: boolean
   /** Notes new to this side, and automatic alerts the peer reopened for a new request. */
@@ -144,6 +146,7 @@ export function mergePeerState(
 
   // Fitted here too: a note this side has no room for must not count as a change on every sync.
   const mergedNotes = fitNotes(pruneNotes([...byId.values()], maxItems))
+  const kept = new Set(mergedNotes.map((n) => n.id))
 
   // A new note already notifies on its own; only answers added to a note this side had count here.
   const addedReplies: { note: InboxNote; reply: NoteReply }[] = []
@@ -169,6 +172,7 @@ export function mergePeerState(
 
   return {
     notes: mergedNotes,
+    removedNotes: [...byId.values()].filter((n) => !kept.has(n.id)),
     deleted: cleanDeleted,
     changed: notesChanged || deletedChanged,
     addedNotes,
