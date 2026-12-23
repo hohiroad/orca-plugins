@@ -33,7 +33,8 @@ const MAX_TARGET_LEN = 160
 const DRAWING = /[\u2500-\u259f\u2800-\u28ff\u23bf]/g
 const RULE = /^\s*[\u2500-\u259f]{3,}/
 
-const HINT = /^\(?(?:tip:|[↑↓]|(?:esc|enter|tab|ctrl\+\w|shift\+tab|press enter|\? for)\b)/i
+/** Only the full form of a hint: a command can start with the name of a key. */
+const HINT = /^\(?(?:tip: |[↑↓](?:\/[↑↓])?\s|(?:esc|(?:press )?enter|tab|ctrl\+\w|shift\+tab) to |\? for )/i
 const PERMISSION =
   /^(?:allow access to this (?:file|folder|directory)|do you want to (?:proceed|(?:make|create|overwrite|edit|write|delete)\b.*|allow claude to fetch this content)|would you like to (?:run the following command|make the following edits?))\?/i
 const LIMIT_NOTICE = /^\W*you(?:['’]ve| have) (?:hit|reached) your ([\w-]+ )?limit\b/i
@@ -249,7 +250,8 @@ function readLimit(rows: readonly Row[], at: number): ScreenReading {
   const until = [...near.join(' ').replace(/\s+/g, ' ').matchAll(LIMIT_END)].pop()?.[1]
   return {
     kind: 'limit',
-    limit: which === undefined || which === 'weekly' ? 'weekly' : 'other',
+    // The menu alone is the one Claude Code opens at the weekly limit.
+    limit: !notice || which === 'weekly' ? 'weekly' : 'other',
     ...(until ? { until } : {}),
     // "Usage limit" is how Codex words it, and Codex has no /restart.
     restart: which !== 'usage'
