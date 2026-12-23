@@ -2,6 +2,7 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import {
   DEFAULT_SETTINGS,
   STORAGE_KEY_DELETED,
+  STORAGE_KEY_GONE,
   STORAGE_KEY_NOTES,
   type CopyResult,
   type InboxNote,
@@ -34,6 +35,7 @@ import {
   mergePeerState,
   recordDeletedIds
 } from './core/sync-merge.ts'
+import { deserializeGone, fitNotes, isLineOfGoneNote, rememberGone } from './core/storage-budget.ts'
 import { agentKindOf, describeAlert, readAgentScreen, type AgentKind, type AgentNeed } from './core/agent-alert.ts'
 import { extractTerminalRecords, type ParsedRecords } from './core/parser.ts'
 import {
@@ -166,6 +168,10 @@ const AGENT_FLAP_MS = 2 * 60 * 1000
 export default function activate(orca: OrcaWorkerApi): void {
   let notes: InboxNote[] = []
   let deleted: Record<string, number> = {}
+  /** Notes that left the inbox, so that their old lines, read again, do not bring them back. */
+  let gone: Record<string, number> = {}
+  /** The notes as last saved (or read), to see which ones have left. */
+  let savedNotes: readonly InboxNote[] = []
   let settings: PluginSettings = { ...DEFAULT_SETTINGS }
   let workspaces: WorkspaceEntry[] = []
   let httpReceiver: HttpReceiverHandle | null = null
@@ -261,6 +267,16 @@ export default function activate(orca: OrcaWorkerApi): void {
     notifyNewNotes: readonly InboxNote[] = [],
     options: { pushPeers?: boolean; notifyReplies?: readonly { note: InboxNote; reply: NoteReply }[] } = {}
   ): Promise<InboxSnapshot> {
+    const fitted = fitNotes(notes)
+    if (fitted.length < notes.length) {
+      orca.log(`Removed ${notes.length - fitted.length} old note(s): the inbox was close to Orca's storage limit.`)
+    }
+    notes = fitted
+    const nextGone = rememberGone(gone, [...savedNotes, ...notifyNewNotes], notes)
+    const goneChanged = nextGone !== gone
+    gone = nextGone
+    savedNotes = notes
+    if (goneChanged) await orca.storage.set(STORAGE_KEY_GONE, gone)
     await orca.storage.set(
       STORAGE_KEY_NOTES,
       notes as unknown as Parameters<typeof orca.storage.set>[1]
@@ -425,6 +441,11 @@ export default function activate(orca: OrcaWorkerApi): void {
 
     for (const raw of inputs) {
       const enriched = enrichNoteWithWorkspace(raw, workspaces)
+      if (isLineOfGoneNote(enriched, notes, gone)) {
+        suppressedCount += 1
+        results.push({ outcome: 'suppressed_archived', title: raw.title })
+        continue
+      }
       const res = upsertNote(notes, enriched, settings.maxItems)
       notes = res.notes
       if (res.updated) bookkept = true
@@ -1302,10 +1323,13 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (key === STORAGE_KEY_NOTES) {
       const stored = await orca.storage.get(STORAGE_KEY_NOTES)
       notes = deserializeNotes(stored)
+      savedNotes = notes
       await updateStatusBar()
     } else if (key === STORAGE_KEY_DELETED) {
       const storedDeleted = await orca.storage.get(STORAGE_KEY_DELETED)
       deleted = deserializeDeleted(storedDeleted)
+    } else if (key === STORAGE_KEY_GONE) {
+      gone = deserializeGone(await orca.storage.get(STORAGE_KEY_GONE))
     }
   })
 
@@ -1325,13 +1349,16 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   void (async () => {
     try {
-      const [storedNotes, storedDeleted, storedSettings] = await Promise.all([
+      const [storedNotes, storedDeleted, storedGone, storedSettings] = await Promise.all([
         orca.storage.get(STORAGE_KEY_NOTES),
         orca.storage.get(STORAGE_KEY_DELETED),
+        orca.storage.get(STORAGE_KEY_GONE),
         orca.settings.get()
       ])
       notes = deserializeNotes(storedNotes)
+      savedNotes = notes
       deleted = deserializeDeleted(storedDeleted)
+      gone = deserializeGone(storedGone)
       settings = coerceSettings(storedSettings as Record<string, unknown>)
       await exportStateSnapshot()
       await updateStatusBar()

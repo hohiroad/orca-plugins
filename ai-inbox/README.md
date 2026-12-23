@@ -116,6 +116,12 @@ orca-inbox-send --key nightly --level done --reopen --title "Nightly build passe
 - Notes saved before this rule existed have no recorded send time. On the first sync after updating, each stamped line still in an inbox file applies once, in order. A `done` line can therefore close, once, a note that had been reopened by hand.
 - Matching follows the usual dedupe rules. A `--read` or `done` send without `--key` can therefore close an existing note with the same title in the same workspace, including one the plugin captured from an agent. Pass `--key` to target one note.
 
+### How Much Is Kept
+
+- The inbox keeps up to **Maximum Stored Notes**, and at most 240 KB of notes with their threads, because Orca refuses to save more than 256 KB in one place.
+- Near that size, archived notes are removed first, then read ones, the least recently changed first. If unread and pinned notes alone are too much, the older half of the longest threads goes, then the oldest unread notes. Pinned notes are never removed.
+- A note that left the inbox (removed for space, deleted, or cleared from the archive) does not come back when its old line in a JSONL file, SSH pull or terminal is read again. A line for the same `--key` with a later `createdAt` does arrive. The newest 1000 ids and keys are remembered.
+
 ### Threads: Answering in the Inbox
 
 Every note keeps a thread of replies, each `{ id, from: "user" | "ai", text, at }`, shown under the note body oldest first. Your replies (plain text) sit on the right on a tint; the agent's answers (Markdown, drawn by the same sanitized renderer as note bodies, so code blocks show as code) sit on the left. Each has one short line with who and when.

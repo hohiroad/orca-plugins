@@ -1831,3 +1831,77 @@ test('a finished agent is told without its screen, and again each time it finish
   assert.deepEqual((await notes()).map((n) => [n.id, n.read]), [[first.id, false]])
   assert.equal(host.callsOf('notifications.show').length, 2)
 })
+
+/** Read notes of about 4 KB each, oldest first, that together are close to what Orca stores. */
+function nearlyFullInbox(count: number, fields: Record<string, unknown> = {}): Record<string, unknown>[] {
+  return Array.from({ length: count }, (_, i) => ({
+    id: `old${i}`,
+    title: `Old ${i}`,
+    body: 'x'.repeat(3900),
+    level: 'info',
+    source: 'http',
+    tags: [],
+    pinned: false,
+    read: true,
+    archived: false,
+    createdAt: 1000 + i,
+    updatedAt: 1000 + i,
+    ...fields
+  }))
+}
+
+test('a full inbox still saves and announces a new note, and drops its oldest read ones', async () => {
+  const stored = nearlyFullInbox(63)
+  assert.ok(JSON.stringify(stored).length > 250_000)
+  const host = mockHost({
+    settings: { ...REPLY_SETTINGS, notifyOnPriority: 'all' },
+    storage: { [STORAGE_KEY_NOTES]: stored as never },
+    results: { ...REPLY_RESULTS, 'notifications.show': { delivered: true } }
+  })
+  worker = await mountWorker(main, { host })
+  const snap = (await worker.request('inbox.add', { title: 'New ask', body: 'z'.repeat(3900), level: 'warn' })) as InboxSnapshot
+
+  assert.equal(snap.notes[0].title, 'New ask')
+  assert.ok(!snap.notes.some((n) => n.id === 'old0'))
+  assert.ok(snap.notes.some((n) => n.id === 'old62'))
+  const saved = JSON.stringify(host.data().storage[STORAGE_KEY_NOTES])
+  assert.ok(Buffer.byteLength(saved, 'utf8') <= 240 * 1024)
+  assert.ok(saved.includes('New ask'))
+  assert.equal(host.callsOf('notifications.show').length, 1)
+})
+
+test('a note removed for space or deleted does not come back from its old line, even after a restart', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-inbox-gone-'))
+  const file = path.join(dir, 'ai-inbox.jsonl')
+  const line = (key: string, createdAt: number) => `${JSON.stringify({ key, title: `Line ${key}`, level: 'warn', createdAt })}\n`
+  const settings = { ...REPLY_SETTINGS, localInboxFile: file, scanTerminalMarkers: false, notifyOnPriority: 'all' }
+  const results = { ...REPLY_RESULTS, 'notifications.show': { delivered: true } }
+  try {
+    await fs.writeFile(file, line('crowded', 2000) + line('deleted', 3000))
+    const crowded = { ...nearlyFullInbox(1)[0], id: 'crowded_id', dedupeKey: 'crowded', title: 'Line crowded', body: '', level: 'warn', source: 'file', lastSentAt: 2000, updatedAt: 1 }
+    const host = mockHost({ settings, results, storage: { [STORAGE_KEY_NOTES]: [crowded, ...nearlyFullInbox(62)] as never } })
+    worker = await mountWorker(main, { host })
+    let snap = (await worker.request('inbox.sync')) as InboxSnapshot
+    const added = snap.notes.find((n) => n.dedupeKey === 'deleted')
+    assert.ok(added)
+    assert.ok(!snap.notes.some((n) => n.dedupeKey === 'crowded'))
+    await worker.request('inbox.delete', { id: added.id })
+    snap = (await worker.request('inbox.sync')) as InboxSnapshot
+    assert.ok(!snap.notes.some((n) => n.source === 'file'))
+    assert.equal(host.callsOf('notifications.show').length, 1)
+
+    await worker.deactivate()
+    const next = mockHost({ settings, results, storage: host.data().storage as never })
+    worker = await mountWorker(main, { host: next })
+    snap = (await worker.request('inbox.sync')) as InboxSnapshot
+    assert.ok(!snap.notes.some((n) => n.source === 'file'))
+    assert.equal(next.callsOf('notifications.show').length, 0)
+
+    // A line sent later is news.
+    await fs.appendFile(file, line('crowded', 9000))
+    snap = (await worker.request('inbox.sync')) as InboxSnapshot
+    assert.equal(snap.notes.find((n) => n.dedupeKey === 'crowded')?.read, false)
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})

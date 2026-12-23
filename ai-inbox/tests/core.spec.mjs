@@ -60,6 +60,14 @@ import {
 } from '../src/core/reply.ts'
 import { clipboardCommands, writeClipboard } from '../src/ingestors/clipboard.ts'
 import { mergePeerState, recordDeletedIds } from '../src/core/sync-merge.ts'
+import {
+  deserializeGone,
+  fitNotes,
+  isLineOfGoneNote,
+  jsonBytes,
+  MAX_NOTES_BYTES,
+  rememberGone
+} from '../src/core/storage-budget.ts'
 import { parseSyncPeers } from '../src/ingestors/peer-sync.ts'
 import activate, { deactivate } from '../src/worker.ts'
 
@@ -2725,4 +2733,98 @@ test('an automatic alert a peer reopened for a new request is announced here too
 test('readAgentScreen: a framed menu is told apart by everything in its frame', () => {
   const asked = (plan) => readAgentScreen([RULE_40, plan, '', 'Shall I go on?', '', '❯ 1. Yes', '  2. No']).asked
   assert.notEqual(asked('Rename a file'), asked('Delete a table'))
+})
+
+function sizedNote(id, fields = {}) {
+  return {
+    id,
+    title: id,
+    body: 'x'.repeat(500),
+    level: 'info',
+    source: 'http',
+    tags: [],
+    pinned: false,
+    read: false,
+    archived: false,
+    createdAt: 1000,
+    updatedAt: 1000,
+    ...fields
+  }
+}
+
+test('notes that fit are left alone, up to the exact number of bytes, counted as UTF-8', () => {
+  const notes = [sizedNote('a', { read: true, body: '日本語'.repeat(100) }), sizedNote('b', { read: true })]
+  const size = Buffer.byteLength(JSON.stringify(notes), 'utf8')
+  assert.equal(fitNotes(notes, size), notes)
+  assert.equal(fitNotes(notes, size - 1).length, 1)
+  assert.ok(MAX_NOTES_BYTES < 262144)
+})
+
+test('archived notes go first, then read ones by last change; unread and pinned notes stay', () => {
+  const notes = [
+    sizedNote('pinned', { pinned: true, read: true, archived: true, updatedAt: 1 }),
+    sizedNote('unread', { updatedAt: 1 }),
+    sizedNote('read-new', { read: true, createdAt: 1, updatedAt: 9000 }),
+    sizedNote('read-old', { read: true, createdAt: 8000, updatedAt: 8000 }),
+    sizedNote('archived', { read: true, archived: true, updatedAt: 9999 })
+  ]
+  const ids = (keep) => fitNotes(notes, jsonBytes(notes.slice(0, keep)) + 20).map((n) => n.id)
+  assert.deepEqual(ids(4), ['pinned', 'unread', 'read-new', 'read-old'])
+  assert.deepEqual(ids(3), ['pinned', 'unread', 'read-new'])
+  assert.deepEqual(ids(2), ['pinned', 'unread'])
+  assert.deepEqual(ids(1), ['pinned'])
+})
+
+test('when unread notes alone are too much, the longest thread loses its oldest answers before any note goes', () => {
+  const replies = Array.from({ length: 8 }, (_, i) => ({ id: `r${i}`, from: 'ai', at: 1000 + i, text: 'y'.repeat(400) }))
+  const notes = [sizedNote('talk', { replies }), sizedNote('quiet', { replies: replies.slice(0, 1) })]
+  const fitted = fitNotes(notes, jsonBytes(notes) - 500)
+  assert.deepEqual(fitted.map((n) => n.id), ['talk', 'quiet'])
+  assert.deepEqual(fitted[0].replies.map((r) => r.id), ['r4', 'r5', 'r6', 'r7'])
+  assert.equal(fitted[1].replies.length, 1)
+  assert.ok(jsonBytes(fitted) <= jsonBytes(notes) - 500)
+
+  // A peer that still holds the whole thread does not bring the dropped answers back.
+  const merged = mergePeerState({ notes: fitted, deleted: {} }, { notes, deleted: {} }, 20, 3000)
+  assert.deepEqual(merged.notes.find((n) => n.id === 'talk').replies.map((r) => r.id), ['r4', 'r5', 'r6', 'r7'])
+})
+
+test('a peer that holds more than fits here does not change this side on every sync', () => {
+  const big = (id, updatedAt) => sizedNote(id, { read: true, body: 'x'.repeat(3900), createdAt: updatedAt, updatedAt })
+  const local = Array.from({ length: 50 }, (_, i) => big(`here${i}`, 5000 + i))
+  const remote = Array.from({ length: 50 }, (_, i) => big(`there${i}`, 1000 + i))
+  const first = mergePeerState({ notes: local, deleted: {} }, { notes: remote, deleted: {} }, 1000, 9000)
+  assert.ok(jsonBytes(first.notes) <= MAX_NOTES_BYTES)
+  assert.equal(first.notes.filter((n) => n.id.startsWith('here')).length, 50)
+  assert.equal(first.changed, true)
+  assert.equal(mergePeerState({ notes: first.notes, deleted: {} }, { notes: remote, deleted: {} }, 1000, 9000).changed, false)
+})
+
+test('an old line of a note that left is known by id or key, until a later one is sent', () => {
+  const left = sizedNote('n1', { dedupeKey: 'deploy', source: 'file', lastSentAt: 5000 })
+  const stays = sizedNote('n2', { dedupeKey: 'other', source: 'file', lastSentAt: 5000 })
+  const none = {}
+  assert.equal(rememberGone(none, [stays], [stays]), none)
+  const gone = deserializeGone(JSON.parse(JSON.stringify(rememberGone(none, [left, stays], [stays]))))
+
+  const line = (fields) => ({ title: 'Deploy', source: 'file', ...fields })
+  const isGone = (fields, notes = [stays]) => isLineOfGoneNote(line(fields), notes, gone)
+  assert.equal(isGone({ dedupeKey: 'deploy', createdAt: 5000 }), true)
+  assert.equal(isGone({ id: 'n1', createdAt: 4000 }), true)
+  assert.equal(isGone({ dedupeKey: 'deploy' }), true)
+  assert.equal(isGone({ dedupeKey: 'deploy', createdAt: 5001 }), false)
+  assert.equal(isGone({ dedupeKey: 'other', createdAt: 5000 }), false)
+  assert.equal(isGone({ dedupeKey: 'deploy', createdAt: 5000, source: 'http' }), false)
+  assert.equal(isGone({ dedupeKey: 'deploy', createdAt: 5000 }, [left]), false)
+})
+
+test('the record of gone notes keeps the newest 1000 entries and ignores what is not one', () => {
+  const many = Array.from({ length: 1200 }, (_, i) => sizedNote(`n${i}`, { source: 'file', createdAt: i + 1 }))
+  const gone = rememberGone({}, many, [])
+  assert.equal(Object.keys(gone).length, 1000)
+  assert.equal(isLineOfGoneNote({ title: 'x', id: 'n1199', source: 'file' }, [], gone), true)
+  assert.equal(isLineOfGoneNote({ title: 'x', id: 'n0', source: 'file' }, [], gone), false)
+  assert.ok(jsonBytes(gone) < 262144)
+  assert.deepEqual(deserializeGone({ a: 1, b: 'x', c: null }), { a: 1 })
+  assert.deepEqual(deserializeGone([1]), {})
 })

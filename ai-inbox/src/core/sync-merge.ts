@@ -1,5 +1,6 @@
 import type { InboxNote, NoteReply, PeerSyncPayload } from '../protocol.ts'
 import { deserializeNotes, pruneNotes } from './store.ts'
+import { fitNotes } from './storage-budget.ts'
 import { mergeThread, sameThread, withThread } from './reply.ts'
 
 const TOMBSTONE_TTL_MS = 14 * 24 * 60 * 60 * 1000
@@ -139,7 +140,8 @@ export function mergePeerState(
     }
   }
 
-  const mergedNotes = pruneNotes([...byId.values()], maxItems)
+  // Fitted here too: a note this side has no room for must not count as a change on every sync.
+  const mergedNotes = fitNotes(pruneNotes([...byId.values()], maxItems))
 
   // A new note already notifies on its own; only answers added to a note this side had count here.
   const addedReplies: { note: InboxNote; reply: NoteReply }[] = []
