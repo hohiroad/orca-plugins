@@ -91,8 +91,8 @@ export function fitNotes(notes: InboxNote[], maxBytes = MAX_NOTES_BYTES, maxStor
 }
 
 /** One letter each, as thousands are stored. The first three tell a line, the others a peer's copy of a note. */
-const MARK_KINDS = { id: 'i', key: 'k', line: 'l', note: 'n', noteKey: 'm', noteText: 't' }
-const COPY_MARK = /^[nmt]:/
+const MARK_KINDS = { id: 'i', key: 'k', line: 'l', note: 'n', noteKey: 'm', noteText: 't', pinnedText: 'p' }
+const COPY_MARK = /^[nmtp]:/
 
 /** Short stand-in for an id, a key or a whole line, which can be long. */
 function hashed(kind: keyof typeof MARK_KINDS, value: string): string {
@@ -144,9 +144,10 @@ function timedMarks(id: string | undefined, dedupeKey: string | undefined, sentA
 
 export function deserializeGone(raw: unknown): Record<string, number> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
-  const marks = Object.entries(raw as Record<string, unknown>).filter(
-    (e): e is [string, number] => typeof e[1] === 'number' && Number.isFinite(e[1])
-  )
+  // A time too long to be one would make the record too large to save.
+  const marks = Object.entries(raw as Record<string, unknown>)
+    .filter((e): e is [string, number] => typeof e[1] === 'number' && Number.isFinite(e[1]))
+    .map(([mark, at]): [string, number] => [mark, Math.min(Math.floor(at), Number.MAX_SAFE_INTEGER)])
   return Object.fromEntries([
     ...marks.filter(([mark]) => !COPY_MARK.test(mark)).slice(-MAX_LINE_MARKS),
     ...marks.filter(([mark]) => COPY_MARK.test(mark)).slice(-MAX_COPY_MARKS)
@@ -167,7 +168,7 @@ export function rememberGone(
   const ids = new Set(after.map((n) => n.id))
   const marks = before
     .filter((n) => !ids.has(n.id))
-    .flatMap((n): LineMarks => [...(linesOf.get(n.id) ?? []), ...ownMarks(n), ...copyMarks(n), [textMark(n), n.updatedAt]])
+    .flatMap((n): LineMarks => [...(linesOf.get(n.id) ?? []), ...ownMarks(n), ...copyMarks(n), ...textMarks(n)])
   if (marks.length === 0) return gone
   const next = new Map(Object.entries(gone))
   for (const [mark, sentAt] of marks) {
@@ -192,8 +193,15 @@ export function isLineOfGoneNote(
   return !notes.some((n) => n.id === note?.id || (n.dedupeKey !== undefined && n.dedupeKey === note?.dedupeKey))
 }
 
-function textMark(note: InboxNote): string {
-  return hashed('noteText', JSON.stringify([note.dedupeKey ?? note.id, note.title, note.body, note.level]))
+function newestReplyAt(note: InboxNote): number {
+  return Math.max(0, ...(note.replies ?? []).map((r) => r.at))
+}
+
+/** What the note said, with the time of its newest reply, and once more if it was pinned. */
+function textMarks(note: InboxNote): LineMarks {
+  const text = JSON.stringify([note.dedupeKey ?? note.id, note.title, note.body, note.level])
+  const at = newestReplyAt(note)
+  return [[hashed('noteText', text), at], ...(note.pinned ? [[hashed('pinnedText', text), at] as [string, number]] : [])]
 }
 
 /** By key as well: two machines that read the same line each give their note an id of its own. */
@@ -213,8 +221,10 @@ export function isCopyOfGoneNote(note: InboxNote, gone: Readonly<Record<string, 
   const sentAt = note.lastSentAt
   // The peer may have read the same line only later, even after the note left here. A note from a line
   // without a time is known as that line is; one that was posted has no line, so posting it again is news.
-  const sameText = sentAt === undefined ? ownMarks(note).some(([mark]) => Object.hasOwn(gone, mark)) : Object.hasOwn(gone, textMark(note))
-  const untouched = sameText && !note.pinned && !note.replies?.length
+  const texts = textMarks(note)
+  const sameLine = sentAt !== undefined || ownMarks(note).some(([mark]) => Object.hasOwn(gone, mark))
+  // A pin or replies it already had when it left are no change either.
+  const untouched = sameLine && texts.every(([mark, at]) => Object.hasOwn(gone, mark) && at <= gone[mark])
   if (sentAt === undefined) return old || untouched
   if (!old && !untouched) return false
   const known = timedMarks(note.id, note.dedupeKey, sentAt).flatMap(([mark]) => (Object.hasOwn(gone, mark) ? [gone[mark]] : []))

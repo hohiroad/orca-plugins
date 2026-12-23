@@ -2866,8 +2866,12 @@ test('every line of two full inbox files is known after its note left, and the r
   assert.equal(isCopyOfGoneNote(left[4400], gone), true)
   assert.ok(jsonBytes(gone) < 262144)
   // The longest marks there can be.
-  const full = (kind, n) => Array.from({ length: n }, (_, i) => [`${kind}:1z141z3.${String(i).padStart(7, '0')}`, at])
+  const full = (kind, n) => Array.from({ length: n }, (_, i) => [`${kind}:1z141z3.${String(i).padStart(7, '0')}`, 1.7e20])
   assert.ok(jsonBytes(deserializeGone(Object.fromEntries([...full('k', 9000), ...full('t', 9000)]))) < 262144)
+  // Only as many marks of a peer's copies, so that they do not push out lines.
+  for (const kind of ['n', 'm', 't', 'p']) {
+    assert.equal(Object.keys(deserializeGone(Object.fromEntries(full(kind, 2001)))).length, 2000)
+  }
   assert.deepEqual(deserializeGone({ a: 1, b: 'x', c: null }), { a: 1 })
   assert.deepEqual(deserializeGone([1]), {})
 })
@@ -2885,6 +2889,24 @@ test('a peer that reads a line without a time only later does not bring its remo
   }
 })
 
+test('a pin and replies a note had when it left are no change on the peer, new ones are', () => {
+  const reply = (id, at) => ({ id, from: 'ai', at, text: 'hi' })
+  for (const lastSentAt of [1000, undefined]) {
+    const copy = (fields) =>
+      sizedNote('there', { dedupeKey: 'deploy', title: 'Deploy', source: 'file', lastSentAt, updatedAt: 6000, ...fields })
+    const gone = (fields) => rememberGone({}, [copy({ id: 'here', updatedAt: 5000, ...fields })], [], new Map())
+    const answered = gone({ replies: [reply('r1', 1500), reply('r2', 2000)] })
+    assert.equal(isCopyOfGoneNote(copy({ replies: [reply('r1', 1500), reply('r2', 2000)] }), answered), true)
+    assert.equal(isCopyOfGoneNote(copy({ replies: [reply('r1', 1500)] }), answered), true)
+    assert.equal(isCopyOfGoneNote(copy({ replies: [reply('r2', 2000), reply('r3', 2001)] }), answered), false)
+    assert.equal(isCopyOfGoneNote(copy({ pinned: true }), answered), false)
+    const pinned = gone({ pinned: true })
+    assert.equal(isCopyOfGoneNote(copy({ pinned: true }), pinned), true)
+    assert.equal(isCopyOfGoneNote(copy({}), pinned), true)
+    assert.equal(isCopyOfGoneNote(copy({ pinned: true, replies: [reply('r1', 1500)] }), pinned), false)
+  }
+})
+
 test('an id that a line brought is known after a restart, also next to a key', () => {
   const gone = rememberGone({}, [sizedNote('job-1', { dedupeKey: 'deploy', source: 'file', lastSentAt: 1000 })], [], new Map())
   assert.equal(isLineOfGoneNote({ title: 'x', id: 'job-1', source: 'file', createdAt: 1000 }, [], gone), true)
@@ -2897,7 +2919,7 @@ test('a gone line keeps its newest time, and moves to the end of the record', ()
   const first = rememberGone({}, [note('a', 5000), note('b', 5000)], [], new Map())
   const again = rememberGone(first, [note('a', 3000)], [], new Map())
   const keys = Object.keys(first)
-  assert.deepEqual(Object.values(first), [5000, 5000, 1000, 1000, 1000, 1000])
+  assert.deepEqual(Object.values(first), [5000, 5000, 1000, 0, 1000, 0])
   // Lines first, then what tells a peer's copy.
   assert.deepEqual(Object.keys(again), [1, 0, 4, 5, 2, 3].map((i) => keys[i]))
   assert.equal(again[keys[0]], 5000)
