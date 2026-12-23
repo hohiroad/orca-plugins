@@ -1905,3 +1905,103 @@ test('a note removed for space or deleted does not come back from its old line, 
     await fs.rm(dir, { recursive: true, force: true })
   }
 })
+
+/** A worker that reads `file`, starting with `storage`. */
+async function fileWorker(file: string, notes: Record<string, unknown>[], extra: Record<string, unknown> = {}) {
+  const host = mockHost({
+    settings: { ...REPLY_SETTINGS, localInboxFile: file, scanTerminalMarkers: false, notifyOnPriority: 'all', ...extra },
+    storage: { [STORAGE_KEY_NOTES]: notes as never },
+    results: { ...REPLY_RESULTS, 'notifications.show': { delivered: true } }
+  })
+  const mounted = await mountWorker(main, { host })
+  worker = mounted
+  const sync = async (): Promise<InboxSnapshot> => (await mounted.request('inbox.sync')) as InboxSnapshot
+  return { mounted, sync, announced: () => host.callsOf('notifications.show').length }
+}
+
+test('none of the lines that went into one note bring it back after it is deleted', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-inbox-gone-'))
+  const file = path.join(dir, 'ai-inbox.jsonl')
+  const write = (o: object): Promise<void> => fs.appendFile(file, `${JSON.stringify(o)}\n`)
+  try {
+    // Without a key, lines with one title become one note, which keeps the newest line's key only.
+    await write({ title: 'Build failed', body: 'log one', level: 'warn', createdAt: 2000 })
+    await write({ title: 'Build failed', body: 'log two', level: 'warn', createdAt: 3000 })
+    await write({ key: 'hand', title: 'By hand', body: 'first', level: 'warn' })
+    const { mounted, sync, announced } = await fileWorker(file, [])
+    for (const n of (await sync()).notes) await mounted.request('inbox.delete', { id: n.id })
+    const before = announced()
+    assert.deepEqual((await sync()).notes, [])
+    assert.equal(announced(), before)
+
+    await write({ key: 'hand', title: 'By hand', body: 'second', level: 'warn' })
+    assert.deepEqual((await sync()).notes.map((n) => n.body), ['second'])
+    assert.equal(announced(), before + 1)
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('a line that only moved the send time of a note does not bring it back when that save removes it', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-inbox-gone-'))
+  const file = path.join(dir, 'ai-inbox.jsonl')
+  try {
+    await fs.writeFile(file, `${JSON.stringify({ key: 'k', title: 'Seen', level: 'warn', createdAt: 5000 })}\n`)
+    const seen = { ...nearlyFullInbox(1)[0], id: 'seen', dedupeKey: 'k', title: 'Seen', body: '', level: 'warn', source: 'file', hostId: 'local', hostLabel: 'local', lastSentAt: 2000, updatedAt: 1 }
+    const { sync, announced } = await fileWorker(file, [seen, ...nearlyFullInbox(62)])
+    await sync()
+    assert.ok(!(await sync()).notes.some((n) => n.title === 'Seen'))
+    assert.equal(announced(), 0)
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('a line older than everything a full inbox keeps is not announced, now or on later syncs', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-inbox-gone-'))
+  const file = path.join(dir, 'ai-inbox.jsonl')
+  try {
+    await fs.writeFile(file, `${JSON.stringify({ key: 'late', title: 'Late', level: 'warn', createdAt: 5 })}\n`)
+    const { mounted, sync, announced } = await fileWorker(file, nearlyFullInbox(20, { body: '' }), { maxItems: 20 })
+    await sync()
+    await mounted.request('inbox.delete', { id: 'old19' })
+    const snap = await sync()
+    assert.ok(!snap.notes.some((n) => n.title === 'Late'))
+    assert.equal(announced(), 0)
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('an unread note a peer still holds, for which there is no room here, is not announced', async () => {
+  let round = 0
+  const note = (id: string, at: number): Record<string, unknown> => ({ ...nearlyFullInbox(1)[0], id, title: id, read: false, createdAt: at, updatedAt: at })
+  const peer = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (chunk) => (body += chunk))
+    req.on('end', () => {
+      round += 1
+      const sent = JSON.parse(body) as { notes: unknown[]; deleted: unknown }
+      res.setHeader('content-type', 'application/json')
+      res.end(JSON.stringify({ notes: [...sent.notes, note('no_room', 10), note(`fresh_${round}`, 9000 + round)], deleted: sent.deleted }))
+    })
+  })
+  await new Promise<void>((resolve) => peer.listen(0, '127.0.0.1', () => resolve()))
+  const addr = peer.address()
+  const port = typeof addr === 'object' && addr ? addr.port : 0
+  try {
+    const host = mockHost({
+      settings: { ...REPLY_SETTINGS, notifyOnPriority: 'all', syncPeers: `http://127.0.0.1:${port}` },
+      storage: { [STORAGE_KEY_NOTES]: nearlyFullInbox(60, { read: false }) as never },
+      results: { ...REPLY_RESULTS, 'notifications.show': { delivered: true } }
+    })
+    worker = await mountWorker(main, { host })
+    await worker.request('inbox.sync')
+    await worker.request('inbox.sync')
+    const titles = host.callsOf('notifications.show').map((c) => (c as { title: string }).title)
+    assert.ok(titles.includes('fresh_1'))
+    assert.ok(!titles.includes('no_room'))
+  } finally {
+    await new Promise<void>((resolve) => peer.close(() => resolve()))
+  }
+})

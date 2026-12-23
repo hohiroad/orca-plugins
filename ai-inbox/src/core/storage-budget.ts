@@ -7,7 +7,8 @@ import { createNoteFromInput, REPLAYED_SOURCES } from './store.ts'
  * notes stay below that by a margin.
  */
 export const MAX_NOTES_BYTES = 240 * 1024
-const MAX_GONE_KEYS = 1000
+/** More than the lines of a full inbox file, which is read up to 512 KB; at most about 150 KB. */
+const MAX_GONE_MARKS = 5000
 
 const encoder = new TextEncoder()
 
@@ -32,8 +33,8 @@ function withShorterThread(note: InboxNote): InboxNote {
 
 /**
  * Makes the notes fit the storage: archived notes go first, then read ones, the least recently changed
- * first. Only when unread and pinned notes alone are too much are their longest threads shortened, and
- * after that the oldest unread notes go. Pinned notes always stay. Returns the same array when it fits.
+ * first. Only when unread and pinned notes alone are too much are their longest threads halved,
+ * again and again down to the last answer, and after that the oldest unread notes go. Pinned notes always stay. Returns the same array when it fits.
  */
 export function fitNotes(notes: InboxNote[], maxBytes = MAX_NOTES_BYTES): InboxNote[] {
   // Each note is counted with one separator; the brackets take the place of the last one.
@@ -80,8 +81,8 @@ export function fitNotes(notes: InboxNote[], maxBytes = MAX_NOTES_BYTES): InboxN
   return notes.flatMap((n) => kept.get(n.id) ?? [])
 }
 
-/** Short stand-in for an id or key, which can be long. */
-function goneKey(kind: 'id' | 'key', value: string): string {
+/** Short stand-in for an id, a key or a whole line, which can be long. */
+function hashed(kind: 'id' | 'key' | 'line', value: string): string {
   let a = 0x811c9dc5
   let b = 0x01000193
   for (let i = 0; i < value.length; i += 1) {
@@ -91,8 +92,28 @@ function goneKey(kind: 'id' | 'key', value: string): string {
   return `${kind}:${a.toString(36)}.${b.toString(36)}`
 }
 
-function goneKeysOf(note: InboxNote): string[] {
-  return [goneKey('id', note.id), ...(note.dedupeKey === undefined ? [] : [goneKey('key', note.dedupeKey)])]
+/** What tells a line of a file, SSH pull or terminal when it is read again, with its send time. */
+export type LineMarks = [mark: string, sentAt: number][]
+
+/**
+ * The marks of a line that is read again on every sync; none for anything posted. A line with a send
+ * time is known by its id and key up to that time, one without only by its whole content.
+ */
+export function lineMarks(input: NewNoteInput): LineMarks {
+  const note = createNoteFromInput(input)
+  if (!note || !REPLAYED_SOURCES.has(note.source)) return []
+  const id = input.id === undefined ? undefined : note.id
+  if (typeof input.createdAt !== 'number' || input.createdAt !== note.createdAt) {
+    return [[hashed('line', JSON.stringify([id, note.dedupeKey, note.title, note.body, note.level])), 0]]
+  }
+  return ownMarks(id, note.dedupeKey, note.createdAt)
+}
+
+function ownMarks(id: string | undefined, dedupeKey: string | undefined, sentAt: number): LineMarks {
+  return [
+    ...(id === undefined ? [] : [[hashed('id', id), sentAt] as [string, number]]),
+    ...(dedupeKey === undefined ? [] : [[hashed('key', dedupeKey), sentAt] as [string, number]])
+  ]
 }
 
 export function deserializeGone(raw: unknown): Record<string, number> {
@@ -100,48 +121,48 @@ export function deserializeGone(raw: unknown): Record<string, number> {
   return Object.fromEntries(
     Object.entries(raw as Record<string, unknown>)
       .filter((e): e is [string, number] => typeof e[1] === 'number' && Number.isFinite(e[1]))
-      .slice(-MAX_GONE_KEYS)
+      .slice(-MAX_GONE_MARKS)
   )
 }
 
 /**
- * Remembers the notes of `before` that are not in `after`, with the newest send time taken from their
- * lines. Returns the same record when none left. The newest entries come last and stay longest.
+ * Remembers the lines of the notes of `before` that are not in `after`: every line in `linesOf`, as
+ * lines with other keys may have gone into one note, and the note's own id and key. Returns the same
+ * record when none left. The newest marks come last and stay longest.
  */
 export function rememberGone(
   gone: Record<string, number>,
   before: readonly InboxNote[],
-  after: readonly InboxNote[]
+  after: readonly InboxNote[],
+  linesOf: ReadonlyMap<string, ReadonlyMap<string, number>>
 ): Record<string, number> {
   const ids = new Set(after.map((n) => n.id))
-  const left = before.filter((n) => !ids.has(n.id))
-  if (left.length === 0) return gone
+  const marks = before
+    .filter((n) => !ids.has(n.id))
+    .flatMap((n) => [
+      ...(linesOf.get(n.id) ?? []),
+      ...(n.lastSentAt === undefined ? [] : ownMarks(n.id, n.dedupeKey, n.lastSentAt))
+    ])
+  if (marks.length === 0) return gone
   const next = new Map(Object.entries(gone))
-  for (const n of left) {
-    const sentAt = n.lastSentAt ?? (REPLAYED_SOURCES.has(n.source) ? n.createdAt : 0)
-    for (const key of goneKeysOf(n)) {
-      const at = Math.max(next.get(key) ?? 0, sentAt)
-      next.delete(key)
-      next.set(key, at)
-    }
+  for (const [mark, sentAt] of marks) {
+    const at = Math.max(next.get(mark) ?? 0, sentAt)
+    next.delete(mark)
+    next.set(mark, at)
   }
   return deserializeGone(Object.fromEntries(next))
 }
 
 /**
- * Whether this is a line of a file, SSH pull or terminal, read again after its note left the inbox. A
- * line sent later than the ones the note had is news, and so is anything posted.
+ * Whether this is an old line, read again after its note left the inbox. A line sent later than the
+ * ones the note had is news, and so is one whose id or key a note in the inbox has.
  */
 export function isLineOfGoneNote(
   input: NewNoteInput,
   notes: readonly InboxNote[],
   gone: Readonly<Record<string, number>>
 ): boolean {
+  if (!lineMarks(input).some(([mark, sentAt]) => Object.hasOwn(gone, mark) && sentAt <= gone[mark])) return false
   const note = createNoteFromInput(input)
-  if (!note || !REPLAYED_SOURCES.has(note.source)) return false
-  if (notes.some((n) => n.id === note.id || (note.dedupeKey !== undefined && n.dedupeKey === note.dedupeKey))) return false
-  const times = goneKeysOf(note).flatMap((key) => (Object.hasOwn(gone, key) ? [gone[key]] : []))
-  if (times.length === 0) return false
-  // A line without a usable send time cannot be told from the one the note had.
-  return !Number.isFinite(input.createdAt) || (input.createdAt ?? 0) <= Math.max(...times)
+  return !notes.some((n) => n.id === note?.id || (n.dedupeKey !== undefined && n.dedupeKey === note?.dedupeKey))
 }

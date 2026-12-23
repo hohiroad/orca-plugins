@@ -65,6 +65,7 @@ import {
   fitNotes,
   isLineOfGoneNote,
   jsonBytes,
+  lineMarks,
   MAX_NOTES_BYTES,
   rememberGone
 } from '../src/core/storage-budget.ts'
@@ -2804,26 +2805,38 @@ test('an old line of a note that left is known by id or key, until a later one i
   const left = sizedNote('n1', { dedupeKey: 'deploy', source: 'file', lastSentAt: 5000 })
   const stays = sizedNote('n2', { dedupeKey: 'other', source: 'file', lastSentAt: 5000 })
   const none = {}
-  assert.equal(rememberGone(none, [stays], [stays]), none)
-  const gone = deserializeGone(JSON.parse(JSON.stringify(rememberGone(none, [left, stays], [stays]))))
+  assert.equal(rememberGone(none, [stays], [stays], new Map()), none)
+  const gone = deserializeGone(JSON.parse(JSON.stringify(rememberGone(none, [left, stays], [stays], new Map()))))
 
   const line = (fields) => ({ title: 'Deploy', source: 'file', ...fields })
   const isGone = (fields, notes = [stays]) => isLineOfGoneNote(line(fields), notes, gone)
   assert.equal(isGone({ dedupeKey: 'deploy', createdAt: 5000 }), true)
   assert.equal(isGone({ id: 'n1', createdAt: 4000 }), true)
-  assert.equal(isGone({ dedupeKey: 'deploy' }), true)
   assert.equal(isGone({ dedupeKey: 'deploy', createdAt: 5001 }), false)
   assert.equal(isGone({ dedupeKey: 'other', createdAt: 5000 }), false)
   assert.equal(isGone({ dedupeKey: 'deploy', createdAt: 5000, source: 'http' }), false)
   assert.equal(isGone({ dedupeKey: 'deploy', createdAt: 5000 }, [left]), false)
+  assert.equal(isGone({ id: 'n1', createdAt: 5000 }, [left]), false)
 })
 
-test('the record of gone notes keeps the newest 1000 entries and ignores what is not one', () => {
-  const many = Array.from({ length: 1200 }, (_, i) => sizedNote(`n${i}`, { source: 'file', createdAt: i + 1 }))
-  const gone = rememberGone({}, many, [])
-  assert.equal(Object.keys(gone).length, 1000)
-  assert.equal(isLineOfGoneNote({ title: 'x', id: 'n1199', source: 'file' }, [], gone), true)
-  assert.equal(isLineOfGoneNote({ title: 'x', id: 'n0', source: 'file' }, [], gone), false)
+test('a line without a send time is known by its whole content', () => {
+  const line = { dedupeKey: 'deploy', title: 'Deploy', body: 'first', level: 'warn', source: 'marker' }
+  const note = sizedNote('n1', { dedupeKey: 'deploy', source: 'marker' })
+  const gone = rememberGone({}, [note], [], new Map([['n1', new Map(lineMarks(line))]]))
+  assert.equal(isLineOfGoneNote(line, [], gone), true)
+  assert.equal(isLineOfGoneNote({ ...line, body: 'second' }, [], gone), false)
+  assert.equal(isLineOfGoneNote({ ...line, level: 'blocker' }, [], gone), false)
+  // Its receiver's clock says nothing about the sender's, so a line with a time is news.
+  assert.equal(isLineOfGoneNote({ ...line, createdAt: 1 }, [], gone), false)
+})
+
+test('the record of gone lines keeps the newest 5000 marks and ignores what is not one', () => {
+  const many = Array.from({ length: 3000 }, (_, i) => sizedNote(`n${i}`, { dedupeKey: `k${i}`, source: 'file', lastSentAt: 1766500000000 + i }))
+  const gone = rememberGone({}, many, [], new Map())
+  assert.equal(Object.keys(gone).length, 5000)
+  const line = (i) => ({ title: 'x', id: `n${i}`, source: 'file', createdAt: 1766500000000 + i })
+  assert.equal(isLineOfGoneNote(line(2999), [], gone), true)
+  assert.equal(isLineOfGoneNote(line(0), [], gone), false)
   assert.ok(jsonBytes(gone) < 262144)
   assert.deepEqual(deserializeGone({ a: 1, b: 'x', c: null }), { a: 1 })
   assert.deepEqual(deserializeGone([1]), {})

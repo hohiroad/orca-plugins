@@ -119,8 +119,8 @@ orca-inbox-send --key nightly --level done --reopen --title "Nightly build passe
 ### How Much Is Kept
 
 - The inbox keeps up to **Maximum Stored Notes**, and at most 240 KB of notes with their threads, because Orca refuses to save more than 256 KB in one place.
-- Near that size, archived notes are removed first, then read ones, the least recently changed first. If unread and pinned notes alone are too much, the older half of the longest threads goes, then the oldest unread notes. Pinned notes are never removed.
-- A note that left the inbox (removed for space, deleted, or cleared from the archive) does not come back when its old line in a JSONL file, SSH pull or terminal is read again. A line for the same `--key` with a later `createdAt` does arrive. The newest 1000 ids and keys are remembered.
+- Near that size, archived notes are removed first, then read ones, the least recently changed first. If unread and pinned notes alone are too much, the oldest answers of the longest threads go, half a thread at a time and pinned notes included, until it fits or each thread is down to its last answer. Only then do the oldest unread notes go. Pinned notes themselves are never removed.
+- A note that left the inbox (removed for space, deleted, or cleared from the archive) does not come back when its old line in a JSONL file, SSH pull or terminal is read again. A line for the same `--key` with a later `createdAt` does arrive. A line without `createdAt` is known by its whole content: one that says something else arrives, while the same words written again do not. The newest 5000 lines are remembered.
 
 ### Threads: Answering in the Inbox
 
