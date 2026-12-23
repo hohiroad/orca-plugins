@@ -2640,6 +2640,8 @@ for (const [name, lines, expected] of [
     [RULE_40, '⏺ Ran in /repo/app', '.env', '', 'Allow access to this file?', '> 1. Yes', '  2. No'], permission('ファイルの読み書き', undefined)],
   ['a path broken right before a slash',
     [RULE_40, 'Read /repo/a-long-directory/another-one-', '/config', '', 'Allow access to this file?', '> 1. Yes', '  2. No'], permission('ファイルの読み書き', '/repo/a-long-directory/another-one-/config')],
+  ['a path the agent shortened',
+    [RULE_40, 'Read …/app/.git', '', 'Allow access to this file?', '> 1. Yes', '  2. No'], permission('ファイルの読み書き', '…/app/.git')],
   ['a path in brackets',
     [RULE_40, 'Read(/repo/.git/config)', '', 'Allow access to this file?', '> 1. Yes', '  2. No'], permission('ファイルの読み書き', '/repo/.git/config')],
   ['the limit of one model', ["You've hit your Opus limit · resets 3pm"], { kind: 'limit', limit: 'other', until: '3pm', restart: true }],
@@ -2649,6 +2651,10 @@ for (const [name, lines, expected] of [
     ["⎿ You've hit your weekly limit · resets 1pm", '❯ /rate-limit-options', ...IDLE_BOX], { kind: 'limit', limit: 'weekly', until: '1pm', restart: true }],
   ['a key hint below a command',
     [...BASH_HEAD, '   ls', '   (ctrl+e to explain)', '', ' Do you want to proceed?', ...ANSWERS], permission('コマンドの実行', 'ls…')],
+  ['a command that prints a note marker',
+    [...BASH_HEAD, '   echo "[[ORCA_NOTE:{}]]"; rm -rf data', '   Print a note', '', ' Do you want to proceed?', ...ANSWERS],
+    permission('コマンドの実行', 'echo "[[ORCA_NOTE:{}]]"; rm -rf data ⏎ Print a note')],
+  ['a note marker that quotes a state', ['[[ORCA_NOTE:{"title":"It is not signed in"}]]'], { kind: 'unknown' }],
   ['a reset that is not a time', ["You've hit your weekly limit · resets 1pm", 'the cache resets 42 entries'], { kind: 'limit', limit: 'weekly', until: '1pm', restart: true }],
   ['a reset on another day', ["You've hit your weekly limit · resets Dec 25 at 1pm"], { kind: 'limit', limit: 'weekly', until: 'Dec 25 at 1pm', restart: true }],
   ['a frame around the dialog is not quoted',
@@ -2707,6 +2713,7 @@ test('an automatic alert a peer reopened for a new request is announced here too
   assert.deepEqual(merge(again, first), [])
   assert.deepEqual(merge(again, again), [])
   assert.deepEqual(merge(first, setNoteField(again, again[0].id, { read: true }, 2500)), [])
+  assert.deepEqual(merge(first, setNoteField(again, again[0].id, { archived: true }, 2500)), [])
 })
 
 test('readAgentScreen: a framed menu is told apart by everything in its frame', () => {

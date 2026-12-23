@@ -1680,6 +1680,68 @@ test('the same request long after the first one is a new request', async () => {
   assert.deepEqual((await notes()).map((n) => [n.id, n.archived, n.createdAt]), [[first.id, false, later]])
 })
 
+for (const patch of ['read', 'archived'] as const) {
+  test(`the same request long after the first one is new even when the note was just marked ${patch}`, async () => {
+    const { host, emit, notes } = await alertWorker(SCREENS.bash, 'claude')
+    await emit('waiting')
+    const [first] = await notes()
+    await emit('working')
+    const start = Date.now()
+    let minutes = 10
+    mock.method(Date, 'now', () => start + minutes * 60 * 1000)
+    try {
+      await worker!.request(patch === 'read' ? 'inbox.setRead' : 'inbox.setArchived', { id: first.id, [patch]: true } as never)
+      minutes = 11
+      await emit('waiting')
+    } finally {
+      mock.restoreAll()
+    }
+    assert.deepEqual((await notes()).map((n) => [n.id, n.read, n.archived]), [[first.id, false, false]])
+    assert.equal(host.callsOf('notifications.show').length, 2)
+  })
+}
+
+test('one stay at the same question is told once, however long it lasts', async () => {
+  const { host, emit } = await alertWorker(SCREENS.bash, 'claude')
+  await emit('waiting')
+  const later = Date.now() + 10 * 60 * 1000
+  mock.method(Date, 'now', () => later)
+  try {
+    await emit('waiting')
+  } finally {
+    mock.restoreAll()
+  }
+  assert.equal(host.callsOf('notifications.show').length, 1)
+})
+
+test('another limit right after the first was dealt with is a new request', async () => {
+  const { screen, emit, notes } = await alertWorker(["You've hit your weekly limit · resets 1pm"], 'claude')
+  await emit('waiting')
+  await worker!.request('inbox.setArchived', { id: (await notes())[0].id, archived: true })
+  await emit('working')
+  screen.lines = ["You've hit your weekly limit · resets 6pm"]
+  await emit('waiting')
+  assert.deepEqual((await notes()).map((n) => [n.body, n.archived]), [['週の上限で止まった（6pm に戻る）。/restart で別のアカウントへ', false]])
+})
+
+test('an agent that goes on while its screen is read is not reported', async () => {
+  const { emit, notes } = await alertWorker(SCREENS.bash, 'claude')
+  await notes()
+  await Promise.all([emit('waiting'), emit('working')])
+  assert.deepEqual(await notes(), [])
+})
+
+test('an agent that goes on while its kind is looked up is not reported', async () => {
+  const { host, emit, notes } = await alertWorker(SCREENS.bash, 'claude')
+  await notes()
+  const before = host.callsOf('agents.list').length
+  const waiting = emit('waiting')
+  for (let i = 0; i < 10_000 && host.callsOf('agents.list').length === before; i += 1) await Promise.resolve()
+  assert.equal(host.callsOf('agents.list').length, before + 1)
+  await Promise.all([waiting, emit('working')])
+  assert.deepEqual(await notes(), [])
+})
+
 test('two agents of one workspace stopped at the same question keep a note each', async () => {
   const { emit, notes } = await alertWorker(SCREENS.trust)
   await emit('waiting')

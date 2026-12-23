@@ -743,7 +743,8 @@ export default function activate(orca: OrcaWorkerApi): void {
       !(unseen && (prev.read || prev.archived)) &&
       prev.title === text.title &&
       prev.body === text.body &&
-      now - prev.updatedAt < AGENT_FLAP_MS
+      // Not `updatedAt`: reading or archiving the note moves that one.
+      now - prev.createdAt < AGENT_FLAP_MS
     agentAsked.set(dedupeKey, asked)
     await ingestNotes([
       {

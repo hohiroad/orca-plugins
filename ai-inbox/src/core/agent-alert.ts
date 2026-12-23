@@ -59,7 +59,7 @@ const MENU_CURSOR = /^(?:[❯›>]\s*\d+\.\s|❯\s*\S)/
 const MENU_HINT = /\b(?:enter to (?:confirm|select)|esc to cancel)\b/i
 
 function toRows(lines: readonly string[]): Row[] {
-  const shown = lines.filter((line) => !line.includes(NOTE_MARKER_PREFIX)).map((line) => line.trimEnd())
+  const shown = lines.map((line) => line.trimEnd())
   const width = shown.reduce((max, line) => Math.max(max, line.length), 0)
   const rows = shown.map((line) => {
     const plain = line.replace(DRAWING, ' ').trimEnd()
@@ -75,7 +75,7 @@ function cleanTarget(text: string | undefined): string | undefined {
   return target.length > MAX_TARGET_LEN ? `${target.slice(0, MAX_TARGET_LEN - 1)}…` : target
 }
 
-const PATH_AT_END = /(?:^|[\s"'`(])((?:~|\.{1,2})?\/\S*)$/
+const PATH_AT_END = /(?:^|[\s"'`(])((?:~|…|\.{1,2})?\/\S*)$/
 
 /** The path that ends just above row `end`; a narrow terminal breaks a long one over several rows. */
 function pathAbove(rows: readonly Row[], end: number): string | undefined {
@@ -263,7 +263,8 @@ export function readAgentScreen(lines: readonly string[]): ScreenReading {
   const rows = toRows(lines)
   for (let i = rows.length - 1; i >= 0; i -= 1) {
     const { text } = rows[i]
-    if (partOfCommand(rows, i)) continue
+    // A note marker carries words for a person, not the state of the screen.
+    if (partOfCommand(rows, i) || text.includes(NOTE_MARKER_PREFIX)) continue
     if (WORKING.test(text)) return { kind: 'working' }
     if (PERMISSION.test(text)) return readPermission(rows, i)
     if (LIMIT_MENU.test(text) || LIMIT_NOTICE.test(text)) return readLimit(rows, i)
