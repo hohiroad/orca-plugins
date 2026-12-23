@@ -273,7 +273,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (fitted.length < notes.length) {
       orca.log(`Removed ${notes.length - fitted.length} old note(s): the inbox was close to Orca's storage limit.`)
     }
-    const nextGone = rememberGone(gone, [...savedNotes, ...notifyNewNotes], fitted, linesOf)
+    const nextGone = rememberGone(gone, [...savedNotes, ...notes, ...notifyNewNotes], fitted, linesOf)
     const goneChanged = nextGone !== gone
     gone = nextGone
     notes = fitted
@@ -359,7 +359,7 @@ export default function activate(orca: OrcaWorkerApi): void {
           if (selfSyncUrl && peerUrl === selfSyncUrl) continue
           try {
             const remote = await syncWithPeer(peerUrl, { notes, deleted }, token)
-            const merged = mergePeerState({ notes, deleted }, remote, settings.maxItems)
+            const merged = mergePeerState({ notes, deleted }, remote, settings.maxItems, Date.now(), gone)
             if (merged.changed) {
               notes = merged.notes
               deleted = merged.deleted
@@ -657,7 +657,7 @@ export default function activate(orca: OrcaWorkerApi): void {
           },
           onSync: async (remote) => {
             await readyPromise
-            const merged = mergePeerState({ notes, deleted }, remote, settings.maxItems)
+            const merged = mergePeerState({ notes, deleted }, remote, settings.maxItems, Date.now(), gone)
             if (merged.changed) {
               notes = merged.notes
               deleted = merged.deleted
@@ -1335,6 +1335,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (key === STORAGE_KEY_NOTES) {
       const stored = await orca.storage.get(STORAGE_KEY_NOTES)
       notes = deserializeNotes(stored)
+      // What another writer left out did not leave by a choice made here, so it is not remembered as gone.
+      savedNotes = notes
       await updateStatusBar()
     } else if (key === STORAGE_KEY_DELETED) {
       const storedDeleted = await orca.storage.get(STORAGE_KEY_DELETED)

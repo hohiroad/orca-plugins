@@ -2775,8 +2775,8 @@ test('archived notes go first, then read ones by last change; unread and pinned 
   const size = (keep) => jsonBytes(notes.slice(0, keep)) + 20
   assert.deepEqual(ids(size(6)), all.slice(0, 6))
   assert.deepEqual(ids(size(5)), all.slice(0, 5))
-  // Unread and pinned notes stay as long as Orca takes them.
-  assert.deepEqual(ids(1), all.slice(0, 4))
+  // Unread and pinned notes, and the read one changed last, stay as long as Orca takes them.
+  assert.deepEqual(ids(1), all.slice(0, 5))
   assert.deepEqual(ids(1, size(4)), all.slice(0, 4))
   assert.deepEqual(ids(1, size(3)), ['pinned', 'pinned-read', 'unread-new'])
   // No room for the pinned notes and the newest one: nothing is lost, and saving fails.
@@ -2853,8 +2853,9 @@ test('a gone line keeps its newest time, and moves to the end of the record', ()
   const note = (id, lastSentAt) => sizedNote(id, { source: 'file', lastSentAt })
   const first = rememberGone({}, [note('a', 5000), note('b', 5000)], [], new Map())
   const again = rememberGone(first, [note('a', 3000)], [], new Map())
-  assert.deepEqual(Object.values(again), [5000, 5000])
-  assert.deepEqual(Object.keys(again), Object.keys(first).reverse())
+  const keys = Object.keys(first)
+  assert.deepEqual(Object.values(first), [5000, 1000, 5000, 1000])
+  assert.deepEqual(Object.entries(again), [[keys[2], 5000], [keys[3], 1000], [keys[0], 5000], [keys[1], 1000]])
 })
 
 test('answers cut from a thread for space stay out when their lines are read again, however many', () => {
@@ -2866,4 +2867,21 @@ test('answers cut from a thread for space stay out when their lines are read aga
   const seen = [{ ...cut, read: true }]
   assert.deepEqual(readAll(seen), seen)
   assert.equal(applyAiReply(seen, { ...lines[0], id: 'new', at: 1_500_000 }, now).result.outcome, 'added')
+})
+
+test('a new answer dated before the only entry a cut thread keeps still arrives', () => {
+  const replies = Array.from({ length: 8 }, (_, i) => ({ id: `r${i}`, from: 'user', at: 1000 + i, text: 'y'.repeat(400) }))
+  const cut = fitNotes([sizedNote('talk', { read: true, pinned: true, replies })], 1, 1500)
+  assert.equal(cut[0].replies.length, 1)
+  const res = applyAiReply(cut, { id: 'late', noteId: 'talk', text: 'answer', at: 900, source: 'file' }, 9000)
+  assert.equal(res.result.outcome, 'added')
+  assert.equal(res.notes[0].read, false)
+})
+
+test('a peer does not bring back a note that left, unless it changed there later', () => {
+  const here = sizedNote('n1', { read: true, updatedAt: 5000 })
+  const gone = rememberGone({}, [here], [], new Map())
+  const merge = (updatedAt) => mergePeerState({ notes: [], deleted: {} }, { notes: [sizedNote('n1', { updatedAt })], deleted: {} }, 20, 9000, gone)
+  assert.deepEqual([merge(1000).changed, merge(1000).addedNotes, merge(5000).notes], [false, [], []])
+  assert.deepEqual(merge(5001).notes.map((n) => n.read), [false])
 })

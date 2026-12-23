@@ -6,7 +6,7 @@ import { createNoteFromInput, REPLAYED_SOURCES } from './store.ts'
 export const MAX_STORED_BYTES = 262144
 /** Old notes the user is done with go already here, some way below what Orca takes. */
 export const MAX_NOTES_BYTES = 240 * 1024
-/** More than the lines of a full inbox file, which is read up to 512 KB; at most about 150 KB. */
+/** More than the lines of a full inbox file, which is read up to 512 KB; at most about 190 KB. */
 const MAX_GONE_MARKS = 5000
 
 const encoder = new TextEncoder()
@@ -32,7 +32,7 @@ function withShorterThread(note: InboxNote): InboxNote {
 
 /**
  * Makes the notes fit the storage. Over `maxBytes`, archived notes go first, then read ones, the least
- * recently changed first. Only when unread and pinned notes alone are over `maxStored` are their longest threads halved,
+ * recently changed first; the last one changed stays while Orca takes it. Only when unread and pinned notes alone are over `maxStored` are their longest threads halved,
  * again and again down to the last answer, and after that the oldest unread notes go. Pinned notes
  * and the newest unread one always stay; if those are too much, nothing goes and saving fails, so that the
  * sender hears of it. Returns the same array when nothing goes.
@@ -57,7 +57,9 @@ export function fitNotes(notes: InboxNote[], maxBytes = MAX_NOTES_BYTES, maxStor
     }
   }
   drop(notes.filter((n) => !n.pinned && n.archived).sort(byAge), maxBytes)
-  drop(notes.filter((n) => !n.pinned && !n.archived && n.read).sort(byAge), maxBytes)
+  const read = notes.filter((n) => !n.pinned && !n.archived && n.read).sort(byAge)
+  drop(read.slice(0, -1), maxBytes)
+  drop(read.slice(-1), maxStored)
 
   while (total > maxStored) {
     let longest: InboxNote | null = null
@@ -84,7 +86,7 @@ export function fitNotes(notes: InboxNote[], maxBytes = MAX_NOTES_BYTES, maxStor
 }
 
 /** Short stand-in for an id, a key or a whole line, which can be long. */
-function hashed(kind: 'id' | 'key' | 'line', value: string): string {
+function hashed(kind: 'id' | 'key' | 'line' | 'note', value: string): string {
   let a = 0x811c9dc5
   let b = 0x01000193
   for (let i = 0; i < value.length; i += 1) {
@@ -138,7 +140,7 @@ export function deserializeGone(raw: unknown): Record<string, number> {
 
 /**
  * Remembers the lines of the notes of `before` that are not in `after`: every line in `linesOf`, as
- * lines with other keys may have gone into one note, and the note's own. Returns the same
+ * lines with other keys may have gone into one note, and the note's own. Also when the note last changed. Returns the same
  * record when none left. The newest marks come last and stay longest.
  */
 export function rememberGone(
@@ -150,7 +152,7 @@ export function rememberGone(
   const ids = new Set(after.map((n) => n.id))
   const marks = before
     .filter((n) => !ids.has(n.id))
-    .flatMap((n) => [...(linesOf.get(n.id) ?? []), ...ownMarks(n)])
+    .flatMap((n): LineMarks => [...(linesOf.get(n.id) ?? []), ...ownMarks(n), [hashed('note', n.id), n.updatedAt]])
   if (marks.length === 0) return gone
   const next = new Map(Object.entries(gone))
   for (const [mark, sentAt] of marks) {
@@ -173,4 +175,10 @@ export function isLineOfGoneNote(
   if (!lineMarks(input).some(([mark, sentAt]) => Object.hasOwn(gone, mark) && sentAt <= gone[mark])) return false
   const note = createNoteFromInput(input)
   return !notes.some((n) => n.id === note?.id || (n.dedupeKey !== undefined && n.dedupeKey === note?.dedupeKey))
+}
+
+/** Whether a peer's copy of a note is no newer than the one that left the inbox here. */
+export function isCopyOfGoneNote(note: InboxNote, gone: Readonly<Record<string, number>>): boolean {
+  const mark = hashed('note', note.id)
+  return Object.hasOwn(gone, mark) && note.updatedAt <= gone[mark]
 }

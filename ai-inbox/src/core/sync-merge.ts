@@ -1,6 +1,6 @@
 import type { InboxNote, NoteReply, PeerSyncPayload } from '../protocol.ts'
 import { deserializeNotes, pruneNotes } from './store.ts'
-import { fitNotes } from './storage-budget.ts'
+import { fitNotes, isCopyOfGoneNote } from './storage-budget.ts'
 import { mergeThread, sameThread, withThread } from './reply.ts'
 
 const TOMBSTONE_TTL_MS = 14 * 24 * 60 * 60 * 1000
@@ -83,7 +83,8 @@ export function mergePeerState(
   local: PeerSyncPayload,
   remoteRaw: { notes?: unknown; deleted?: unknown },
   maxItems: number,
-  now = Date.now()
+  now = Date.now(),
+  gone: Readonly<Record<string, number>> = {}
 ): MergeSyncResult {
   const remoteNotes = deserializeNotes(remoteRaw.notes)
   const remoteDeleted = deserializeDeleted(remoteRaw.deleted, now)
@@ -124,6 +125,7 @@ export function mergePeerState(
 
     const existing = byId.get(targetId)
     if (!existing) {
+      if (isCopyOfGoneNote(rn, gone)) continue
       byId.set(rn.id, rn)
       if (rn.dedupeKey) idByDedupeKey.set(rn.dedupeKey, rn.id)
       addedNotes.push(rn)

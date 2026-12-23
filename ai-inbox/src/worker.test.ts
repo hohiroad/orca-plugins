@@ -2037,3 +2037,35 @@ test('a line without a send time stays away when its note is deleted before the 
     await fs.rm(dir, { recursive: true, force: true })
   }
 })
+
+test('a note marked read and removed for space does not come back unread from a peer', async () => {
+  const unread = nearlyFullInbox(64, { read: false })
+  const peer = http.createServer((req, res) => {
+    req.resume()
+    req.on('end', () => {
+      res.setHeader('content-type', 'application/json')
+      // Its copy of old7 changed after the one saved here, but before it was archived here.
+      res.end(JSON.stringify({ notes: unread.map((n) => (n.id === 'old7' ? { ...n, updatedAt: 5000 } : n)), deleted: {} }))
+    })
+  })
+  await new Promise<void>((resolve) => peer.listen(0, '127.0.0.1', () => resolve()))
+  const addr = peer.address()
+  const port = typeof addr === 'object' && addr ? addr.port : 0
+  try {
+    const host = mockHost({
+      settings: { ...REPLY_SETTINGS, notifyOnPriority: 'all', syncPeers: `http://127.0.0.1:${port}` },
+      storage: { [STORAGE_KEY_NOTES]: unread as never },
+      results: { ...REPLY_RESULTS, 'notifications.show': { delivered: true } }
+    })
+    worker = await mountWorker(main, { host })
+    await worker.request('inbox.setRead', { id: 'old5', read: true })
+    const snap = (await worker.request('inbox.setRead', { id: 'old6', read: true })) as InboxSnapshot
+    assert.deepEqual(snap.notes.filter((n) => n.read).map((n) => n.id), ['old6'])
+    await worker.request('inbox.setArchived', { id: 'old7', archived: true })
+    const synced = (await worker.request('inbox.sync')) as InboxSnapshot
+    assert.ok(!synced.notes.some((n) => n.id === 'old5' || n.id === 'old7'))
+    assert.equal(host.callsOf('notifications.show').length, 0)
+  } finally {
+    await new Promise<void>((resolve) => peer.close(() => resolve()))
+  }
+})
