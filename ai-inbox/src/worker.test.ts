@@ -1862,3 +1862,316 @@ test('a finished agent is told without its screen, and again each time it finish
   assert.deepEqual((await notes()).map((n) => [n.id, n.read]), [[first.id, false]])
   assert.equal(host.callsOf('notifications.show').length, 2)
 })
+
+/** Read notes of about 4 KB each, oldest first, that together are close to what Orca stores. */
+function nearlyFullInbox(count: number, fields: Record<string, unknown> = {}): Record<string, unknown>[] {
+  return Array.from({ length: count }, (_, i) => ({
+    id: `old${i}`,
+    title: `Old ${i}`,
+    body: 'x'.repeat(3900),
+    level: 'info',
+    source: 'http',
+    tags: [],
+    pinned: false,
+    read: true,
+    archived: false,
+    createdAt: 1000 + i,
+    updatedAt: 1000 + i,
+    ...fields
+  }))
+}
+
+test('a full inbox still saves and announces a new note, and drops its oldest read ones', async () => {
+  const stored = nearlyFullInbox(63)
+  assert.ok(JSON.stringify(stored).length > 250_000)
+  const host = mockHost({
+    settings: { ...REPLY_SETTINGS, notifyOnPriority: 'all' },
+    storage: { [STORAGE_KEY_NOTES]: stored as never },
+    results: { ...REPLY_RESULTS, 'notifications.show': { delivered: true } }
+  })
+  worker = await mountWorker(main, { host })
+  const snap = (await worker.request('inbox.add', { title: 'New ask', body: 'z'.repeat(3900), level: 'warn' })) as InboxSnapshot
+
+  assert.equal(snap.notes[0].title, 'New ask')
+  assert.ok(!snap.notes.some((n) => n.id === 'old0'))
+  assert.ok(snap.notes.some((n) => n.id === 'old62'))
+  const saved = JSON.stringify(host.data().storage[STORAGE_KEY_NOTES])
+  assert.ok(Buffer.byteLength(saved, 'utf8') <= 240 * 1024)
+  assert.ok(saved.includes('New ask'))
+  assert.equal(host.callsOf('notifications.show').length, 1)
+})
+
+test('a note removed for space or deleted does not come back from its old line, even after a restart', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-inbox-gone-'))
+  const file = path.join(dir, 'ai-inbox.jsonl')
+  const line = (key: string, createdAt: number) => `${JSON.stringify({ key, title: `Line ${key}`, level: 'warn', createdAt })}\n`
+  const settings = { ...REPLY_SETTINGS, localInboxFile: file, scanTerminalMarkers: false, notifyOnPriority: 'all' }
+  const results = { ...REPLY_RESULTS, 'notifications.show': { delivered: true } }
+  try {
+    await fs.writeFile(file, line('crowded', 2000) + line('deleted', 3000))
+    const crowded = { ...nearlyFullInbox(1)[0], id: 'crowded_id', dedupeKey: 'crowded', title: 'Line crowded', body: '', level: 'warn', source: 'file', lastSentAt: 2000, updatedAt: 1 }
+    const host = mockHost({ settings, results, storage: { [STORAGE_KEY_NOTES]: [crowded, ...nearlyFullInbox(62)] as never } })
+    worker = await mountWorker(main, { host })
+    let snap = (await worker.request('inbox.sync')) as InboxSnapshot
+    const added = snap.notes.find((n) => n.dedupeKey === 'deleted')
+    assert.ok(added)
+    assert.ok(!snap.notes.some((n) => n.dedupeKey === 'crowded'))
+    await worker.request('inbox.delete', { id: added.id })
+    snap = (await worker.request('inbox.sync')) as InboxSnapshot
+    assert.ok(!snap.notes.some((n) => n.source === 'file'))
+    assert.equal(host.callsOf('notifications.show').length, 1)
+
+    await worker.deactivate()
+    const next = mockHost({ settings, results, storage: host.data().storage as never })
+    worker = await mountWorker(main, { host: next })
+    snap = (await worker.request('inbox.sync')) as InboxSnapshot
+    assert.ok(!snap.notes.some((n) => n.source === 'file'))
+    assert.equal(next.callsOf('notifications.show').length, 0)
+
+    // A line sent later is news.
+    await fs.appendFile(file, line('crowded', 9000))
+    snap = (await worker.request('inbox.sync')) as InboxSnapshot
+    assert.equal(snap.notes.find((n) => n.dedupeKey === 'crowded')?.read, false)
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+/** A worker that reads `file`, starting with `storage`. */
+async function fileWorker(file: string, notes: Record<string, unknown>[], extra: Record<string, unknown> = {}) {
+  const host = mockHost({
+    settings: { ...REPLY_SETTINGS, localInboxFile: file, scanTerminalMarkers: false, notifyOnPriority: 'all', ...extra },
+    storage: { [STORAGE_KEY_NOTES]: notes as never },
+    results: { ...REPLY_RESULTS, 'notifications.show': { delivered: true } }
+  })
+  const mounted = await mountWorker(main, { host })
+  worker = mounted
+  const sync = async (): Promise<InboxSnapshot> => (await mounted.request('inbox.sync')) as InboxSnapshot
+  return { mounted, sync, announced: () => host.callsOf('notifications.show').length }
+}
+
+test('none of the lines that went into one note bring it back after it is deleted', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-inbox-gone-'))
+  const file = path.join(dir, 'ai-inbox.jsonl')
+  const write = (o: object): Promise<void> => fs.appendFile(file, `${JSON.stringify(o)}\n`)
+  try {
+    // Without a key, lines with one title become one note, which keeps the newest line's key only.
+    await write({ title: 'Build failed', body: 'log one', level: 'warn', createdAt: 2000 })
+    await write({ title: 'Build failed', body: 'log two', level: 'warn', createdAt: 3000 })
+    await write({ key: 'hand', title: 'By hand', body: 'first', level: 'warn' })
+    const { mounted, sync, announced } = await fileWorker(file, [])
+    for (const n of (await sync()).notes) await mounted.request('inbox.delete', { id: n.id })
+    const before = announced()
+    assert.deepEqual((await sync()).notes, [])
+    assert.equal(announced(), before)
+
+    await write({ key: 'hand', title: 'By hand', body: 'second', level: 'warn' })
+    assert.deepEqual((await sync()).notes.map((n) => n.body), ['second'])
+    assert.equal(announced(), before + 1)
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('a line that only moved the send time of a note does not bring it back when that save removes it', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-inbox-gone-'))
+  const file = path.join(dir, 'ai-inbox.jsonl')
+  try {
+    await fs.writeFile(file, `${JSON.stringify({ key: 'k', title: 'Seen', level: 'warn', createdAt: 5000 })}\n`)
+    const seen = { ...nearlyFullInbox(1)[0], id: 'seen', dedupeKey: 'k', title: 'Seen', body: '', level: 'warn', source: 'file', hostId: 'local', hostLabel: 'local', lastSentAt: 2000, updatedAt: 1 }
+    const { sync, announced } = await fileWorker(file, [seen, ...nearlyFullInbox(62)])
+    await sync()
+    assert.ok(!(await sync()).notes.some((n) => n.title === 'Seen'))
+    assert.equal(announced(), 0)
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('a line older than everything a full inbox keeps is not announced, now or on later syncs', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-inbox-gone-'))
+  const file = path.join(dir, 'ai-inbox.jsonl')
+  try {
+    await fs.writeFile(file, `${JSON.stringify({ key: 'late', title: 'Late', level: 'warn', createdAt: 5 })}\n`)
+    const { mounted, sync, announced } = await fileWorker(file, nearlyFullInbox(20, { body: '' }), { maxItems: 20 })
+    await sync()
+    await mounted.request('inbox.delete', { id: 'old19' })
+    const snap = await sync()
+    assert.ok(!snap.notes.some((n) => n.title === 'Late'))
+    assert.equal(announced(), 0)
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('an unread note a peer still holds, for which there is no room here, is not announced', async () => {
+  let round = 0
+  const note = (id: string, at: number): Record<string, unknown> => ({ ...nearlyFullInbox(1)[0], id, title: id, read: false, createdAt: at, updatedAt: at })
+  const peer = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (chunk) => (body += chunk))
+    req.on('end', () => {
+      round += 1
+      const sent = JSON.parse(body) as { notes: unknown[]; deleted: unknown }
+      res.setHeader('content-type', 'application/json')
+      res.end(JSON.stringify({ notes: [...sent.notes, note('no_room', 10), note(`fresh_${round}`, 9000 + round)], deleted: sent.deleted }))
+    })
+  })
+  await new Promise<void>((resolve) => peer.listen(0, '127.0.0.1', () => resolve()))
+  const addr = peer.address()
+  const port = typeof addr === 'object' && addr ? addr.port : 0
+  try {
+    const host = mockHost({
+      settings: { ...REPLY_SETTINGS, notifyOnPriority: 'all', syncPeers: `http://127.0.0.1:${port}` },
+      storage: { [STORAGE_KEY_NOTES]: nearlyFullInbox(64, { read: false }) as never },
+      results: { ...REPLY_RESULTS, 'notifications.show': { delivered: true } }
+    })
+    worker = await mountWorker(main, { host })
+    await worker.request('inbox.sync')
+    await worker.request('inbox.sync')
+    const titles = host.callsOf('notifications.show').map((c) => (c as { title: string }).title)
+    assert.ok(titles.includes('fresh_1'))
+    assert.ok(!titles.includes('no_room'))
+  } finally {
+    await new Promise<void>((resolve) => peer.close(() => resolve()))
+  }
+})
+
+test('pinned notes near the limit do not make unread and new notes vanish', async () => {
+  const pinned = nearlyFullInbox(62, { pinned: true })
+  const unread = { ...nearlyFullInbox(1)[0], id: 'unread', body: '', read: false }
+  assert.ok(JSON.stringify([...pinned, unread]).length > 240 * 1024)
+  const host = mockHost({
+    settings: { ...REPLY_SETTINGS, notifyOnPriority: 'all' },
+    storage: { [STORAGE_KEY_NOTES]: [...pinned, unread] as never },
+    results: { ...REPLY_RESULTS, 'notifications.show': { delivered: true } }
+  })
+  worker = await mountWorker(main, { host })
+  const snap = (await worker.request('inbox.add', { title: 'New ask', level: 'blocker' })) as InboxSnapshot
+  assert.equal(snap.notes.length, 64)
+  assert.equal(host.callsOf('notifications.show').length, 1)
+})
+
+test('a line without a send time stays away when its note is deleted before the line is read again', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-inbox-gone-'))
+  const file = path.join(dir, 'ai-inbox.jsonl')
+  try {
+    // The note is from before a restart; its line shows up only after the note was deleted.
+    const old = { ...nearlyFullInbox(1)[0], id: 'hand_id', dedupeKey: 'hand', title: 'By hand', body: 'first', level: 'warn', source: 'file' }
+    const { mounted, sync, announced } = await fileWorker(file, [old])
+    await sync()
+    await mounted.request('inbox.delete', { id: 'hand_id' })
+    await fs.writeFile(file, `${JSON.stringify({ key: 'hand', title: 'By hand', body: 'first', level: 'warn' })}\n`)
+    assert.deepEqual((await sync()).notes, [])
+    assert.equal(announced(), 0)
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('a note marked read and removed for space does not come back unread from a peer', async () => {
+  const unread = nearlyFullInbox(64, { read: false })
+  const peer = http.createServer((req, res) => {
+    req.resume()
+    req.on('end', () => {
+      res.setHeader('content-type', 'application/json')
+      // Its copy of old7 changed after the one saved here, but before it was archived here.
+      res.end(JSON.stringify({ notes: unread.map((n) => (n.id === 'old7' ? { ...n, updatedAt: 5000 } : n)), deleted: {} }))
+    })
+  })
+  await new Promise<void>((resolve) => peer.listen(0, '127.0.0.1', () => resolve()))
+  const addr = peer.address()
+  const port = typeof addr === 'object' && addr ? addr.port : 0
+  try {
+    const host = mockHost({
+      settings: { ...REPLY_SETTINGS, notifyOnPriority: 'all', syncPeers: `http://127.0.0.1:${port}` },
+      storage: { [STORAGE_KEY_NOTES]: unread as never },
+      results: { ...REPLY_RESULTS, 'notifications.show': { delivered: true } }
+    })
+    worker = await mountWorker(main, { host })
+    await worker.request('inbox.setRead', { id: 'old5', read: true })
+    const snap = (await worker.request('inbox.setRead', { id: 'old6', read: true })) as InboxSnapshot
+    assert.deepEqual(snap.notes.filter((n) => n.read).map((n) => n.id), ['old6'])
+    await worker.request('inbox.setArchived', { id: 'old7', archived: true })
+    const synced = (await worker.request('inbox.sync')) as InboxSnapshot
+    assert.ok(!synced.notes.some((n) => n.id === 'old5' || n.id === 'old7'))
+    assert.equal(host.callsOf('notifications.show').length, 0)
+  } finally {
+    await new Promise<void>((resolve) => peer.close(() => resolve()))
+  }
+})
+
+test('a peer that pushes its old copy of a deleted note does not bring it back, also under another id', async () => {
+  const port = await freePort()
+  const host = mockHost({
+    settings: { ...REPLY_SETTINGS, httpEnabled: true, httpHost: '127.0.0.1', httpPort: port, httpToken: 's3cret', notifyOnPriority: 'all' },
+    storage: { [STORAGE_KEY_NOTES]: [{ ...nearlyFullInbox(1)[0], dedupeKey: 'deploy', read: false }] as never },
+    results: { ...REPLY_RESULTS, 'notifications.show': { delivered: true } }
+  })
+  worker = await mountWorker(main, { host })
+  await worker.request('inbox.delete', { id: 'old0' })
+  const copy = { ...nearlyFullInbox(1)[0], id: 'their_id', dedupeKey: 'deploy', read: false }
+  const res = await fetch(`http://127.0.0.1:${port}/sync`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: 'Bearer s3cret' },
+    body: JSON.stringify({ notes: [copy], deleted: {} })
+  })
+  assert.equal(res.status, 200)
+  assert.deepEqual(((await worker.request('inbox.snapshot')) as InboxSnapshot).notes, [])
+  assert.equal(host.callsOf('notifications.show').length, 0)
+})
+
+for (const way of ['pull', 'push'] as const) {
+  test(`a note removed for space in the same sync that brought a peer's newer copy stays out (${way})`, async () => {
+    const small = { ...nearlyFullInbox(1)[0], id: 'small', title: 'Small', body: 'x'.repeat(200), read: false, updatedAt: 10 }
+    const stored = [small, ...nearlyFullInbox(64, { read: false })]
+    const size = JSON.stringify(stored).length
+    assert.ok(size > 259_000 && size < 262_144, String(size))
+    // Room for the new note takes more than the small one, so that there is space for it again.
+    const fresh = { ...nearlyFullInbox(1, { read: false })[0], id: 'fresh', title: 'Fresh', updatedAt: 9000 }
+    const state = JSON.stringify({ notes: [{ ...small, updatedAt: 20 }, fresh], deleted: {} })
+    const peer = http.createServer((req, res) => {
+      req.resume()
+      req.on('end', () => {
+        res.setHeader('content-type', 'application/json')
+        res.end(state)
+      })
+    })
+    await new Promise<void>((resolve) => peer.listen(0, '127.0.0.1', () => resolve()))
+    const addr = peer.address()
+    const peerPort = typeof addr === 'object' && addr ? addr.port : 0
+    const port = await freePort()
+    try {
+      const host = mockHost({
+        settings: {
+          ...REPLY_SETTINGS,
+          notifyOnPriority: 'all',
+          ...(way === 'pull'
+            ? { syncPeers: `http://127.0.0.1:${peerPort}` }
+            : { httpEnabled: true, httpHost: '127.0.0.1', httpPort: port, httpToken: 's3cret' })
+        },
+        storage: { [STORAGE_KEY_NOTES]: stored as never },
+        results: { ...REPLY_RESULTS, 'notifications.show': { delivered: true } }
+      })
+      worker = await mountWorker(main, { host })
+      // Answered once the worker is up, its receiver included.
+      await worker.request('inbox.snapshot')
+      for (let round = 0; round < 3; round += 1) {
+        if (way === 'pull') await worker.request('inbox.sync')
+        else {
+          const res = await fetch(`http://127.0.0.1:${port}/sync`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', authorization: 'Bearer s3cret' },
+            body: state
+          })
+          assert.equal(res.status, 200)
+        }
+        const ids = ((await worker.request('inbox.snapshot')) as InboxSnapshot).notes.map((n) => n.id)
+        assert.deepEqual([ids.includes('fresh'), ids.includes('small')], [true, false])
+      }
+      assert.deepEqual(host.callsOf('notifications.show').map((c) => (c as { title: string }).title), ['Fresh'])
+    } finally {
+      await new Promise<void>((resolve) => peer.close(() => resolve()))
+    }
+  })
+}

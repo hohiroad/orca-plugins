@@ -60,6 +60,16 @@ import {
 } from '../src/core/reply.ts'
 import { clipboardCommands, writeClipboard } from '../src/ingestors/clipboard.ts'
 import { mergePeerState, recordDeletedIds } from '../src/core/sync-merge.ts'
+import {
+  deserializeGone,
+  fitNotes,
+  isCopyOfGoneNote,
+  isLineOfGoneNote,
+  jsonBytes,
+  lineMarks,
+  MAX_NOTES_BYTES,
+  rememberGone
+} from '../src/core/storage-budget.ts'
 import { parseSyncPeers } from '../src/ingestors/peer-sync.ts'
 import activate, { deactivate } from '../src/worker.ts'
 
@@ -2725,4 +2735,248 @@ test('an automatic alert a peer reopened for a new request is announced here too
 test('readAgentScreen: a framed menu is told apart by everything in its frame', () => {
   const asked = (plan) => readAgentScreen([RULE_40, plan, '', 'Shall I go on?', '', '❯ 1. Yes', '  2. No']).asked
   assert.notEqual(asked('Rename a file'), asked('Delete a table'))
+})
+
+function sizedNote(id, fields = {}) {
+  return {
+    id,
+    title: id,
+    body: 'x'.repeat(500),
+    level: 'info',
+    source: 'http',
+    tags: [],
+    pinned: false,
+    read: false,
+    archived: false,
+    createdAt: 1000,
+    updatedAt: 1000,
+    ...fields
+  }
+}
+
+test('notes that fit are left alone, up to the exact number of bytes, counted as UTF-8', () => {
+  const notes = [sizedNote('a', { read: true, body: '日本語'.repeat(100) }), sizedNote('b', { read: true })]
+  const size = Buffer.byteLength(JSON.stringify(notes), 'utf8')
+  assert.equal(fitNotes(notes, size), notes)
+  assert.equal(fitNotes(notes, size - 1).length, 1)
+})
+
+test('archived notes go first, then read ones by last change; unread and pinned notes stay', () => {
+  const notes = [
+    sizedNote('pinned', { pinned: true, read: true, archived: true, updatedAt: 1 }),
+    sizedNote('pinned-read', { pinned: true, read: true, updatedAt: 1 }),
+    sizedNote('unread', { updatedAt: 1 }),
+    sizedNote('unread-new', { updatedAt: 2 }),
+    sizedNote('read-new', { read: true, createdAt: 1, updatedAt: 9000 }),
+    sizedNote('read-old', { read: true, createdAt: 8000, updatedAt: 8000 }),
+    sizedNote('archived', { read: true, archived: true, updatedAt: 9999 })
+  ]
+  const all = notes.map((n) => n.id)
+  const ids = (maxBytes, maxStored) => fitNotes(notes, maxBytes, maxStored).map((n) => n.id)
+  const size = (keep) => jsonBytes(notes.slice(0, keep)) + 20
+  assert.deepEqual(ids(size(6)), all.slice(0, 6))
+  assert.deepEqual(ids(size(5)), all.slice(0, 5))
+  // Unread and pinned notes, and the read one changed last, stay as long as Orca takes them.
+  assert.deepEqual(ids(1), all.slice(0, 5))
+  assert.deepEqual(ids(1, size(4)), all.slice(0, 4))
+  assert.deepEqual(ids(1, size(3)), ['pinned', 'pinned-read', 'unread-new'])
+  // No room for the pinned notes and the newest one: nothing is lost, and saving fails.
+  assert.equal(fitNotes(notes, 1, size(2)), notes)
+})
+
+test('archived notes go oldest change first, and what Orca just takes stays', () => {
+  const archived = (id, updatedAt) => sizedNote(id, { read: true, archived: true, updatedAt })
+  const notes = [archived('new', 3000), archived('old', 1000), archived('mid', 2000)]
+  assert.deepEqual(fitNotes(notes, jsonBytes(notes) - 1).map((n) => n.id), ['new', 'mid'])
+  const replies = [1, 2].map((at) => ({ id: `r${at}`, from: 'ai', at, text: 'x' }))
+  const unread = [sizedNote('a', { replies }), sizedNote('b', { replies, updatedAt: 2 })]
+  assert.equal(fitNotes(unread, 1, jsonBytes(unread)).flatMap((n) => n.replies).length, 4)
+  assert.equal(fitNotes(unread, 1, jsonBytes(unread) - 1).flatMap((n) => n.replies).length, 3)
+  const plain = [sizedNote('a'), sizedNote('b', { updatedAt: 2 })]
+  assert.equal(fitNotes(plain, 1, jsonBytes(plain)).length, 2)
+})
+
+test('when unread notes alone are too much, the longest thread loses its oldest answers before any note goes', () => {
+  const replies = Array.from({ length: 8 }, (_, i) => ({ id: `r${i}`, from: 'ai', at: 1000 + i, text: 'y'.repeat(400) }))
+  const notes = [sizedNote('quiet', { replies: replies.slice(0, 2) }), sizedNote('talk', { replies }), sizedNote('calm', { replies: replies.slice(0, 2) })]
+  const fitted = fitNotes(notes, 1, jsonBytes(notes) - 500)
+  assert.deepEqual(fitted.map((n) => n.id), ['quiet', 'talk', 'calm'])
+  assert.deepEqual(fitted[1].replies.map((r) => r.id), ['r4', 'r5', 'r6', 'r7'])
+  assert.deepEqual([fitted[0].replies.length, fitted[2].replies.length], [2, 2])
+  assert.ok(jsonBytes(fitted) <= jsonBytes(notes) - 500)
+
+  // A peer that still holds the whole thread does not bring the dropped answers back.
+  const merged = mergePeerState({ notes: fitted, deleted: {} }, { notes, deleted: {} }, 20, 3000)
+  assert.deepEqual(merged.notes.find((n) => n.id === 'talk').replies.map((r) => r.id), ['r4', 'r5', 'r6', 'r7'])
+})
+
+test('a peer that holds more than fits here does not change this side on every sync', () => {
+  const big = (id, updatedAt) => sizedNote(id, { read: true, body: 'x'.repeat(3900), createdAt: updatedAt, updatedAt })
+  const local = Array.from({ length: 50 }, (_, i) => big(`here${i}`, 5000 + i))
+  const remote = Array.from({ length: 50 }, (_, i) => big(`there${i}`, 1000 + i))
+  const first = mergePeerState({ notes: local, deleted: {} }, { notes: remote, deleted: {} }, 1000, 9000)
+  assert.ok(jsonBytes(first.notes) <= MAX_NOTES_BYTES)
+  assert.equal(first.notes.filter((n) => n.id.startsWith('here')).length, 50)
+  assert.equal(first.changed, true)
+  assert.equal(mergePeerState({ notes: first.notes, deleted: {} }, { notes: remote, deleted: {} }, 1000, 9000).changed, false)
+})
+
+test('an old line of a note that left is known by id or key, until a later one is sent', () => {
+  const left = sizedNote('n1', { dedupeKey: 'deploy', source: 'file', lastSentAt: 5000 })
+  const stays = sizedNote('n2', { dedupeKey: 'other', source: 'file', lastSentAt: 5000 })
+  const none = {}
+  assert.equal(rememberGone(none, [stays], [stays], new Map()), none)
+  const gone = deserializeGone(JSON.parse(JSON.stringify(rememberGone(none, [left, stays], [stays], new Map()))))
+
+  const line = (fields) => ({ title: 'Deploy', source: 'file', ...fields })
+  const isGone = (fields, notes = [stays]) => isLineOfGoneNote(line(fields), notes, gone)
+  assert.equal(isGone({ dedupeKey: 'deploy', createdAt: 5000 }), true)
+  assert.equal(isGone({ id: 'n1', createdAt: 4000 }), true)
+  assert.equal(isGone({ dedupeKey: 'deploy', createdAt: 5000.5 }), true)
+  assert.equal(isGone({ dedupeKey: 'deploy', createdAt: 5001 }), false)
+  assert.equal(isGone({ dedupeKey: 'other', createdAt: 5000 }), false)
+  assert.equal(isGone({ dedupeKey: 'deploy', createdAt: 5000, source: 'http' }), false)
+  assert.equal(isGone({ dedupeKey: 'deploy', createdAt: 5000 }, [left]), false)
+  assert.equal(isGone({ id: 'n1', createdAt: 5000 }, [left]), false)
+})
+
+test('a line without a send time is known by its whole content', () => {
+  const line = { dedupeKey: 'deploy', title: 'Deploy', body: 'first', level: 'warn', source: 'marker' }
+  const note = sizedNote('n1', { dedupeKey: 'deploy', source: 'http' })
+  const gone = rememberGone({}, [note], [], new Map([['n1', new Map(lineMarks(line))]]))
+  assert.equal(isLineOfGoneNote(line, [], gone), true)
+  assert.equal(isLineOfGoneNote({ ...line, body: 'second' }, [], gone), false)
+  assert.equal(isLineOfGoneNote({ ...line, level: 'blocker' }, [], gone), false)
+  // Its receiver's clock says nothing about the sender's, so a line with a time is news.
+  assert.equal(isLineOfGoneNote({ ...line, createdAt: 1 }, [], gone), false)
+})
+
+test('every line of two full inbox files is known after its note left, and the record stays storable', () => {
+  const at = 1766500000000
+  const line = (i) => ({ title: `Build ${i}`, dedupeKey: `build-${i}`, source: 'file', level: 'warn', createdAt: at + i })
+  // Notes leave one by one, each with an id made up here, and with the line as it was read.
+  const left = Array.from({ length: 5001 }, (_, i) =>
+    sizedNote(`note_${i.toString(36)}_abc`, { title: `Build ${i}`, dedupeKey: `build-${i}`, source: 'file', lastSentAt: at + i })
+  )
+  const linesOf = new Map(left.map((n, i) => [n.id, new Map(lineMarks(line(i)))]))
+  const gone = rememberGone(rememberGone({}, left.slice(0, 2500), [], linesOf), left.slice(2500), [], linesOf)
+  const known = left.filter((_, i) => isLineOfGoneNote(line(i), [], gone)).length
+  assert.equal(known, 5000)
+  assert.equal(isLineOfGoneNote(line(0), [], gone), false)
+  assert.equal(isCopyOfGoneNote(left[4400], gone), true)
+  assert.ok(jsonBytes(gone) < 262144)
+  // The longest marks there can be.
+  const full = (kind, n) => Array.from({ length: n }, (_, i) => [`${kind}:1z141z3.${String(i).padStart(7, '0')}`, 1.7e20])
+  assert.ok(jsonBytes(deserializeGone(Object.fromEntries([...full('k', 9000), ...full('t', 9000)]))) < 262144)
+  // Only as many marks of a peer's copies, so that they do not push out lines.
+  for (const kind of ['n', 'm', 't', 'p']) {
+    assert.equal(Object.keys(deserializeGone(Object.fromEntries(full(kind, 2001)))).length, 2000)
+  }
+  assert.deepEqual(deserializeGone({ a: 1, b: 'x', c: null }), { a: 1 })
+  assert.deepEqual(deserializeGone([1]), {})
+})
+
+test('a peer that reads a line without a time only later does not bring its removed note back', () => {
+  for (const source of ['file', 'marker', 'http']) {
+    const copy = (fields) => sizedNote('there', { dedupeKey: 'deploy', title: 'Deploy', source, updatedAt: 6000, ...fields })
+    const gone = rememberGone({}, [copy({ id: 'here', read: true, updatedAt: 5000 })], [], new Map())
+    // A posted note has no line to read again: it was posted once more.
+    assert.equal(isCopyOfGoneNote(copy({}), gone), source !== 'http')
+    assert.equal(isCopyOfGoneNote(copy({ updatedAt: 4000 }), gone), true)
+    assert.equal(isCopyOfGoneNote(copy({ body: 'more' }), gone), false)
+    assert.equal(isCopyOfGoneNote(copy({ pinned: true }), gone), false)
+    assert.equal(isCopyOfGoneNote(copy({ replies: [{ id: 'r', from: 'ai', at: 5500, text: 'hi' }] }), gone), false)
+  }
+})
+
+test('a pin and replies a note had when it left are no change on the peer, new ones are', () => {
+  const reply = (id, at) => ({ id, from: 'ai', at, text: 'hi' })
+  for (const lastSentAt of [1000, undefined]) {
+    const copy = (fields) =>
+      sizedNote('there', { dedupeKey: 'deploy', title: 'Deploy', source: 'file', lastSentAt, updatedAt: 6000, ...fields })
+    const gone = (fields) => rememberGone({}, [copy({ id: 'here', updatedAt: 5000, ...fields })], [], new Map())
+    const answered = gone({ replies: [reply('r1', 1500), reply('r2', 2000)] })
+    assert.equal(isCopyOfGoneNote(copy({ replies: [reply('r1', 1500), reply('r2', 2000)] }), answered), true)
+    assert.equal(isCopyOfGoneNote(copy({ replies: [reply('r1', 1500)] }), answered), true)
+    assert.equal(isCopyOfGoneNote(copy({ replies: [reply('r2', 2000), reply('r3', 2001)] }), answered), false)
+    assert.equal(isCopyOfGoneNote(copy({ pinned: true }), answered), false)
+    const pinned = gone({ pinned: true })
+    assert.equal(isCopyOfGoneNote(copy({ pinned: true }), pinned), true)
+    assert.equal(isCopyOfGoneNote(copy({}), pinned), true)
+    assert.equal(isCopyOfGoneNote(copy({ pinned: true, replies: [reply('r1', 1500)] }), pinned), false)
+  }
+})
+
+test('an id that a line brought is known after a restart, also next to a key', () => {
+  const gone = rememberGone({}, [sizedNote('job-1', { dedupeKey: 'deploy', source: 'file', lastSentAt: 1000 })], [], new Map())
+  assert.equal(isLineOfGoneNote({ title: 'x', id: 'job-1', source: 'file', createdAt: 1000 }, [], gone), true)
+  const keyless = rememberGone({}, [sizedNote('note_ab_cd', { source: 'file', lastSentAt: 1000 })], [], new Map())
+  assert.equal(isLineOfGoneNote({ title: 'x', id: 'note_ab_cd', source: 'file', createdAt: 1000 }, [], keyless), true)
+})
+
+test('a gone line keeps its newest time, and moves to the end of the record', () => {
+  const note = (id, lastSentAt) => sizedNote(id, { source: 'file', lastSentAt })
+  const first = rememberGone({}, [note('a', 5000), note('b', 5000)], [], new Map())
+  const again = rememberGone(first, [note('a', 3000)], [], new Map())
+  const keys = Object.keys(first)
+  assert.deepEqual(Object.values(first), [5000, 5000, 1000, 0, 1000, 0])
+  // Lines first, then what tells a peer's copy.
+  assert.deepEqual(Object.keys(again), [1, 0, 4, 5, 2, 3].map((i) => keys[i]))
+  assert.equal(again[keys[0]], 5000)
+})
+
+test('answers cut from a thread for space stay out when their lines are read again, however many', () => {
+  const now = 2_000_000
+  const lines = Array.from({ length: 450 }, (_, i) => ({ id: `r${i}`, noteId: 'talk', text: 'y'.repeat(400), at: 1_000_000 + i, source: 'file' }))
+  const readAll = (notes) => lines.reduce((acc, line) => applyAiReply(acc, line, now).notes, notes)
+  const [cut] = fitNotes(readAll([sizedNote('talk')]), 1, 15_000)
+  assert.equal(cut.replies.length, 13)
+  const seen = [{ ...cut, read: true }]
+  assert.deepEqual(readAll(seen), seen)
+  assert.equal(applyAiReply(seen, { ...lines[0], id: 'new', at: 1_500_000 }, now).result.outcome, 'added')
+})
+
+test('a new answer dated before the only entry a cut thread keeps still arrives', () => {
+  const replies = Array.from({ length: 8 }, (_, i) => ({ id: `r${i}`, from: 'user', at: 1000 + i, text: 'y'.repeat(400) }))
+  const cut = fitNotes([sizedNote('talk', { read: true, pinned: true, replies })], 1, 1500)
+  assert.equal(cut[0].replies.length, 1)
+  const res = applyAiReply(cut, { id: 'late', noteId: 'talk', text: 'answer', at: 900, source: 'file' }, 9000)
+  assert.equal(res.result.outcome, 'added')
+  assert.equal(res.notes[0].read, false)
+})
+
+test('a peer does not bring back a note that left, unless it changed there later', () => {
+  const here = sizedNote('n1', { read: true, updatedAt: 5000 })
+  const gone = rememberGone({}, [here], [], new Map())
+  const merge = (updatedAt) => mergePeerState({ notes: [], deleted: {} }, { notes: [sizedNote('n1', { updatedAt })], deleted: {} }, 20, 9000, gone)
+  assert.deepEqual([merge(1000).changed, merge(1000).addedNotes, merge(5000).notes], [false, [], []])
+  assert.deepEqual(merge(5001).notes.map((n) => n.read), [false])
+})
+
+test('a peer that read the same line into a note with another id does not bring it back either', () => {
+  const here = sizedNote('here', { dedupeKey: 'deploy', title: 'Deploy', source: 'file', lastSentAt: 1000, read: true, updatedAt: 5000 })
+  const gone = rememberGone({}, [here], [], new Map())
+  const merge = (fields) =>
+    mergePeerState(
+      { notes: [], deleted: {} },
+      { notes: [sizedNote('there', { dedupeKey: 'deploy', title: 'Deploy', source: 'file', lastSentAt: 1000, updatedAt: 1200, ...fields })], deleted: {} },
+      20,
+      9000,
+      gone
+    ).addedNotes.length
+  assert.equal(merge({}), 0)
+  assert.equal(merge({ lastSentAt: undefined }), 0)
+  assert.equal(merge({ body: 'as it was before' }), 0)
+  // Read there only after the note left here.
+  assert.equal(merge({ updatedAt: 6000 }), 0)
+  assert.equal(merge({ updatedAt: 6000, body: 'more' }), 1)
+  assert.equal(merge({ updatedAt: 6000, pinned: true }), 1)
+  assert.equal(merge({ updatedAt: 6000, replies: [{ id: 'r', from: 'ai', at: 5500, text: 'hi' }] }), 1)
+  assert.equal(merge({ updatedAt: 6000, lastSentAt: undefined }), 1)
+  assert.equal(merge({ dedupeKey: 'other' }), 1)
+  // It took a line sent later, which this side has not seen.
+  assert.equal(merge({ lastSentAt: 1001 }), 1)
+  const posted = rememberGone({}, [sizedNote('there', { read: true, updatedAt: 5000 })], [], new Map())
+  assert.equal(isCopyOfGoneNote(sizedNote('there', { updatedAt: 1200 }), posted), true)
+  assert.equal(isCopyOfGoneNote(sizedNote('there', { updatedAt: 1200, lastSentAt: 1 }), posted), false)
 })

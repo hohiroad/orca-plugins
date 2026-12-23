@@ -1,5 +1,6 @@
 import type { InboxNote, NoteReply, PeerSyncPayload } from '../protocol.ts'
 import { deserializeNotes, pruneNotes } from './store.ts'
+import { fitNotes, isCopyOfGoneNote } from './storage-budget.ts'
 import { mergeThread, sameThread, withThread } from './reply.ts'
 
 const TOMBSTONE_TTL_MS = 14 * 24 * 60 * 60 * 1000
@@ -70,6 +71,8 @@ function pickNewerNote(a: InboxNote, b: InboxNote): InboxNote {
 
 export interface MergeSyncResult {
   notes: InboxNote[]
+  /** Those there was no room for, as merged: the peer's newer copy, not the one this side had. */
+  removedNotes: InboxNote[]
   deleted: Record<string, number>
   changed: boolean
   /** Notes new to this side, and automatic alerts the peer reopened for a new request. */
@@ -82,7 +85,8 @@ export function mergePeerState(
   local: PeerSyncPayload,
   remoteRaw: { notes?: unknown; deleted?: unknown },
   maxItems: number,
-  now = Date.now()
+  now = Date.now(),
+  gone: Readonly<Record<string, number>> = {}
 ): MergeSyncResult {
   const remoteNotes = deserializeNotes(remoteRaw.notes)
   const remoteDeleted = deserializeDeleted(remoteRaw.deleted, now)
@@ -123,6 +127,7 @@ export function mergePeerState(
 
     const existing = byId.get(targetId)
     if (!existing) {
+      if (isCopyOfGoneNote(rn, gone)) continue
       byId.set(rn.id, rn)
       if (rn.dedupeKey) idByDedupeKey.set(rn.dedupeKey, rn.id)
       addedNotes.push(rn)
@@ -139,7 +144,9 @@ export function mergePeerState(
     }
   }
 
-  const mergedNotes = pruneNotes([...byId.values()], maxItems)
+  // Fitted here too: a note this side has no room for must not count as a change on every sync.
+  const mergedNotes = fitNotes(pruneNotes([...byId.values()], maxItems))
+  const kept = new Set(mergedNotes.map((n) => n.id))
 
   // A new note already notifies on its own; only answers added to a note this side had count here.
   const addedReplies: { note: InboxNote; reply: NoteReply }[] = []
@@ -165,6 +172,7 @@ export function mergePeerState(
 
   return {
     notes: mergedNotes,
+    removedNotes: [...byId.values()].filter((n) => !kept.has(n.id)),
     deleted: cleanDeleted,
     changed: notesChanged || deletedChanged,
     addedNotes,

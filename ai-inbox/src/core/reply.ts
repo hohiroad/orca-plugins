@@ -475,10 +475,16 @@ export function applyAiReply(
   if (thread.some((r) => r.id === id) || prev.droppedReplies?.some((d) => d.id === id)) {
     return unchanged({ outcome: 'duplicate', noteId: prev.id, replyId: id })
   }
-  // A re-read line older than everything a full thread keeps was trimmed from it before; taking it
+  // A re-read line older than everything a full thread keeps was trimmed from it before, and so was one
+  // as old as the oldest dropped entry once that list is full and has forgotten older ones; taking it
   // again would mark the note unread on every poll. HTTP posts are never re-read, so they always land.
   const polled = input.source !== undefined && REPLAYED_SOURCES.has(input.source)
-  if (polled && sentAt !== null && thread.length >= MAX_REPLIES_PER_NOTE && sentAt <= thread[0].at) {
+  const dropped = prev.droppedReplies ?? []
+  const trimmedUpTo = Math.max(
+    thread.length >= MAX_REPLIES_PER_NOTE ? thread[0].at : 0,
+    dropped.length >= MAX_DROPPED_REPLY_IDS ? dropped[0].at : 0
+  )
+  if (polled && sentAt !== null && sentAt <= trimmedUpTo) {
     return unchanged({ outcome: 'duplicate', noteId: prev.id, replyId: id })
   }
 
