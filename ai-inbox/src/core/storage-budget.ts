@@ -6,8 +6,12 @@ import { createNoteFromInput, REPLAYED_SOURCES } from './store.ts'
 export const MAX_STORED_BYTES = 262144
 /** Old notes the user is done with go already here, some way below what Orca takes. */
 export const MAX_NOTES_BYTES = 240 * 1024
-/** More than the lines of a full inbox file, which is read up to 512 KB; at most about 190 KB. */
-const MAX_GONE_MARKS = 5000
+/**
+ * An inbox file is read up to 512 KB, about 2500 lines as orca-inbox-send writes them, and most take one
+ * mark. Both records together stay under what Orca takes for one value.
+ */
+const MAX_LINE_MARKS = 5000
+const MAX_COPY_MARKS = 2000
 
 const encoder = new TextEncoder()
 
@@ -32,8 +36,9 @@ function withShorterThread(note: InboxNote): InboxNote {
 
 /**
  * Makes the notes fit the storage. Over `maxBytes`, archived notes go first, then read ones, the least
- * recently changed first; the last one changed stays while Orca takes it. Only when unread and pinned notes alone are over `maxStored` are their longest threads halved,
- * again and again down to the last answer, and after that the oldest unread notes go. Pinned notes
+ * recently changed first; the last read one changed stays while Orca takes it. Only when unread and
+ * pinned notes alone are over `maxStored` are their longest threads halved, again and again down to the
+ * last answer, and after that the oldest unread notes go. Pinned notes
  * and the newest unread one always stay; if those are too much, nothing goes and saving fails, so that the
  * sender hears of it. Returns the same array when nothing goes.
  */
@@ -85,15 +90,19 @@ export function fitNotes(notes: InboxNote[], maxBytes = MAX_NOTES_BYTES, maxStor
   return notes.flatMap((n) => kept.get(n.id) ?? [])
 }
 
+/** One letter each, as thousands are stored. The first three tell a line, the others a peer's copy of a note. */
+const MARK_KINDS = { id: 'i', key: 'k', line: 'l', note: 'n', noteKey: 'm', noteText: 't' }
+const COPY_MARK = /^[nmt]:/
+
 /** Short stand-in for an id, a key or a whole line, which can be long. */
-function hashed(kind: 'id' | 'key' | 'line' | 'note' | 'note-key', value: string): string {
+function hashed(kind: keyof typeof MARK_KINDS, value: string): string {
   let a = 0x811c9dc5
   let b = 0x01000193
   for (let i = 0; i < value.length; i += 1) {
     a = Math.imul(a ^ value.charCodeAt(i), 0x01000193) >>> 0
     b = Math.imul(b ^ value.charCodeAt(i), 0x5bd1e995) >>> 0
   }
-  return `${kind}:${a.toString(36)}.${b.toString(36)}`
+  return `${MARK_KINDS[kind]}:${a.toString(36)}.${b.toString(36)}`
 }
 
 /** What tells a line of a file, SSH pull or terminal when it is read again, with its send time. */
@@ -118,7 +127,11 @@ function contentMark(note: InboxNote): [string, number] {
 
 /** The marks a note itself gives: those of its newest line, also when that was read before a restart. */
 function ownMarks(note: InboxNote): LineMarks {
-  if (note.lastSentAt !== undefined) return timedMarks(note.id, note.dedupeKey, note.lastSentAt)
+  if (note.lastSentAt !== undefined) {
+    // An id made up here is in no line, so the key alone tells it.
+    const madeUp = note.dedupeKey !== undefined && /^note_[a-z0-9]+_[a-z0-9]+$/.test(note.id)
+    return timedMarks(madeUp ? undefined : note.id, note.dedupeKey, note.lastSentAt)
+  }
   return REPLAYED_SOURCES.has(note.source) ? [contentMark(note)] : []
 }
 
@@ -131,17 +144,19 @@ function timedMarks(id: string | undefined, dedupeKey: string | undefined, sentA
 
 export function deserializeGone(raw: unknown): Record<string, number> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
-  return Object.fromEntries(
-    Object.entries(raw as Record<string, unknown>)
-      .filter((e): e is [string, number] => typeof e[1] === 'number' && Number.isFinite(e[1]))
-      .slice(-MAX_GONE_MARKS)
+  const marks = Object.entries(raw as Record<string, unknown>).filter(
+    (e): e is [string, number] => typeof e[1] === 'number' && Number.isFinite(e[1])
   )
+  return Object.fromEntries([
+    ...marks.filter(([mark]) => !COPY_MARK.test(mark)).slice(-MAX_LINE_MARKS),
+    ...marks.filter(([mark]) => COPY_MARK.test(mark)).slice(-MAX_COPY_MARKS)
+  ])
 }
 
 /**
  * Remembers the lines of the notes of `before` that are not in `after`: every line in `linesOf`, as
- * lines with other keys may have gone into one note, and the note's own. Also when the note last changed. Returns the same
- * record when none left. The newest marks come last and stay longest.
+ * lines with other keys may have gone into one note, and the note's own. Also when the note last
+ * changed. Returns the same record when none left. The newest marks come last and stay longest.
  */
 export function rememberGone(
   gone: Record<string, number>,
@@ -152,7 +167,7 @@ export function rememberGone(
   const ids = new Set(after.map((n) => n.id))
   const marks = before
     .filter((n) => !ids.has(n.id))
-    .flatMap((n): LineMarks => [...(linesOf.get(n.id) ?? []), ...ownMarks(n), ...copyMarks(n)])
+    .flatMap((n): LineMarks => [...(linesOf.get(n.id) ?? []), ...ownMarks(n), ...copyMarks(n), [textMark(n), n.updatedAt]])
   if (marks.length === 0) return gone
   const next = new Map(Object.entries(gone))
   for (const [mark, sentAt] of marks) {
@@ -177,11 +192,15 @@ export function isLineOfGoneNote(
   return !notes.some((n) => n.id === note?.id || (n.dedupeKey !== undefined && n.dedupeKey === note?.dedupeKey))
 }
 
+function textMark(note: InboxNote): string {
+  return hashed('noteText', JSON.stringify([note.dedupeKey ?? note.id, note.title, note.body, note.level]))
+}
+
 /** By key as well: two machines that read the same line each give their note an id of its own. */
 function copyMarks(note: InboxNote): LineMarks {
   return [
     [hashed('note', note.id), note.updatedAt],
-    ...(note.dedupeKey === undefined ? [] : [[hashed('note-key', note.dedupeKey), note.updatedAt] as [string, number]])
+    ...(note.dedupeKey === undefined ? [] : [[hashed('noteKey', note.dedupeKey), note.updatedAt] as [string, number]])
   ]
 }
 
@@ -190,9 +209,12 @@ function copyMarks(note: InboxNote): LineMarks {
  * a line sent later than any known here is news, whenever the note here last changed.
  */
 export function isCopyOfGoneNote(note: InboxNote, gone: Readonly<Record<string, number>>): boolean {
-  if (!copyMarks(note).some(([mark, at]) => Object.hasOwn(gone, mark) && at <= gone[mark])) return false
+  const old = copyMarks(note).some(([mark, at]) => Object.hasOwn(gone, mark) && at <= gone[mark])
   const sentAt = note.lastSentAt
-  if (sentAt === undefined) return true
+  if (sentAt === undefined) return old
+  // The peer may have read the same line only later, even after the note left here.
+  const untouched = Object.hasOwn(gone, textMark(note)) && !note.pinned && !note.replies?.length
+  if (!old && !untouched) return false
   const known = timedMarks(note.id, note.dedupeKey, sentAt).flatMap(([mark]) => (Object.hasOwn(gone, mark) ? [gone[mark]] : []))
   return sentAt <= Math.max(...known)
 }
