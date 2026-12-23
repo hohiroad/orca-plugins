@@ -264,7 +264,8 @@ function findMatchingNoteIndex(
   )
   if (exactIdx >= 0) return exactIdx
 
-  if (candidate.source === 'manual') return -1
+  // Two agents of one workspace can wait with the same title; each alert belongs to its own terminal.
+  if (candidate.source === 'manual' || candidate.source === 'agent-event') return -1
   const normTitle = normalizeTextForDedupe(candidate.title)
   if (!normTitle) return -1
 
@@ -397,6 +398,8 @@ export function upsertNote(
       tags: candidate.tags.length > 0 ? candidate.tags : prev.tags,
       read: reopen ? false : prev.read || applySenderRead,
       archived: reopen ? false : prev.archived,
+      // An agent that stops again is news of now, not of the first time it stopped.
+      createdAt: reopen && candidate.source === 'agent-event' ? candidate.createdAt : prev.createdAt,
       updatedAt: now
     }
     if (lastSentAt !== undefined) merged.lastSentAt = lastSentAt

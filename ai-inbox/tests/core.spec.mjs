@@ -25,8 +25,7 @@ import {
   extractTerminalRecords,
   parseJsonlNotes,
   parseJsonlRecords,
-  parseRawNoteObject,
-  summarizeTerminalTail
+  parseRawNoteObject
 } from '../src/core/parser.ts'
 import { enrichNoteWithWorkspace, matchWorkspace } from '../src/core/workspace-match.ts'
 import { isLoopbackHost, MAX_SYNC_BODY_BYTES, startHttpReceiver } from '../src/ingestors/http-server.ts'
@@ -250,10 +249,6 @@ test('parser: parses JSONL, extracts terminal markers, and summarizes terminal t
   assert.equal(markers[0].title, 'API breaking change')
   assert.equal(markers[0].filePath, 'src/routes.ts')
   assert.equal(markers[0].terminalId, 'term_1')
-
-  const tail = summarizeTerminalTail(termLines)
-  assert.ok(tail.includes('Error: waiting on confirmation'))
-  assert.ok(!tail.includes('[[ORCA_NOTE:'))
 })
 
 test('workspace-match: matches remote notes by nested path, host, and branch', () => {
@@ -755,7 +750,9 @@ test('worker integration: end-to-end event capture, HTTP push, jump, and status 
           return {
             lines: [
               '[[ORCA_NOTE:{"title":"Marker Note","body":"Found in terminal","level":"info"}]]',
-              'Need permission for deploy script'
+              'Would you like to run the following command?',
+              '$ ./deploy.sh',
+              '› 1. Yes, proceed (y)'
             ],
             truncated: false
           }

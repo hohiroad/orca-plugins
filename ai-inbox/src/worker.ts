@@ -34,7 +34,8 @@ import {
   mergePeerState,
   recordDeletedIds
 } from './core/sync-merge.ts'
-import { extractTerminalRecords, summarizeTerminalTail, type ParsedRecords } from './core/parser.ts'
+import { agentKindOf, describeAlert, readAgentScreen, type AgentKind, type AgentNeed } from './core/agent-alert.ts'
+import { extractTerminalRecords, type ParsedRecords } from './core/parser.ts'
 import {
   enrichNoteWithWorkspace,
   formatHostLabel,
@@ -157,6 +158,11 @@ function coerceSettings(raw: Record<string, unknown> | undefined): PluginSetting
   }
 }
 
+/** How long an agent may look busy or signing in, while Orca says it waits, before its screen is read again. */
+const AGENT_RECHECK_MS = 45_000
+/** The same request seen again this soon is the state going back and forth, not a new request. */
+const AGENT_FLAP_MS = 2 * 60 * 1000
+
 export default function activate(orca: OrcaWorkerApi): void {
   let notes: InboxNote[] = []
   let deleted: Record<string, number> = {}
@@ -184,7 +190,13 @@ export default function activate(orca: OrcaWorkerApi): void {
     localWorkspaceCount: 0
   }
 
-  const lastAgentState = new Map<string, string>()
+  /** One stay of an agent in one state, with what was already told about it. */
+  interface AgentRun {
+    state: string
+    told?: string
+    recheck?: ReturnType<typeof setTimeout>
+  }
+  const agentRuns = new Map<string, AgentRun>()
   let lastPairedDiscoveryError: string | null = null
 
   function buildSnapshot(): InboxSnapshot {
@@ -411,6 +423,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
     for (const raw of inputs) {
       const enriched = enrichNoteWithWorkspace(raw, workspaces)
+      const before = notes
       const res = upsertNote(notes, enriched, settings.maxItems)
       notes = res.notes
       if (res.updated) bookkept = true
@@ -425,6 +438,14 @@ export default function activate(orca: OrcaWorkerApi): void {
         newlyAdded.push(res.added)
       } else if (res.outcome === 'updated') {
         updatedCount += 1
+        // An agent's alert reuses its note, so a new stop is announced from the note it reopened.
+        if (enriched.source === 'agent-event' && enriched.reopen) {
+          const prev = before.find((n) => n.id === res.existingId)
+          const next = notes.find((n) => n.id === res.existingId)
+          if (next && (!prev || prev.read || prev.archived || prev.title !== next.title || prev.body !== next.body)) {
+            newlyAdded.push(next)
+          }
+        }
       } else if (res.outcome === 'deduplicated') {
         deduplicatedCount += 1
       } else if (res.outcome === 'suppressed_read' || res.outcome === 'suppressed_archived') {
@@ -654,66 +675,77 @@ export default function activate(orca: OrcaWorkerApi): void {
     syncStatus.peerCount = parseSyncPeers(settings.syncPeers).length
   }
 
-  orca.events.on('agent.status.changed', async (event) => {
-    const key = event.terminalId ?? event.paneKey
-    const prevState = lastAgentState.get(key)
-    lastAgentState.set(key, event.state)
+  type AgentStatusEvent = Parameters<Parameters<typeof orca.events.on<'agent.status.changed'>>[1]>[0]
 
-    if (workspaces.length === 0) await refreshWorkspaces()
+  function matchEventWorkspace(event: AgentStatusEvent): { wsId?: string; matchedWs: WorkspaceEntry | null } {
     const wsId = event.workspaceListId ?? event.workspaceId ?? undefined
-    const matchedWs = wsId ? workspaces.find((w) => w.id === wsId) ?? null : null
+    return { wsId, matchedWs: wsId ? (workspaces.find((w) => w.id === wsId) ?? null) : null }
+  }
 
-    let tailSnippet = ''
-    if (event.terminalId && (event.state === 'blocked' || event.state === 'waiting' || event.state === 'done')) {
+  /** The newest lines of the agent's terminal, or null when they cannot be read. */
+  async function readAgentTerminal(terminalId: string | undefined): Promise<string[] | null> {
+    if (!terminalId) return null
+    try {
+      const res = (await orca.host.call('terminal.read', { terminalId, maxLines: 120 })) as { lines?: string[] }
+      return Array.isArray(res?.lines) ? res.lines : null
+    } catch {
+      // Terminal read may be unavailable or denied
+      return null
+    }
+  }
+
+  async function findAgentKind(
+    terminalId: string | undefined,
+    workspaceId: string | undefined,
+    lines: readonly string[]
+  ): Promise<AgentKind | undefined> {
+    if (terminalId && workspaceId) {
       try {
-        const res = (await orca.host.call('terminal.read', {
-          terminalId: event.terminalId,
-          maxLines: 120
-        })) as { lines?: string[] }
-        const lines = Array.isArray(res?.lines) ? res.lines : []
-        if (settings.scanTerminalMarkers) {
-          const markers = extractTerminalRecords(lines, {
-            terminalId: event.terminalId,
-            workspaceId: matchedWs?.id ?? wsId,
-            workspaceName: matchedWs?.name,
-            workspacePath: matchedWs?.path,
-            branch: matchedWs?.branch ?? undefined,
-            hostId: matchedWs?.hostId ?? undefined,
-            hostLabel: formatHostLabel(matchedWs?.hostId)
-          })
-          if (markers.notes.length > 0) await ingestNotes(markers.notes)
-          if (markers.replies.length > 0) await ingestReplies(markers.replies)
+        const res = (await orca.host.call('agents.list', { workspaceId })) as {
+          agents?: { terminalId: string | null; agent?: string | null }[]
         }
-        tailSnippet = summarizeTerminalTail(lines)
+        const listed = agentKindOf(res?.agents?.find((a) => a.terminalId === terminalId)?.agent)
+        if (listed) return listed
       } catch {
-        // Terminal read may be unavailable or denied
+        // The screen may still tell which agent it is.
       }
     }
+    return agentKindOf(null, lines)
+  }
 
-    const shouldCaptureBlocked =
-      settings.autoCaptureAgentAlerts && (event.state === 'blocked' || event.state === 'waiting')
-    const shouldCaptureDone = settings.captureDoneAlerts && event.state === 'done'
+  async function raiseAgentAlert(
+    event: AgentStatusEvent,
+    run: AgentRun,
+    need: AgentNeed | { kind: 'login' } | { kind: 'done' },
+    lines: readonly string[]
+  ): Promise<void> {
+    if (event.state === 'working') return
+    const key = event.terminalId ?? event.paneKey
+    const { wsId, matchedWs } = matchEventWorkspace(event)
+    const agent = await findAgentKind(event.terminalId, wsId, lines)
+    // The agent went on while its screen was read: nobody has to answer any more.
+    if (need.kind !== 'done' && agentRuns.get(key) !== run) return
 
-    if ((!shouldCaptureBlocked && !shouldCaptureDone) || prevState === event.state) {
-      return
-    }
+    const text = describeAlert(need, { title: event.title, workspaceName: matchedWs?.name, agent }, event.state)
+    // One stay in a state is told once, however often Orca reports it or the screen is read again.
+    const told = `${text.title}\n${text.body}`
+    if (run.told === told) return
+    run.told = told
 
-    const agentName = event.title?.trim() || 'Agent'
-    const wsLabel = matchedWs?.name ?? wsId ?? 'workspace'
-    const level = event.state === 'blocked' ? 'blocker' : event.state === 'waiting' ? 'warn' : 'done'
-    const stateLabel =
-      event.state === 'blocked'
-        ? 'Approval / input required'
-        : event.state === 'waiting'
-          ? 'Waiting for you'
-          : 'Task finished'
-
+    const now = Date.now()
+    const dedupeKey = `agent:${key}:${event.state}`
+    const prev = notes.find((n) => n.dedupeKey === dedupeKey)
+    const flapped =
+      need.kind !== 'done' &&
+      prev !== undefined &&
+      prev.title === text.title &&
+      prev.body === text.body &&
+      now - prev.updatedAt < AGENT_FLAP_MS
     await ingestNotes([
       {
-        dedupeKey: `agent:${key}:${event.state}:${event.receivedAt}`,
-        title: `${agentName}: ${stateLabel}`,
-        body: tailSnippet || `Agent transitioned to "${event.state}" in ${wsLabel}.`,
-        level,
+        ...text,
+        dedupeKey,
+        reopen: !flapped,
         source: 'agent-event',
         hostId: matchedWs?.hostId ?? undefined,
         hostLabel: formatHostLabel(matchedWs?.hostId),
@@ -722,11 +754,72 @@ export default function activate(orca: OrcaWorkerApi): void {
         workspacePath: matchedWs?.path,
         branch: matchedWs?.branch ?? undefined,
         terminalId: event.terminalId,
-        agent: agentName,
+        agent: event.title?.trim() || agent || 'Agent',
         tags: [event.state],
-        createdAt: event.receivedAt || Date.now()
+        createdAt: now
       }
     ])
+  }
+
+  async function alertFromScreen(event: AgentStatusEvent, run: AgentRun, lines: string[] | null, again: boolean): Promise<void> {
+    const key = event.terminalId ?? event.paneKey
+    if (disposed || !settings.autoCaptureAgentAlerts || agentRuns.get(key) !== run) return
+    // Without a screen nothing can be told apart, and a stopped agent must not go unnoticed.
+    const reading = lines ? readAgentScreen(lines) : ({ kind: 'choice' } as const)
+    if (reading.kind === 'working' || reading.kind === 'unknown' || reading.kind === 'signing-in') {
+      if (again) {
+        if (reading.kind === 'signing-in') await raiseAgentAlert(event, run, { kind: 'login' }, lines ?? [])
+        return
+      }
+      // Signing in usually passes by itself, and a question can be drawn after its event: look once more.
+      clearTimeout(run.recheck)
+      run.recheck = setTimeout(() => {
+        void (async () => {
+          const later = await readAgentTerminal(event.terminalId)
+          if (later) await alertFromScreen(event, run, later, true)
+        })().catch((err) => orca.log(`Agent alert failed: ${err instanceof Error ? err.message : String(err)}`))
+      }, AGENT_RECHECK_MS)
+      return
+    }
+    clearTimeout(run.recheck)
+    await raiseAgentAlert(event, run, reading, lines ?? [])
+  }
+
+  orca.events.on('agent.status.changed', async (event) => {
+    const key = event.terminalId ?? event.paneKey
+    let run = agentRuns.get(key)
+    const entered = run?.state !== event.state
+    if (!run || entered) {
+      clearTimeout(run?.recheck)
+      run = { state: event.state }
+      agentRuns.set(key, run)
+    }
+    // An event can start the worker; the stored notes must be there before one is added or reopened.
+    await readyPromise
+    if (event.state === 'working') return
+
+    if (workspaces.length === 0) await refreshWorkspaces()
+    const { wsId, matchedWs } = matchEventWorkspace(event)
+    const lines = await readAgentTerminal(event.terminalId)
+    if (lines && settings.scanTerminalMarkers) {
+      const markers = extractTerminalRecords(lines, {
+        terminalId: event.terminalId,
+        workspaceId: matchedWs?.id ?? wsId,
+        workspaceName: matchedWs?.name,
+        workspacePath: matchedWs?.path,
+        branch: matchedWs?.branch ?? undefined,
+        hostId: matchedWs?.hostId ?? undefined,
+        hostLabel: formatHostLabel(matchedWs?.hostId)
+      })
+      if (markers.notes.length > 0) await ingestNotes(markers.notes)
+      if (markers.replies.length > 0) await ingestReplies(markers.replies)
+    }
+
+    if (event.state === 'done') {
+      if (settings.captureDoneAlerts && entered) await raiseAgentAlert(event, run, { kind: 'done' }, lines ?? [])
+      return
+    }
+    await alertFromScreen(event, run, lines, false)
   })
 
   orca.events.on('workspace.changed', async () => {
@@ -1216,6 +1309,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (stopFileWatcher) stopFileWatcher()
       if (pollTimer) clearInterval(pollTimer)
       if (peerPushTimer) clearTimeout(peerPushTimer)
+      for (const run of agentRuns.values()) clearTimeout(run.recheck)
       if (httpReceiver) await httpReceiver.close()
     }
   }
