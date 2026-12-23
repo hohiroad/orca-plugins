@@ -33,7 +33,7 @@ const MAX_TARGET_LEN = 160
 const DRAWING = /[\u2500-\u259f\u2800-\u28ff\u23bf]/g
 const RULE = /^\s*[\u2500-\u259f]{3,}/
 
-const HINT = /^(?:tip:|[↑↓]|(?:esc|enter|tab|ctrl\+\w|shift\+tab|press enter|\? for)\b)/i
+const HINT = /^\(?(?:tip:|[↑↓]|(?:esc|enter|tab|ctrl\+\w|shift\+tab|press enter|\? for)\b)/i
 const PERMISSION =
   /^(?:allow access to this (?:file|folder|directory)|do you want to (?:proceed|(?:make|create|overwrite|edit|write|delete)\b.*|allow claude to fetch this content)|would you like to (?:run the following command|make the following edits?))\?/i
 const LIMIT_NOTICE = /^\W*you(?:['’]ve| have) (?:hit|reached) your ([\w-]+ )?limit\b/i
@@ -50,6 +50,8 @@ const WORKING = /\bworking \(|\besc to interrupt\b/i
 /** One option of a numbered menu; the sign marks where the cursor is. */
 const OPTION = /^[❯›>]?\s*\d+\.\s/
 const OPTION_AT_CURSOR = /^[❯›>]\s*\d+\.\s/
+/** The mark Claude Code and Codex put before what they say or do. */
+const REPLY = /^[⏺●•]\s/
 const FIRST_OPTION = /^[❯›>]?\s*1\.\s/
 /** The input box: a prompt sign with nothing after it, or with text that is not a numbered option. */
 const INPUT_BOX = /^[❯›>](?:\s*$|\s+(?!\d+\.\s))/
@@ -120,9 +122,10 @@ function pathUnder(block: readonly Row[]): string | undefined {
  * from the description below the command. "…" says that the terminal shows more.
  */
 function commandRows(rows: readonly Row[]): string | undefined {
-  const texts = rows.filter((row) => row.text && !row.rule && !APPROVAL_NOTE.test(row.text)).map((row) => row.text)
+  const shown = rows.filter((row) => row.text && !row.rule && !APPROVAL_NOTE.test(row.text)).map((row) => row.text)
+  const texts = shown.filter((text) => !HINT.test(text)).slice(0, 2)
   if (texts.length === 0) return undefined
-  return texts.slice(0, 2).join(' ⏎ ') + (texts.length > 2 ? '…' : '')
+  return texts.join(' ⏎ ') + (shown.length > texts.length ? '…' : '')
 }
 
 /** The dialog above a question: its heading, and what it names under the heading. */
@@ -175,6 +178,18 @@ function askedAt(rows: readonly Row[], from: number, to: number): string {
     .join('\n')
 }
 
+/**
+ * The first row of the question above `at`: up to the line that frames it or, without one, the nearest
+ * paragraph. Rows further up are not a part of it and can change while it stands.
+ */
+function questionTop(rows: readonly Row[], at: number): number {
+  for (let i = at - 1; i >= 0 && i >= at - MENU_ROWS; i -= 1) if (rows[i].rule) return i
+  let top = at
+  while (top > 0 && !rows[top - 1].text) top -= 1
+  while (top > 0 && rows[top - 1].text) top -= 1
+  return top
+}
+
 function readPermission(rows: readonly Row[], at: number): ScreenReading {
   const question = PERMISSION.exec(rows[at].text)?.[0] ?? ''
   const sameRow = FIRST_OPTION.test(rows[at].text.slice(question.length).trim())
@@ -187,16 +202,17 @@ function readPermission(rows: readonly Row[], at: number): ScreenReading {
   if (inputBoxBelow(rows, lastOption)) return { kind: 'unknown' }
 
   const dialog = dialogAbove(rows, at)
-  const codexCommand = /^would you like to run/i.test(question)
-  // Only the dialog itself: what runs above it can change while the question stands.
-  const asked = askedAt(rows, dialog?.top ?? (codexCommand ? at : at - MENU_ROWS), lastOption)
-  const need = (action: string, target?: string): ScreenReading => {
+  const need = (action: string, target?: string, from = dialog?.top ?? questionTop(rows, at)): ScreenReading => {
     const cleaned = cleanTarget(target)
-    return { kind: 'permission', action, ...(cleaned ? { target: cleaned } : {}), asked }
+    return { kind: 'permission', action, ...(cleaned ? { target: cleaned } : {}), asked: askedAt(rows, from, lastOption) }
   }
-  if (/^allow access/i.test(question)) return need('ファイルの読み書き', pathAbove(rows, at))
-  if (codexCommand) return need('コマンドの実行', commandBelow(rows, at))
-  if (/^would you like to make/i.test(question)) return need('ファイルの書き込み')
+  if (/^allow access/i.test(question)) {
+    const path = pathAbove(rows, at)
+    return need('ファイルの読み書き', path, path ? at : undefined)
+  }
+  if (/^would you like to run/i.test(question)) return need('コマンドの実行', commandBelow(rows, at), at)
+  // Codex shows the edit above its question, without a frame.
+  if (/^would you like to make/i.test(question)) return need('ファイルの書き込み', undefined, at - MENU_ROWS)
 
   const named = /^do you want to (?:make this edit to|create|overwrite|edit|write|delete) (.+)\?$/i.exec(question)?.[1]
   if (named) {
@@ -223,6 +239,8 @@ function readLimit(rows: readonly Row[], at: number): ScreenReading {
   const menu = LIMIT_MENU.test(rows[at].text)
   if (menu && inputBoxBelow(rows, at)) return { kind: 'unknown' }
   if (!menu && rows.slice(at + 1).filter((row) => row.text).length > LIMIT_NOTICE_ROWS) return { kind: 'unknown' }
+  // The agent has answered since: the limit is over.
+  if (!menu && rows.slice(at + 1).some((row) => REPLY.test(row.text))) return { kind: 'unknown' }
 
   const near = rows.slice(Math.max(0, at - LIMIT_NOTICE_ROWS)).map((row) => row.text)
   const notice = near.map((text) => LIMIT_NOTICE.exec(text)).filter((match) => match !== null).pop()
@@ -265,7 +283,12 @@ export function readAgentScreen(lines: readonly string[]): ScreenReading {
       if (!known && (!hint || above.some((row) => MENU_CURSOR.test(row.text)))) {
         let end = i
         for (let j = i + 1; j < rows.length; j += 1) if (OPTION.test(rows[j].text)) end = j
-        return { kind: 'choice', asked: askedAt(rows, end - MENU_ROWS, end) }
+        let first = end
+        while (first > from && !(first <= i && FIRST_OPTION.test(rows[first].text))) first -= 1
+        if (first === from && !FIRST_OPTION.test(rows[from].text)) {
+          first = rows.findIndex((row, at) => at >= from && MENU_CURSOR.test(row.text))
+        }
+        return { kind: 'choice', asked: askedAt(rows, questionTop(rows, first), end) }
       }
     }
   }

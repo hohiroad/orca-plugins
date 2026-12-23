@@ -2643,6 +2643,12 @@ for (const [name, lines, expected] of [
   ['a path in brackets',
     [RULE_40, 'Read(/repo/.git/config)', '', 'Allow access to this file?', '> 1. Yes', '  2. No'], permission('ファイルの読み書き', '/repo/.git/config')],
   ['the limit of one model', ["You've hit your Opus limit · resets 3pm"], { kind: 'limit', limit: 'other', until: '3pm', restart: true }],
+  ['a limit the agent has worked on after',
+    ["⎿ You've hit your weekly limit · resets 1pm", '❯ continue', '⏺ Fixed the test.', ...IDLE_BOX], { kind: 'unknown' }],
+  ['a limit whose menu was closed',
+    ["⎿ You've hit your weekly limit · resets 1pm", '❯ /rate-limit-options', ...IDLE_BOX], { kind: 'limit', limit: 'weekly', until: '1pm', restart: true }],
+  ['a key hint below a command',
+    [...BASH_HEAD, '   ls', '   (ctrl+e to explain)', '', ' Do you want to proceed?', ...ANSWERS], permission('コマンドの実行', 'ls…')],
   ['a reset that is not a time', ["You've hit your weekly limit · resets 1pm", 'the cache resets 42 entries'], { kind: 'limit', limit: 'weekly', until: '1pm', restart: true }],
   ['a reset on another day', ["You've hit your weekly limit · resets Dec 25 at 1pm"], { kind: 'limit', limit: 'weekly', until: 'Dec 25 at 1pm', restart: true }],
   ['a frame around the dialog is not quoted',
@@ -2675,4 +2681,35 @@ for (const [name, lines, expected] of [
 test('describeAlert: a usage limit without /restart, and a default title behind a sign', () => {
   const limit = describeAlert({ kind: 'limit', limit: 'other', restart: false }, { title: '✳ Claude Code', workspaceName: 'api', agent: 'Codex' }, 'waiting')
   assert.deepEqual([limit.title, limit.body], ['api の Codex: 利用の上限で止まった', '利用の上限で止まった'])
+})
+
+for (const [name, screen] of [
+  ['a framed menu', (above, last) => [above, RULE_40, 'Which one?', '', '❯ 1. A', `  2. ${last}`, 'Enter to select']],
+  ['a menu without a frame', (above, last) => [above, '', 'Which one?', '', '❯ 1. A', `  2. ${last}`, 'Enter to select']],
+  ['a menu without numbers', (above, last) => [above, '', 'Trust it?', '❯ No, exit', `  ${last}`, 'enter to confirm']],
+  ['a file permission', (above, last) => [above, 'Read /repo/.git', '', 'Allow access to this file?', '> 1. Yes', `  2. ${last}`]],
+  ['a command of Codex', (above, last) => [above, 'Would you like to run the following command?', '$ ls', '› 1. Yes', `  2. ${last}`]]
+]) {
+  test(`readAgentScreen: ${name} stays the same question while the output above it changes`, () => {
+    const asked = (...args) => readAgentScreen(screen(...args)).asked
+    assert.ok(asked('Running (12s)', 'B'))
+    assert.equal(asked('Running (12s)', 'B'), asked('Running (13s)', 'B'))
+    assert.notEqual(asked('Running (12s)', 'B'), asked('Running (12s)', 'C'))
+  })
+}
+
+test('an automatic alert a peer reopened for a new request is announced here too, and only then', () => {
+  const alert = { title: 'T', body: 'one', level: 'blocker', source: 'agent-event', dedupeKey: 'agent:t:waiting', reopen: true }
+  const first = upsertNote([], { ...alert, createdAt: 1000 }, 20, 1000).notes
+  const again = upsertNote(first, { ...alert, body: 'two', createdAt: 2000 }, 20, 2000).notes
+  const merge = (local, remote) => mergePeerState({ notes: local, deleted: {} }, { notes: remote, deleted: {} }, 20, 3000).addedNotes
+  assert.deepEqual(merge(first, again).map((n) => n.body), ['two'])
+  assert.deepEqual(merge(again, first), [])
+  assert.deepEqual(merge(again, again), [])
+  assert.deepEqual(merge(first, setNoteField(again, again[0].id, { read: true }, 2500)), [])
+})
+
+test('readAgentScreen: a framed menu is told apart by everything in its frame', () => {
+  const asked = (plan) => readAgentScreen([RULE_40, plan, '', 'Shall I go on?', '', '❯ 1. Yes', '  2. No']).asked
+  assert.notEqual(asked('Rename a file'), asked('Delete a table'))
 })

@@ -1551,6 +1551,14 @@ for (const name of ['signingIn', 'codexWorking', 'inputBox', 'odd'] as const) {
   })
 }
 
+test('nothing is told about a stopped or finished agent when its setting is off', async () => {
+  const { emit, notes } = await alertWorker(SCREENS.bash, 'claude', { autoCaptureAgentAlerts: false, captureDoneAlerts: false })
+  await emit('blocked')
+  await emit('waiting')
+  await emit('done')
+  assert.deepEqual(await notes(), [])
+})
+
 test('an agent whose screen cannot be read is still reported, by name only', async () => {
   const { emit, notes } = await alertWorker([])
   await emit('blocked', { terminalId: undefined })
