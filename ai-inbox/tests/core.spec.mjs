@@ -27,6 +27,7 @@ import {
   parseJsonlRecords,
   parseRawNoteObject
 } from '../src/core/parser.ts'
+import { describeAlert, readAgentScreen } from '../src/core/agent-alert.ts'
 import { enrichNoteWithWorkspace, matchWorkspace } from '../src/core/workspace-match.ts'
 import { isLoopbackHost, MAX_SYNC_BODY_BYTES, startHttpReceiver } from '../src/ingestors/http-server.ts'
 import { readLocalJsonlFile, watchLocalInboxFile } from '../src/ingestors/local-file.ts'
@@ -2591,4 +2592,59 @@ if (args.join(' ') === 'terminal show --terminal term_here --json') {
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true })
   }
+})
+
+const RULE_40 = '─'.repeat(40)
+const DIFF_40 = '╌'.repeat(40)
+const ANSWERS = [' ❯ 1. Yes', '   2. No']
+const IDLE_BOX = [RULE_40, '❯', RULE_40]
+const BASH_HEAD = [RULE_40, ' Bash command', '']
+const permission = (action, target) => ({ kind: 'permission', action, target })
+
+for (const [name, lines, expected] of [
+  ['a path of an edit broken over rows is joined',
+    [RULE_40, ' Edit file', ' packages/server/src/features/billing/in', 'voice-settlement.ts', DIFF_40, ' 1 +x', DIFF_40, ' Do you want to make this edit?', ...ANSWERS],
+    permission('ファイルの書き込み', 'packages/server/src/features/billing/invoice-settlement.ts')],
+  ['a command that goes on is marked as cut',
+    [...BASH_HEAD, '   git push --force-with-lease origin fea', 'ture/x:main', '', ' Do you want to proceed?', ...ANSWERS],
+    permission('コマンドの実行', 'git push --force-with-lease origin fea…')],
+  ['a command of several short rows is marked as cut',
+    [...BASH_HEAD, '   cd app &&', '   rm -rf build', '   Clean up', '', ' Do you want to proceed?', ...ANSWERS],
+    permission('コマンドの実行', 'cd app &&…')],
+  ['the description of a short command is left out',
+    [...BASH_HEAD, '   git status', '   Show changes', '', ' Do you want to proceed?', ...ANSWERS],
+    permission('コマンドの実行', 'git status')],
+  ['a command row that starts with ">" is not an input box',
+    ['Would you like to run the following command?', '', '$ cat notes.txt', '> /repo/out.txt', '', '› 1. Yes, proceed (y)', '  2. No'],
+    permission('コマンドの実行', 'cat notes.txt > /repo/out.txt')],
+  ['a frame around the dialog is not quoted',
+    ['╭' + '─'.repeat(38) + '╮', '│ Bash command                         │', '│                                      │', '│   git status                         │', '│                                      │', '│ Do you want to proceed?              │', '│ ❯ 1. Yes                             │', '│   2. No                              │', '╰' + '─'.repeat(38) + '╯'],
+    permission('コマンドの実行', 'git status')],
+  ['a key hint is not a target',
+    [RULE_40, ' Tool use', ' Tab to amend', '', ' Do you want to proceed?', ...ANSWERS],
+    permission('ツールの実行', undefined)],
+  ['a page to fetch',
+    [RULE_40, ' Fetch', '', '   https://example.com/a', '', ' Do you want to allow Claude to fetch this content?', ...ANSWERS],
+    permission('Web ページの読み取り', 'https://example.com/a')],
+  ['a menu without a key hint', ['Here is the plan. Would you like to proceed?', '', '❯ 1. Yes', '  2. No, keep planning'], { kind: 'choice' }],
+  ['a menu whose cursor is on its last option', ['Which one?', '  1. A', '❯ 2. B'], { kind: 'choice' }],
+  ['an answered permission above an input box', ['Do you want to proceed?', '  1. Yes', '  2. No', ...IDLE_BOX], { kind: 'unknown' }],
+  ['a question without options', ['Do you want to proceed?', 'Tell me.'], { kind: 'unknown' }],
+  ['an answered limit menu above an input box', ['  1. Stop and wait', '  3. Switch to usage credits', ...IDLE_BOX], { kind: 'unknown' }],
+  ['an old limit notice', ["You've hit your weekly limit · resets 1pm", ...Array(16).fill('later output')], { kind: 'unknown' }],
+  ['an old sign-in banner above an input box', ['You are currently not signed in.', 'Done.', ...IDLE_BOX], { kind: 'unknown' }],
+  ['a key hint quoted above an input box', ['❯ explain the dialog', '⏺ It says "esc to cancel".', ...IDLE_BOX], { kind: 'unknown' }],
+  ['a numbered list a person typed', ['❯ 1. fix this', '  2. fix that', 'Done.', ...IDLE_BOX], { kind: 'unknown' }],
+  ['work going on below an old question', ['Do you want to proceed?', ...ANSWERS, '• Working (3s • esc to interrupt)'], { kind: 'working' }],
+  ['a limit of Codex', ["You've hit your usage limit. Try again later or continue automatically at 3:05 PM."], { kind: 'limit', limit: 'other', until: '3:05 PM', restart: false }]
+]) {
+  test(`readAgentScreen: ${name}`, () => {
+    const { asked: _asked, ...reading } = { target: undefined, ...readAgentScreen(lines) }
+    assert.deepEqual(reading, { target: undefined, ...expected })
+  })
+}
+
+test('describeAlert: a usage limit without /restart, and a default title behind a sign', () => {
+  const limit = describeAlert({ kind: 'limit', limit: 'other', restart: false }, { title: '✳ Claude Code', workspaceName: 'api', agent: 'Codex' }, 'waiting')
+  assert.deepEqual([limit.title, limit.body], ['api の Codex: 利用の上限で止まった', '利用の上限で止まった'])
 })

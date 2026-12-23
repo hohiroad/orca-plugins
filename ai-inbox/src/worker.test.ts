@@ -1493,7 +1493,7 @@ const SCREENS = {
     '  Press enter to confirm or esc to cancel'
   ],
   trust: ['Quick safety check: Is this a project you created?', '❯ No, exit', '  Yes', 'enter to confirm · esc to cancel'],
-  inputBox: ['⏺ Do you want to proceed?', '  1. Yes', RULE_ROW, '❯', RULE_ROW, '⏵⏵ auto mode on (shift+tab to cycle)'],
+  inputBox: ['Do you want to proceed?', '  1. Yes', RULE_ROW, '❯', RULE_ROW, '⏵⏵ auto mode on (shift+tab to cycle)'],
   odd: ['▀▄▀▄', 'Tip: try /help', 'some output nobody can classify']
 }
 
@@ -1584,6 +1584,47 @@ test('one terminal keeps one note: going back and forth adds none, and a new req
   assert.equal(host.callsOf('notifications.show').length, 2)
 })
 
+const LIBRARY_MENU = ['Which library should the parser use?', '❯ 1. A', '  2. B', 'Enter to select · Esc to cancel']
+const LONG_COMMAND = (last: string) => [RULE_ROW, ' Bash command', '', '   cd app &&', `   ${last}`, '   Run it', '', ' Do you want to proceed?', ' ❯ 1. Yes', '   2. No']
+
+for (const [name, first, second] of [
+  ['another menu', SCREENS.trust, LIBRARY_MENU],
+  ['another command that is cut at the same place', LONG_COMMAND('ls'), LONG_COMMAND('rm -rf build')]
+] as const) {
+  test(`${name} right after the first was dealt with reopens the note, though the words are the same`, async () => {
+    const { host, screen, emit, notes } = await alertWorker([...first], 'claude')
+    await emit('waiting')
+    const [note] = await notes()
+    await worker!.request('inbox.setArchived', { id: note.id, archived: true })
+
+    await emit('working')
+    screen.lines = [...first]
+    await emit('waiting')
+    assert.equal((await notes())[0].archived, true)
+
+    await emit('working')
+    screen.lines = [...second]
+    await emit('waiting')
+    assert.deepEqual((await notes()).map((n) => [n.id, n.body, n.archived, n.read]), [[note.id, note.body, false, false]])
+    assert.equal(host.callsOf('notifications.show').length, 2)
+  })
+}
+
+test('an agent whose screen cannot be read is told again once the note was dealt with, but not while it is unread', async () => {
+  const { host, emit, notes } = await alertWorker([])
+  const stop = async () => {
+    await emit('working', { terminalId: undefined })
+    await emit('waiting', { terminalId: undefined })
+  }
+  await stop()
+  await stop()
+  assert.equal(host.callsOf('notifications.show').length, 1)
+  await worker!.request('inbox.setRead', { id: (await notes())[0].id, read: true })
+  await stop()
+  assert.deepEqual((await notes()).map((n) => n.read), [false])
+  assert.equal(host.callsOf('notifications.show').length, 2)
+})
+
 test('the same request long after the first one is a new request', async () => {
   const { emit, notes } = await alertWorker(SCREENS.bash, 'claude')
   await emit('waiting')
@@ -1601,7 +1642,7 @@ test('the same request long after the first one is a new request', async () => {
 })
 
 test('two agents of one workspace stopped at the same question keep a note each', async () => {
-  const { emit, notes } = await alertWorker(SCREENS.trust, 'claude')
+  const { emit, notes } = await alertWorker(SCREENS.trust)
   await emit('waiting')
   await emit('waiting', { terminalId: 'term_6' })
   assert.deepEqual((await notes()).map((n) => n.terminalId).sort(), ['term_5', 'term_6'])
@@ -1628,6 +1669,22 @@ for (const [label, later, expected] of [
     assert.deepEqual((await notes()).map((n) => n.body), expected)
   })
 }
+
+test('repeated events do not push the second look back', async () => {
+  const { emit, notes } = await alertWorker(SCREENS.signingIn)
+  await notes()
+  mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    await emit('blocked')
+    mock.timers.tick(30_000)
+    await emit('blocked')
+    mock.timers.tick(15_000)
+    for (let i = 0; i < 50; i += 1) await new Promise((resolve) => setImmediate(resolve))
+  } finally {
+    mock.timers.reset()
+  }
+  assert.deepEqual((await notes()).map((n) => n.body), ['ログインが要る'])
+})
 
 test('an agent that went on before the second look is not reported', async () => {
   const { emit, notes } = await alertWorker(SCREENS.signingIn)

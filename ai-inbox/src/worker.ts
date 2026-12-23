@@ -197,6 +197,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     recheck?: ReturnType<typeof setTimeout>
   }
   const agentRuns = new Map<string, AgentRun>()
+  /** What the newest alert of each dedupeKey was asked about, where its words alone do not tell. */
+  const agentAsked = new Map<string, string | undefined>()
   let lastPairedDiscoveryError: string | null = null
 
   function buildSnapshot(): InboxSnapshot {
@@ -728,19 +730,25 @@ export default function activate(orca: OrcaWorkerApi): void {
 
     const text = describeAlert(need, { title: event.title, workspaceName: matchedWs?.name, agent }, event.state)
     // One stay in a state is told once, however often Orca reports it or the screen is read again.
-    const told = `${text.title}\n${text.body}`
+    const asked = 'asked' in need ? need.asked : undefined
+    const told = `${text.title}\n${text.body}\n${asked ?? ''}`
     if (run.told === told) return
     run.told = told
 
     const now = Date.now()
     const dedupeKey = `agent:${key}:${event.state}`
     const prev = notes.find((n) => n.dedupeKey === dedupeKey)
+    // Nothing tells two requests apart when the screen cannot be read: one a person has dealt with is over.
+    const unseen = need.kind === 'choice' && asked === undefined
     const flapped =
       need.kind !== 'done' &&
       prev !== undefined &&
+      agentAsked.get(dedupeKey) === asked &&
+      !(unseen && (prev.read || prev.archived)) &&
       prev.title === text.title &&
       prev.body === text.body &&
       now - prev.updatedAt < AGENT_FLAP_MS
+    agentAsked.set(dedupeKey, asked)
     await ingestNotes([
       {
         ...text,
@@ -772,8 +780,10 @@ export default function activate(orca: OrcaWorkerApi): void {
         return
       }
       // Signing in usually passes by itself, and a question can be drawn after its event: look once more.
-      clearTimeout(run.recheck)
+      // Repeated events must not push the second look back.
+      if (run.recheck) return
       run.recheck = setTimeout(() => {
+        run.recheck = undefined
         void (async () => {
           const later = await readAgentTerminal(event.terminalId)
           if (later) await alertFromScreen(event, run, later, true)
