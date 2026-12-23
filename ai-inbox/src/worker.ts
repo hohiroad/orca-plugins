@@ -425,7 +425,6 @@ export default function activate(orca: OrcaWorkerApi): void {
 
     for (const raw of inputs) {
       const enriched = enrichNoteWithWorkspace(raw, workspaces)
-      const before = notes
       const res = upsertNote(notes, enriched, settings.maxItems)
       notes = res.notes
       if (res.updated) bookkept = true
@@ -442,11 +441,8 @@ export default function activate(orca: OrcaWorkerApi): void {
         updatedCount += 1
         // An agent's alert reuses its note, so a new stop is announced from the note it reopened.
         if (enriched.source === 'agent-event' && enriched.reopen) {
-          const prev = before.find((n) => n.id === res.existingId)
           const next = notes.find((n) => n.id === res.existingId)
-          if (next && (!prev || prev.read || prev.archived || prev.title !== next.title || prev.body !== next.body)) {
-            newlyAdded.push(next)
-          }
+          if (next) newlyAdded.push(next)
         }
       } else if (res.outcome === 'deduplicated') {
         deduplicatedCount += 1

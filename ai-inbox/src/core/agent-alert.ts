@@ -5,12 +5,12 @@ export type AgentKind = 'Claude' | 'Codex' | 'Gemini'
 
 /** What an agent needs from a person, as read from its screen. */
 export type AgentNeed =
-  | { kind: 'permission'; action: string; target?: string; asked?: string }
+  | { kind: 'permission'; action: string; target?: string; asked: string }
   | { kind: 'limit'; limit: 'weekly' | 'other'; until?: string; restart: boolean }
   /** A menu is open, but not one of the known questions. */
   | { kind: 'choice'; asked?: string }
-// `asked` is the question as it stands on the screen, given when the alert's own words cannot tell two
-// requests apart. It is only compared, never shown or stored.
+// `asked` is the question as it stands on the screen, because the alert's own words do not always tell
+// two requests apart. It is only compared, never shown or stored.
 
 export type ScreenReading = AgentNeed | { kind: 'working' } | { kind: 'signing-in' } | { kind: 'unknown' }
 
@@ -36,9 +36,13 @@ const RULE = /^\s*[\u2500-\u259f]{3,}/
 const HINT = /^(?:tip:|[↑↓]|(?:esc|enter|tab|ctrl\+\w|shift\+tab|press enter|\? for)\b)/i
 const PERMISSION =
   /^(?:allow access to this (?:file|folder|directory)|do you want to (?:proceed|(?:make|create|overwrite|edit|write|delete)\b.*|allow claude to fetch this content)|would you like to (?:run the following command|make the following edits?))\?/i
-const LIMIT_NOTICE = /^\W*you(?:['’]ve| have) hit your (weekly |session |5-hour |usage )?limit\b/i
-/** A reset time: an hour, or a day before it. */
-const CLOCK = /^(?:\d{1,2}(?::\d\d|\s*[ap]\.?m\b)|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|mon|tue|wed|thu|fri|sat|sun)[a-z]*\b)/i
+const LIMIT_NOTICE = /^\W*you(?:['’]ve| have) (?:hit|reached) your (weekly |session |5-hour |usage )?limit\b/i
+/** When a limit ends, in the words of Claude Code ("resets", "automatically at") and of Codex ("try again at"). */
+const HOUR = String.raw`\d{1,2}(?::\d\d(?:\s*[ap]\.?m\b)?|\s*[ap]\.?m\b)`
+const DAY =
+  String.raw`(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? \d{1,2}(?:st|nd|rd|th)?(?:,? \d{4})?` +
+  String.raw`|(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?)\b`
+const LIMIT_END = new RegExp(String.raw`\b(?:resets?(?: at)?|(?:automatically|try again) at) (${DAY}(?:,?(?: at)? ${HOUR})?|${HOUR})`, 'gi')
 const LIMIT_MENU = /^[❯›>]?\s*\d+\.\s*switch to usage credits/i
 const SIGNING_IN = /\bnot signed in\b|^\W*signing in\b/i
 const WORKING = /\bworking \(|\besc to interrupt\b/i
@@ -117,7 +121,7 @@ function commandRows(rows: readonly Row[]): string | undefined {
 }
 
 /** The dialog above a question: its heading, and what it names under the heading. */
-function dialogAbove(rows: readonly Row[], question: number): { heading: string; first?: string } | null {
+function dialogAbove(rows: readonly Row[], question: number): { top: number; heading: string; first?: string } | null {
   let top = question - 1
   while (top >= 0 && !rows[top].rule) top -= 1
   // An edit shows its diff between two more rules, so the heading can be above the nearest one.
@@ -126,10 +130,10 @@ function dialogAbove(rows: readonly Row[], question: number): { heading: string;
     const heading = inside.findIndex((row) => row.text && !row.rule)
     if (heading >= 0 && actionOf(inside[heading].text)) {
       const under = inside.slice(heading + 1)
-      if (!NAMES_FILE.test(inside[heading].text)) return { heading: inside[heading].text, first: commandRows(under) }
+      if (!NAMES_FILE.test(inside[heading].text)) return { top, heading: inside[heading].text, first: commandRows(under) }
       const block = under.slice(Math.max(0, under.findIndex((row) => row.text && !row.rule)))
       const end = block.findIndex((row) => !row.text || row.rule)
-      return { heading: inside[heading].text, first: pathUnder(end < 0 ? block : block.slice(0, end)) }
+      return { top, heading: inside[heading].text, first: pathUnder(end < 0 ? block : block.slice(0, end)) }
     }
     top -= 1
     while (top >= 0 && !rows[top].rule) top -= 1
@@ -177,17 +181,18 @@ function readPermission(rows: readonly Row[], at: number): ScreenReading {
   for (let i = at + 1; i < rows.length; i += 1) if (OPTION.test(rows[i].text)) lastOption = i
   if (inputBoxBelow(rows, lastOption)) return { kind: 'unknown' }
 
+  const dialog = dialogAbove(rows, at)
+  const codexCommand = /^would you like to run/i.test(question)
+  // Only the dialog itself: what runs above it can change while the question stands.
+  const asked = askedAt(rows, dialog?.top ?? (codexCommand ? at : at - MENU_ROWS), lastOption)
   const need = (action: string, target?: string): ScreenReading => {
     const cleaned = cleanTarget(target)
-    if (cleaned && !cleaned.endsWith('…')) return { kind: 'permission', action, target: cleaned }
-    const asked = askedAt(rows, at - MENU_ROWS, lastOption)
     return { kind: 'permission', action, ...(cleaned ? { target: cleaned } : {}), asked }
   }
   if (/^allow access/i.test(question)) return need('ファイルの読み書き', pathAbove(rows, at))
-  if (/^would you like to run/i.test(question)) return need('コマンドの実行', commandBelow(rows, at))
+  if (codexCommand) return need('コマンドの実行', commandBelow(rows, at))
   if (/^would you like to make/i.test(question)) return need('ファイルの書き込み')
 
-  const dialog = dialogAbove(rows, at)
   const named = /^do you want to (?:make this edit to|create|overwrite|edit|write|delete) (.+)\?$/i.exec(question)?.[1]
   if (named) {
     const shown = dialog?.first
@@ -217,11 +222,8 @@ function readLimit(rows: readonly Row[], at: number): ScreenReading {
   const near = rows.slice(Math.max(0, at - LIMIT_NOTICE_ROWS)).map((row) => row.text)
   const notice = near.map((text) => LIMIT_NOTICE.exec(text)).filter((match) => match !== null).pop()
   const which = notice?.[1]?.trim().toLowerCase()
-  let until: string | undefined
-  for (const text of near) {
-    const time = /\bresets?\s+(?:at\s+)?([^·|()]*\d[^·|()]*)/i.exec(text) ?? /\bautomatically at\s+([^·|()]*\d[^·|()]*)/i.exec(text)
-    if (time && CLOCK.test(time[1].trim())) until = time[1].trim().replace(/(\d|[ap]m)\.$/i, '$1').slice(0, 40)
-  }
+  // The sentence can be broken over rows anywhere.
+  const until = [...near.join(' ').replace(/\s+/g, ' ').matchAll(LIMIT_END)].pop()?.[1]
   return {
     kind: 'limit',
     limit: which === undefined || which === 'weekly' ? 'weekly' : 'other',

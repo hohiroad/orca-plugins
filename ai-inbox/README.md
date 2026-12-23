@@ -23,7 +23,7 @@ See [docs/architecture-diagram.html](./docs/architecture-diagram.html) for an in
 2. **Automatic Agent Monitoring (`agent.status.changed` + `terminal.read`)**
    - Automatically surfaces agents that become `blocked` or `waiting` (and optionally `done`) as one line in Japanese that says what is needed: a permission and its target, a usage limit and when it resets, a sign-in, or, for another open menu, only which agent has stopped. Of the screen, only a permission's target and the reset time are quoted. A command is quoted row by row as the terminal shows it ("⏎" between rows, often followed by its description); "…" means the terminal shows more.
    - Nothing is added while the agent is working or signing in, or when the screen shows no known question. Such a screen is read once more after 45 seconds; one still signing in is then reported.
-   - Each terminal keeps one note per state. A new request reopens that note and notifies again; the same request seen again within two minutes does not.
+   - Each terminal keeps one note per state. A new request, such as another edit of the same file, reopens that note and notifies again; the same request seen again within two minutes does not.
    - Extracts inline `[[ORCA_NOTE:{...}]]` markers emitted in local or SSH terminals—no extra network setup required.
 3. **Explicit Remote & Local Delivery (HTTP Push + Local JSONL + SSH Pull)**
    - **Local JSONL Watch**: Watches `~/.orca/ai-inbox.jsonl` on your desktop machine.

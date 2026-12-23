@@ -1612,6 +1612,35 @@ for (const [name, first, second] of [
   })
 }
 
+test('a different question is announced even while the note of the one before is unread', async () => {
+  const { host, screen, emit, notes } = await alertWorker(SCREENS.trust, 'claude')
+  await emit('waiting')
+  await emit('working')
+  await emit('waiting')
+  assert.equal(host.callsOf('notifications.show').length, 1)
+  await emit('working')
+  screen.lines = LIBRARY_MENU
+  await emit('waiting')
+  assert.equal((await notes()).length, 1)
+  assert.equal(host.callsOf('notifications.show').length, 2)
+})
+
+test('another edit of the same file is a new request, and output above the same dialog is not', async () => {
+  const { host, screen, emit, notes } = await alertWorker(SCREENS.edit, 'claude')
+  await emit('waiting')
+  await worker!.request('inbox.setArchived', { id: (await notes())[0].id, archived: true })
+  screen.lines = ['Running 2 agents (12s)', ...SCREENS.edit]
+  await emit('waiting')
+  await emit('working')
+  await emit('waiting')
+  assert.equal(host.callsOf('notifications.show').length, 1)
+  await emit('working')
+  screen.lines = SCREENS.edit.map((line) => line.replace('const a = 2', 'const a = 3'))
+  await emit('waiting')
+  assert.deepEqual((await notes()).map((n) => n.archived), [false])
+  assert.equal(host.callsOf('notifications.show').length, 2)
+})
+
 test('an agent whose screen cannot be read is told again once the note was dealt with, but not while it is unread', async () => {
   const { host, emit, notes } = await alertWorker([])
   const stop = async () => {
