@@ -2872,6 +2872,19 @@ test('every line of two full inbox files is known after its note left, and the r
   assert.deepEqual(deserializeGone([1]), {})
 })
 
+test('a peer that reads a line without a time only later does not bring its removed note back', () => {
+  for (const source of ['file', 'marker', 'http']) {
+    const copy = (fields) => sizedNote('there', { dedupeKey: 'deploy', title: 'Deploy', source, updatedAt: 6000, ...fields })
+    const gone = rememberGone({}, [copy({ id: 'here', read: true, updatedAt: 5000 })], [], new Map())
+    // A posted note has no line to read again: it was posted once more.
+    assert.equal(isCopyOfGoneNote(copy({}), gone), source !== 'http')
+    assert.equal(isCopyOfGoneNote(copy({ updatedAt: 4000 }), gone), true)
+    assert.equal(isCopyOfGoneNote(copy({ body: 'more' }), gone), false)
+    assert.equal(isCopyOfGoneNote(copy({ pinned: true }), gone), false)
+    assert.equal(isCopyOfGoneNote(copy({ replies: [{ id: 'r', from: 'ai', at: 5500, text: 'hi' }] }), gone), false)
+  }
+})
+
 test('an id that a line brought is known after a restart, also next to a key', () => {
   const gone = rememberGone({}, [sizedNote('job-1', { dedupeKey: 'deploy', source: 'file', lastSentAt: 1000 })], [], new Map())
   assert.equal(isLineOfGoneNote({ title: 'x', id: 'job-1', source: 'file', createdAt: 1000 }, [], gone), true)

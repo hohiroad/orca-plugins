@@ -211,9 +211,11 @@ function copyMarks(note: InboxNote): LineMarks {
 export function isCopyOfGoneNote(note: InboxNote, gone: Readonly<Record<string, number>>): boolean {
   const old = copyMarks(note).some(([mark, at]) => Object.hasOwn(gone, mark) && at <= gone[mark])
   const sentAt = note.lastSentAt
-  if (sentAt === undefined) return old
-  // The peer may have read the same line only later, even after the note left here.
-  const untouched = Object.hasOwn(gone, textMark(note)) && !note.pinned && !note.replies?.length
+  // The peer may have read the same line only later, even after the note left here. A note from a line
+  // without a time is known as that line is; one that was posted has no line, so posting it again is news.
+  const sameText = sentAt === undefined ? ownMarks(note).some(([mark]) => Object.hasOwn(gone, mark)) : Object.hasOwn(gone, textMark(note))
+  const untouched = sameText && !note.pinned && !note.replies?.length
+  if (sentAt === undefined) return old || untouched
   if (!old && !untouched) return false
   const known = timedMarks(note.id, note.dedupeKey, sentAt).flatMap(([mark]) => (Object.hasOwn(gone, mark) ? [gone[mark]] : []))
   return sentAt <= Math.max(...known)
