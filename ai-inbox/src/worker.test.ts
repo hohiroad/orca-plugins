@@ -2175,3 +2175,78 @@ for (const way of ['pull', 'push'] as const) {
     }
   })
 }
+
+test('replying in an inbox full of unread notes keeps the note, so its answer can arrive', async () => {
+  const asked = { ...nearlyFullInbox(1)[0], id: 'asked', title: 'Ask', body: '', read: true, terminalId: 'term_7', workspaceId: 'repo-1::/home/dev/work/api' }
+  const host = mockHost({
+    settings: REPLY_SETTINGS,
+    storage: { [STORAGE_KEY_NOTES]: [...nearlyFullInbox(64, { read: false }), asked] as never },
+    results: REPLY_RESULTS
+  })
+  worker = await mountWorker(main, { host })
+  const sent = (await worker.request('inbox.reply', { id: 'asked', text: 'Go', terminalId: 'term_7' })) as ReplyResult
+  assert.equal(sent.ok, true, sent.message)
+  const filled = (await worker.request('inbox.add', { title: 'More', body: 'z'.repeat(3900), level: 'warn' })) as InboxSnapshot
+  const kept = filled.notes.find((n) => n.id === 'asked')
+  assert.deepEqual([kept?.read, kept?.replies?.length], [true, 1])
+})
+
+test('opening marks only the shown version read; a reply marks its note read, but not an answer that came while it was sent', async () => {
+  const port = await freePort()
+  const host = mockHost({
+    settings: { ...REPLY_SETTINGS, httpEnabled: true, httpHost: '127.0.0.1', httpPort: port, httpToken: 's3cret', notifyOnPriority: 'none' },
+    results: REPLY_RESULTS
+  })
+  let noteId = ''
+  const answer = async (id: string): Promise<void> => {
+    const res = await fetch(`http://127.0.0.1:${port}/replies`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer s3cret' },
+      body: JSON.stringify({ id, noteId, text: id })
+    })
+    assert.equal(res.status, 201)
+  }
+  let duringSend: string | null = null
+  const activate: typeof main.default = (orca) => {
+    const call = orca.host.call.bind(orca.host) as (name: string, input?: unknown) => Promise<unknown>
+    const wrapped = async (name: string, input?: unknown): Promise<unknown> => {
+      if (name === 'terminal.sendText' && duringSend) await answer(duringSend)
+      return call(name, input)
+    }
+    return main.default({ ...orca, host: { ...orca.host, call: wrapped as typeof orca.host.call } })
+  }
+  worker = await mountWorker({ ...main, default: activate }, { host })
+  const added = (await worker.request('inbox.add', { title: 'Ask', workspacePath: '/home/dev/work/api', terminalId: 'term_7' })) as InboxSnapshot
+  const { id, updatedAt } = added.notes[0]
+  noteId = id
+  const state = async (): Promise<unknown[]> => {
+    const [n] = ((await worker!.request('inbox.snapshot')) as InboxSnapshot).notes
+    return [n.read, n.unseen]
+  }
+  const reply = async (): Promise<void> => {
+    const res = (await worker!.request('inbox.reply', { id, text: 'go', terminalId: 'term_7' })) as ReplyResult
+    assert.equal(res.ok, true, res.message)
+  }
+
+  await worker.request('inbox.opened', { id, seenUpdatedAt: updatedAt, seenAnswerIds: [] })
+  assert.deepEqual(await state(), [true, undefined])
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  await answer('first')
+  await worker.request('inbox.opened', { id, seenUpdatedAt: updatedAt, seenAnswerIds: [] })
+  assert.deepEqual(await state(), [false, 'reply'], 'the panel had not shown this answer yet')
+  const [shown] = ((await worker.request('inbox.snapshot')) as InboxSnapshot).notes
+  const peerCopy = { ...added.notes[0], unseen: 'reply', replies: [{ id: 'synced', from: 'ai', at: updatedAt + 1, text: 'synced' }] }
+  const pushed = await fetch(`http://127.0.0.1:${port}/sync`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: 'Bearer s3cret' },
+    body: JSON.stringify({ notes: [peerCopy], deleted: {} })
+  })
+  assert.equal(pushed.status, 200)
+  await worker.request('inbox.opened', { id, seenUpdatedAt: shown.updatedAt, seenAnswerIds: ['first'] })
+  assert.deepEqual(await state(), [false, 'reply'], 'the answer from the peer was not on screen')
+  await reply()
+  assert.deepEqual(await state(), [true, undefined])
+  duringSend = 'late'
+  await reply()
+  assert.deepEqual(await state(), [false, 'reply'])
+})

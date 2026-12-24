@@ -18,7 +18,7 @@ Before reminding the user about a blocker, review item, or follow-up (either in 
 1. Run `orca-inbox-list --json` (defaults to the current workspace/branch, or pass `--all-workspaces`).
 2. Respect the existing state:
    - **`UNREAD` / `PINNED`**: Already visible in the sidebar. Do **not** repeat the same reminder. If there is genuinely new progress, update it in place using the same `--key`.
-   - **`READ`**: The user has already seen it. Do **not** re-notify unless new facts require action (pass `--reopen` only if the user truly needs to look again).
+   - **`READ`**: The user has already seen it, or it needed no action (`"unseen": "note"` in `--json`: never opened). Do **not** re-notify unless new facts require action (pass `--reopen` only if the user truly needs to look again).
    - **`ARCHIVED`**: The user dismissed it. Do **not** bring it up again unless the user explicitly asks.
 
 ## Reading Existing Notes
@@ -42,7 +42,7 @@ Environment variables supported by `orca-inbox-list`:
 - **Done (`--level done`)**: Long-running task finished. A done note arrives **already read** (a closed item: it is listed, but it is not counted as unread and raises no notification). Add `--reopen` if the user should still look at the summary or file.
 - **Info (`--level info`)**: Useful context or follow-up reminder.
 
-- **No action needed (`--read`)**: Any level; the note arrives already read, or marks the matching `--key` note read. It never makes a note unread, and `--reopen` wins over it.
+- **No action needed (`--read`)**: Any level; the note arrives already read, or marks the matching `--key` note read. It never makes a note unread, and `--reopen` wins over it. A note whose latest answer the user has not seen stays unread.
 
 Keep titles short (under 80 chars) and put details or checklists in `--body`. Always pass a stable `--key` for recurring topics so updates merge cleanly in place.
 

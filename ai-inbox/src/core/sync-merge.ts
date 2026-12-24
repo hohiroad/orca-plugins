@@ -45,6 +45,8 @@ function notesEqual(a: InboxNote, b: InboxNote): boolean {
     a.id === b.id &&
     a.updatedAt === b.updatedAt &&
     a.read === b.read &&
+    a.unseen === b.unseen &&
+    a.openedAt === b.openedAt &&
     a.pinned === b.pinned &&
     a.archived === b.archived &&
     a.title === b.title &&
@@ -65,8 +67,27 @@ function pickNewerNote(a: InboxNote, b: InboxNote): InboxNote {
   // Deterministic tie-breaker: prefer archived > read > pinned > lexicographical id
   if (b.archived !== a.archived) return b.archived ? b : a
   if (b.read !== a.read) return b.read ? b : a
+  if (Boolean(b.unseen) !== Boolean(a.unseen)) return b.unseen ? a : b
   if (b.pinned !== a.pinned) return b.pinned ? b : a
   return b.createdAt >= a.createdAt ? b : a
+}
+
+function mergeNote(a: InboxNote, b: InboxNote): InboxNote {
+  const newer = pickNewerNote(a, b)
+  const older = newer === a ? b : a
+  const merged = withThread(newer, mergeThread(a, b))
+  if (older.unseen === 'reply' && newer.unseen !== 'reply') {
+    const known = new Set([...(newer.replies ?? []), ...(newer.droppedReplies ?? [])].map((r) => r.id))
+    if (older.replies?.some((r) => r.from === 'ai' && !known.has(r.id))) {
+      return { ...merged, read: false, archived: false, unseen: 'reply' }
+    }
+  }
+  if (older.updatedAt !== newer.updatedAt) return merged
+  const openedAt = Math.max(older.openedAt ?? 0, newer.openedAt ?? 0)
+  if (openedAt > 0) merged.openedAt = openedAt
+  // The same version, neither opened nor marked: an older version of the plugin lost the mark.
+  if (openedAt <= newer.updatedAt && older.unseen === (newer.read ? 'note' : 'reply')) merged.unseen = older.unseen
+  return merged
 }
 
 export interface MergeSyncResult {
@@ -133,7 +154,7 @@ export function mergePeerState(
       addedNotes.push(rn)
     } else {
       // Replies are append-only, so a newer read/pin change from the peer must not drop them.
-      const winner: InboxNote = withThread({ ...pickNewerNote(existing, rn), id: targetId }, mergeThread(existing, rn))
+      const winner: InboxNote = { ...mergeNote(existing, rn), id: targetId }
       const lastSentAt = Math.max(existing.lastSentAt ?? 0, rn.lastSentAt ?? 0)
       if (lastSentAt > 0) winner.lastSentAt = lastSentAt
       byId.set(targetId, winner)
@@ -145,17 +166,18 @@ export function mergePeerState(
   }
 
   // Fitted here too: a note this side has no room for must not count as a change on every sync.
-  const mergedNotes = fitNotes(pruneNotes([...byId.values()], maxItems))
+  const mergedNotes = fitNotes(pruneNotes([...byId.values()], maxItems, now), undefined, undefined, now)
   const kept = new Set(mergedNotes.map((n) => n.id))
 
   // A new note already notifies on its own; only answers added to a note this side had count here.
   const addedReplies: { note: InboxNote; reply: NoteReply }[] = []
+  const readOnPeer = new Set(remoteNotes.flatMap((n) => (n.read ? (n.replies ?? []).map((r) => r.id) : [])))
   for (const mn of mergedNotes) {
     const prev = localMap.get(mn.id)
     if (!prev || mn.read || mn.archived) continue
     const known = new Set((prev.replies ?? []).map((r) => r.id))
     for (const reply of mn.replies ?? []) {
-      if (reply.from === 'ai' && !known.has(reply.id)) addedReplies.push({ note: mn, reply })
+      if (reply.from === 'ai' && !known.has(reply.id) && !readOnPeer.has(reply.id)) addedReplies.push({ note: mn, reply })
     }
   }
 

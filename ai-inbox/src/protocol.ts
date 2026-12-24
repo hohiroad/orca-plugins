@@ -71,6 +71,17 @@ export interface InboxNote {
   tags: string[]
   pinned: boolean
   read: boolean
+  /**
+   * `note`: read only because its sender said so (done, or sent with `read`), not by the person.
+   * `reply`: unread, with an agent's answer the person has not seen. Absent otherwise.
+   */
+  unseen?: 'note' | 'reply'
+  /**
+   * When the note was last marked read by opening it. Opening leaves `updatedAt` alone, so that looking
+   * at an old copy never wins over a change made on another machine; this version of the note was
+   * opened only if this is later than `updatedAt`.
+   */
+  openedAt?: number
   archived: boolean
   createdAt: number
   updatedAt: number
@@ -274,6 +285,7 @@ declare module 'orca' {
     'inbox.sync': { input?: {}; output: InboxSnapshot }
     'inbox.add': { input: NewNoteInput; output: InboxSnapshot }
     'inbox.setRead': { input: { id: string; read: boolean }; output: InboxSnapshot }
+    'inbox.opened': { input: { id: string; seenUpdatedAt: number; seenAnswerIds: string[] }; output: InboxSnapshot }
     'inbox.setPinned': { input: { id: string; pinned: boolean }; output: InboxSnapshot }
     'inbox.setArchived': { input: { id: string; archived: boolean }; output: InboxSnapshot }
     'inbox.delete': { input: { id: string }; output: InboxSnapshot }

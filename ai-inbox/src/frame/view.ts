@@ -11,6 +11,7 @@ import {
   emptyText,
   foldThread,
   hostOptions,
+  isSeen,
   levelLabel,
   levelTone,
   noteHost,
@@ -260,8 +261,9 @@ function renderReplyForm(note: InboxNote, state: PanelState, actions: Actions): 
 }
 
 function readButton(note: InboxNote, actions: Actions): VElement {
-  const label = note.read ? 'Mark unread' : 'Mark read'
-  return button('✓', () => void actions.setRead(note, !note.read), { key: 'read', class: 'icon', ariaLabel: label, title: label, pressed: note.read })
+  const seen = isSeen(note)
+  const label = seen ? 'Mark unread' : 'Mark read'
+  return button('✓', () => void actions.setRead(note, !seen), { key: 'read', class: 'icon', ariaLabel: label, title: label, pressed: seen })
 }
 
 function archiveButton(note: InboxNote, actions: Actions): VElement {
@@ -346,6 +348,15 @@ function renderPreview(note: InboxNote, now: number): VElement | null {
   return note.body ? h('span', { class: 'preview' }, markdownLine(note.body)) : null
 }
 
+function renderUnseen(note: InboxNote): VElement | null {
+  if (note.archived || isSeen(note)) return null
+  if (note.unseen === 'reply') return h('span', { class: 'new-reply', attrs: { title: 'New reply' } }, '↩ 返信あり')
+  const tone = levelTone(note.level)
+  return note.read
+    ? h('span', { class: 'dot hollow', attrs: { 'data-tone': tone, title: 'Not opened yet' } })
+    : h('span', { class: 'dot', attrs: { 'data-tone': tone, title: 'Unread' } })
+}
+
 /** A note: one row with its state, title and newest reply, or the whole note when it is open. */
 function renderNote(note: InboxNote, state: PanelState, actions: Actions): VElement {
   const open = state.openNoteId === note.id
@@ -356,14 +367,14 @@ function renderNote(note: InboxNote, state: PanelState, actions: Actions): VElem
 
   return h(
     'article',
-    { key: note.id, class: ['note', !note.read && 'unread', open && 'open'], attrs: { 'data-tone': tone, 'data-note': note.id } },
+    { key: note.id, class: ['note', !isSeen(note) && 'unread', open && 'open'], attrs: { 'data-tone': tone, 'data-note': note.id } },
     h(
       'button',
       { key: 'head', class: 'note-head', attrs: { type: 'button', 'aria-expanded': String(open) }, on: { click: () => void actions.toggleNote(note) } },
       h(
         'span',
         { class: 'note-line' },
-        !note.read && !note.archived ? h('span', { class: 'dot', attrs: { 'data-tone': tone, title: 'Unread' } }) : null,
+        renderUnseen(note),
         note.level === 'info' ? null : h('span', { class: 'level', attrs: { 'data-tone': tone } }, levelLabel(note.level)),
         note.pinned ? h('span', { class: 'pin', attrs: { title: 'Pinned' } }, '★') : null,
         h('span', { class: 'where' }, where.filter(Boolean).join(' · ')),
@@ -506,8 +517,8 @@ export function view(state: PanelState, actions: Actions): VElement {
           title: 'Sync local file, SSH targets, and terminal markers',
           disabled: state.syncing
         }),
-        snap.unreadCount > 0
-          ? button('✓', () => void actions.markAllRead(), { class: 'icon', ariaLabel: 'Mark all read', title: 'Mark all unread notes as read' })
+        snap.notes.some((n) => !n.archived && !isSeen(n))
+          ? button('✓', () => void actions.markAllRead(), { class: 'icon', ariaLabel: 'Mark all read', title: 'Mark all notes as read' })
           : null
       )
     ),

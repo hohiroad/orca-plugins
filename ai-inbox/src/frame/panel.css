@@ -95,6 +95,11 @@ code, pre { font-family: var(--orca-font-mono, ui-monospace, monospace); font-si
 .dot[data-tone='danger'] { background: var(--orca-destructive); }
 .dot[data-tone='warning'] { background: var(--tone-warning); }
 .dot[data-tone='success'] { background: var(--tone-success); }
+.dot.hollow { background: transparent; border: 1.5px solid var(--orca-primary); }
+.dot.hollow[data-tone='danger'] { border-color: var(--orca-destructive); }
+.dot.hollow[data-tone='warning'] { border-color: var(--tone-warning); }
+.dot.hollow[data-tone='success'] { border-color: var(--tone-success); }
+.new-reply { flex: none; padding: 0 5px; border: 1px solid var(--orca-primary); border-radius: 999px; color: var(--orca-primary); font-weight: 600; }
 .level { font-weight: 600; }
 .level[data-tone='danger'] { color: var(--orca-destructive); }
 .level[data-tone='warning'] { color: var(--tone-warning); }

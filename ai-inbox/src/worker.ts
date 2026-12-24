@@ -25,6 +25,8 @@ import {
   deleteNote,
   deserializeNotes,
   markAllNotesRead,
+  markNoteOpened,
+  type SeenVersion,
   queryNotes,
   setNoteField,
   shouldNotify,
@@ -917,6 +919,14 @@ export default function activate(orca: OrcaWorkerApi): void {
     return persistAndBroadcast()
   })
 
+  orca.panels.handle('inbox.opened', async (input) => {
+    await readyPromise
+    const next = markNoteOpened(notes, input as SeenVersion)
+    if (next === notes) return buildSnapshot()
+    notes = next
+    return persistAndBroadcast()
+  })
+
   orca.panels.handle('inbox.setPinned', async (input) => {
     await readyPromise
     const { id, pinned } = input as { id: string; pinned: boolean }
@@ -1283,6 +1293,11 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
       // The note may have gained answers while the text was being delivered.
       const thread = notes.find((n) => n.id === note.id)?.replies
+      const shown = new Set((note.replies ?? []).map((r) => r.id))
+      const answeredDuringSend = thread?.some((r) => r.from === 'ai' && !shown.has(r.id))
+      if (!answeredDuringSend) {
+        notes = setNoteField(notes, note.id, { read: true }, now)
+      }
       notes = appendReply(notes, note.id, {
         id: createReplyId(now),
         from: 'user',

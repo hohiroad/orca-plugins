@@ -18,6 +18,8 @@ export interface PanelState {
   draftLevel: NoteLevel
   /** The note whose body, thread and reply box are shown; the others are one row each. */
   openNoteId: string | null
+  aboveOpened: readonly string[] | null
+  keepUnread: boolean
   /** For the open note only; each goes back to folded when another note opens. */
   earlierOpen: boolean
   bodyOpen: boolean
@@ -67,6 +69,8 @@ export function initialState(now: number): PanelState {
     draftBody: '',
     draftLevel: 'info',
     openNoteId: null,
+    aboveOpened: null,
+    keepUnread: false,
     earlierOpen: false,
     bodyOpen: false,
     detailsOpen: false,
@@ -118,15 +122,35 @@ export function hostOptions(notes: readonly InboxNote[]): { value: string; label
   return [{ value: 'all', label: 'All hosts' }, ...sorted.map((h) => ({ value: h, label: h }))]
 }
 
+export function isSeen(note: InboxNote): boolean {
+  return note.read && !note.unseen
+}
+
+function withOpenInPlace(notes: readonly InboxNote[], openId: string, above: readonly string[]): readonly InboxNote[] {
+  const open = notes.find((n) => n.id === openId)
+  if (!open?.read) return notes
+  const others = notes.filter((n) => n !== open)
+  const at = others.findIndex((n) => {
+    if (n.pinned !== open.pinned) return open.pinned
+    if (n.read || n.createdAt !== open.createdAt) return n.read || n.createdAt < open.createdAt
+    return !above.includes(n.id)
+  })
+  return at < 0 ? [...others, open] : [...others.slice(0, at), open, ...others.slice(at)]
+}
+
+type ListState = Pick<PanelState, 'snapshot' | 'tab' | 'hostFilter' | 'search'> & Partial<Pick<PanelState, 'openNoteId' | 'aboveOpened'>>
+
 /** The notes the current tab, host and search show, in the order the worker sent them. */
-export function visibleNotes(state: Pick<PanelState, 'snapshot' | 'tab' | 'hostFilter' | 'search'>): InboxNote[] {
+export function visibleNotes(state: ListState): InboxNote[] {
   const q = state.search.trim().toLowerCase()
-  return state.snapshot.notes.filter((n) => {
+  const heldId = state.aboveOpened && state.openNoteId ? state.openNoteId : null
+  const notes = heldId ? withOpenInPlace(state.snapshot.notes, heldId, state.aboveOpened ?? []) : state.snapshot.notes
+  return notes.filter((n) => {
     if (state.tab === 'archived') {
       if (!n.archived) return false
     } else {
       if (n.archived) return false
-      if (state.tab === 'unread' && n.read) return false
+      if (state.tab === 'unread' && n.read && n.id !== heldId) return false
       if (state.tab === 'pinned' && !n.pinned) return false
     }
     if (state.hostFilter !== 'all' && noteHost(n) !== state.hostFilter) return false
