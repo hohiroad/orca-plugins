@@ -285,7 +285,7 @@ declare module 'orca' {
     'inbox.sync': { input?: {}; output: InboxSnapshot }
     'inbox.add': { input: NewNoteInput; output: InboxSnapshot }
     'inbox.setRead': { input: { id: string; read: boolean }; output: InboxSnapshot }
-    'inbox.opened': { input: { id: string; seenUpdatedAt: number }; output: InboxSnapshot }
+    'inbox.opened': { input: { id: string; seenUpdatedAt: number; seenAnswerIds: string[] }; output: InboxSnapshot }
     'inbox.setPinned': { input: { id: string; pinned: boolean }; output: InboxSnapshot }
     'inbox.setArchived': { input: { id: string; archived: boolean }; output: InboxSnapshot }
     'inbox.delete': { input: { id: string }; output: InboxSnapshot }

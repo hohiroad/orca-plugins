@@ -1418,7 +1418,7 @@ test('open: opening marks a note read once, and it keeps its place in Unread and
   const ids = (tab) => visibleNotes({ ...store.get(), tab }).map((n) => n.id)
   const reads = () => bridge.calls.filter(([name]) => name === 'inbox.opened').map(([, input]) => input)
   await actions.toggleNote(mid)
-  assert.deepEqual(reads(), [{ id: 'note_mid', seenUpdatedAt: mid.updatedAt }])
+  assert.deepEqual(reads(), [{ id: 'note_mid', seenUpdatedAt: mid.updatedAt, seenAnswerIds: [] }])
   assert.equal(store.get().snapshot.notes.at(-1).id, 'note_mid')
   assert.deepEqual(ids('unread'), ['note_new', 'note_mid', 'note_old'])
   assert.deepEqual(ids('all'), ['note_new', 'note_mid', 'note_old'])
@@ -1473,12 +1473,20 @@ test('open: notes that arrived in the same millisecond keep their order when one
   for (const opened of batch) {
     const { store, actions } = setup(
       { snapshot: snapshot(sortNotes(batch)), tab: 'unread' },
-      { 'inbox.opened': ({ id, seenUpdatedAt }) => snapshot(markNoteOpened(store.get().snapshot.notes, id, seenUpdatedAt, NOW)) }
+      { 'inbox.opened': (seen) => snapshot(markNoteOpened(store.get().snapshot.notes, seen, NOW)) }
     )
     await actions.toggleNote(opened)
     assert.equal(store.get().snapshot.notes.at(-1).id, opened.id)
     for (const tab of ['unread', 'all']) assert.deepEqual(visibleNotes({ ...store.get(), tab }).map((n) => n.id), ['x', 'y', 'z'])
   }
+})
+
+test('open: a pinned note stays among the pinned ones, and another one below them', () => {
+  const pinnedRead = note({ id: 'p1', pinned: true, read: true })
+  const plain = note({ id: 'u1' })
+  const ids = (notes, openNoteId) => visibleNotes({ ...initialState(NOW), tab: 'all', snapshot: snapshot(notes), openNoteId, aboveOpened: [] }).map((n) => n.id)
+  assert.deepEqual(ids([pinnedRead, plain, note({ id: 'o', read: true })], 'o'), ['p1', 'o', 'u1'])
+  assert.deepEqual(ids([note({ id: 'o', pinned: true, read: true }), note({ id: 'u1', createdAt: NOW })], 'o'), ['o', 'u1'])
 })
 
 test('open: an answer that comes while a tab or a search hides the open note stays new', { timeout: 10_000 }, async () => {
@@ -1506,6 +1514,8 @@ test('view: unread, a new answer and a never opened done note each look differen
   assert.deepEqual(marks({ unseen: 'reply' }), [true, 'new-reply', true])
   assert.deepEqual(marks({ level: 'done', read: true, unseen: 'note' }), [true, 'dot hollow', true])
   assert.deepEqual(marks({ read: true }), [false, undefined, false])
+  const archived = find(viewWith({ snapshot: snapshot([note({ archived: true, read: true, unseen: 'note' })]), tab: 'archived' }).tree(), (x) => x.tag === 'article')
+  assert.equal(find(archived, (x) => /^dot/.test(x.attrs.class ?? '')), null)
   assert.match(textOf(row({ unseen: 'reply' })), /返信あり/)
   const header = (over) => find(viewWith({ snapshot: snapshot([note(over)]) }).tree(), byLabel('Mark all read'))
   assert.ok(header({ read: true, unseen: 'note' }))

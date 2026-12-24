@@ -15,6 +15,7 @@ import {
   deserializeNotes,
   markAllNotesRead,
   markNoteOpened,
+  answerIds,
   pruneNotes,
   queryNotes,
   setNoteField,
@@ -2982,6 +2983,7 @@ test('a peer that read the same line into a note with another id does not bring 
   assert.equal(isCopyOfGoneNote(sizedNote('there', { updatedAt: 1200, lastSentAt: 1 }), posted), false)
 })
 
+const openedAs = (notes, id, seenUpdatedAt, now) => markNoteOpened(notes, { id, seenUpdatedAt, seenAnswerIds: answerIds(notes.find((n) => n.id === id)) }, now)
 const DAY = 24 * 60 * 60 * 1000
 const userReply = (at) => ({ id: `u${at}`, from: 'user', at, text: 'go?' })
 const plainNote = (over = {}) => ({ ...deserializeNotes([{ id: 'n', title: 'T', body: '', level: 'warn', source: 'http', createdAt: 1000, updatedAt: 1000 }])[0], ...over })
@@ -3058,8 +3060,10 @@ test('a note waiting for an answer is kept like an unread one for a day, by size
 test('opened: looking at an old copy never undoes a newer change on a peer, and reaches the same version', () => {
   const merge = (local, remote) => mergePeerState({ notes: local, deleted: {} }, { notes: remote, deleted: {} }, 20, 9000)
   const old = [plainNote({ level: 'done', read: true, unseen: 'note' })]
-  const opened = markNoteOpened(old, 'n', 1000, 3000)
+  const opened = openedAs(old, 'n', 1000, 3000)
   assert.deepEqual([opened[0].read, opened[0].unseen, opened[0].updatedAt, opened[0].openedAt], [true, undefined, 1000, 3000])
+  assert.deepEqual(setNoteField(old, 'n', { read: true }, 3000), opened, 'Mark read on a hollow dot is the same as opening')
+  assert.deepEqual(markAllNotesRead(old, undefined, 3000), opened)
   const blocker = [plainNote({ title: 'Broken', level: 'blocker', updatedAt: 2000 })]
   for (const newer of [blocker, setNoteField(old, 'n', { pinned: true }, 2000), setNoteField(old, 'n', { archived: true }, 2000)]) {
     assert.deepEqual(merge(opened, newer).notes, newer)
@@ -3067,21 +3071,28 @@ test('opened: looking at an old copy never undoes a newer change on a peer, and 
   }
   const answered = applyAiReply(old, { id: 'r', noteId: 'n', text: 'A', at: 1000 }, 1000).notes
   for (const before of [old, answered, [plainNote()]]) {
-    const seen = markNoteOpened(before, 'n', 1000, 3000)
+    const seen = openedAs(before, 'n', 1000, 3000)
     assert.deepEqual(merge(before, seen).notes, seen)
+    assert.equal(merge(before, seen).changed, true, 'the peer saves that the note was opened')
     assert.equal(merge(seen, before).changed, false)
     // A peer on an older version returns the note without the time it was opened, and without marks.
     const { openedAt: _o, unseen: _u, ...stripped } = seen[0]
     assert.equal(merge(seen, [stripped]).changed, false)
   }
+  for (const field of ['unseen', 'openedAt']) {
+    const [copy] = opened
+    const without = { ...copy, unseen: 'note', openedAt: 3000 }
+    const other = field === 'unseen' ? copy : { ...without, openedAt: 4000 }
+    assert.equal(merge([without], [other]).changed, true, field)
+  }
   const late = applyAiReply(old, { id: 'r', noteId: 'n', text: 'A', at: 2000 }, 2000).notes
-  assert.equal(markNoteOpened(late, 'n', 1000, 3000), late)
-  assert.equal(markNoteOpened(opened, 'n', 1000, 4000), opened, 'opening a seen note changes nothing')
+  assert.equal(openedAs(late, 'n', 1000, 3000), late)
+  assert.equal(openedAs(opened, 'n', 1000, 4000), opened, 'opening a seen note changes nothing')
 })
 
 test('opened: a note just opened is not the first to go in a full inbox', () => {
   const notes = Array.from({ length: 30 }, (_, i) => plainNote({ id: `o${i}`, body: 'x'.repeat(3000), read: i !== 0, updatedAt: 1000 + i }))
-  const kept = fitNotes(markNoteOpened(notes, 'o0', 1000, 5000), 60_000, 70_000, 5000)
+  const kept = fitNotes(openedAs(notes, 'o0', 1000, 5000), 60_000, 70_000, 5000)
   assert.ok(kept.length < 30 && kept.some((n) => n.id === 'o0'))
 })
 

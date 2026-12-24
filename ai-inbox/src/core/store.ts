@@ -512,6 +512,11 @@ export function queryNotes(notes: readonly InboxNote[], options: NoteQueryOption
   return filtered.slice(0, limit)
 }
 
+function asOpened(note: InboxNote, now: number): InboxNote {
+  const { unseen: _unseen, ...rest } = note
+  return { ...rest, read: true, openedAt: Math.max(now, note.updatedAt + 1) }
+}
+
 export function setNoteField(
   notes: readonly InboxNote[],
   id: string,
@@ -525,6 +530,8 @@ export function setNoteField(
   return sortNotes(
     notes.map((n) => {
       if (n.id !== id) return n
+      const onlyClearsMark = n.read && n.unseen && patch.read && patch.pinned === undefined && patch.archived === undefined
+      if (onlyClearsMark) return asOpened(n, now)
       const next = { ...n, ...cleanPatch, updatedAt: now }
       if (patch.read !== undefined) delete next.unseen
       return next
@@ -532,12 +539,22 @@ export function setNoteField(
   )
 }
 
-export function markNoteOpened(notes: InboxNote[], id: string, seenUpdatedAt: number, now = Date.now()): InboxNote[] {
-  const note = notes.find((n) => n.id === id)
-  if (!note || note.updatedAt !== seenUpdatedAt || (note.read && !note.unseen)) return notes
-  const { unseen: _unseen, ...rest } = note
-  const opened: InboxNote = { ...rest, read: true, openedAt: Math.max(now, seenUpdatedAt + 1) }
-  return sortNotes(notes.map((n) => (n === note ? opened : n)))
+export function answerIds(note: InboxNote): string[] {
+  return (note.replies ?? []).filter((r) => r.from === 'ai').map((r) => r.id)
+}
+
+export interface SeenVersion {
+  id: string
+  seenUpdatedAt: number
+  seenAnswerIds: readonly string[]
+}
+
+export function markNoteOpened(notes: InboxNote[], seen: SeenVersion, now = Date.now()): InboxNote[] {
+  const note = notes.find((n) => n.id === seen.id)
+  if (!note || note.updatedAt !== seen.seenUpdatedAt || (note.read && !note.unseen)) return notes
+  const answerSyncedSinceShown = answerIds(note).some((id) => !seen.seenAnswerIds.includes(id))
+  if (answerSyncedSinceShown) return notes
+  return sortNotes(notes.map((n) => (n === note ? asOpened(n, now) : n)))
 }
 
 export function markAllNotesRead(
@@ -549,6 +566,7 @@ export function markAllNotesRead(
     notes.map((n) => {
       if (n.archived || (n.read && !n.unseen)) return n
       if (hostId && n.hostId !== hostId) return n
+      if (n.read) return asOpened(n, now)
       const { unseen: _unseen, ...rest } = n
       return { ...rest, read: true, updatedAt: now }
     })

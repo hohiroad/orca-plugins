@@ -84,9 +84,10 @@ export function createActions(bridge: Bridge, store: Store): Actions {
   }
 
   async function markSeen(notes: readonly InboxNote[]): Promise<void> {
-    for (const { id, updatedAt } of notes) {
+    for (const note of notes) {
+      const seenAnswerIds = (note.replies ?? []).filter((r) => r.from === 'ai').map((r) => r.id)
       try {
-        set({ snapshot: (await bridge.request('inbox.opened', { id, seenUpdatedAt: updatedAt })) as InboxSnapshot })
+        set({ snapshot: (await bridge.request('inbox.opened', { id: note.id, seenUpdatedAt: note.updatedAt, seenAnswerIds })) as InboxSnapshot })
       } catch (err) {
         set({ feedback: message(err) })
       }

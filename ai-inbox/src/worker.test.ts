@@ -2228,12 +2228,22 @@ test('opening marks only the shown version read; a reply marks its note read, bu
     assert.equal(res.ok, true, res.message)
   }
 
-  await worker.request('inbox.opened', { id, seenUpdatedAt: updatedAt })
+  await worker.request('inbox.opened', { id, seenUpdatedAt: updatedAt, seenAnswerIds: [] })
   assert.deepEqual(await state(), [true, undefined])
   await new Promise((resolve) => setTimeout(resolve, 5))
   await answer('first')
-  await worker.request('inbox.opened', { id, seenUpdatedAt: updatedAt })
+  await worker.request('inbox.opened', { id, seenUpdatedAt: updatedAt, seenAnswerIds: [] })
   assert.deepEqual(await state(), [false, 'reply'], 'the panel had not shown this answer yet')
+  const [shown] = ((await worker.request('inbox.snapshot')) as InboxSnapshot).notes
+  const peerCopy = { ...added.notes[0], unseen: 'reply', replies: [{ id: 'synced', from: 'ai', at: updatedAt + 1, text: 'synced' }] }
+  const pushed = await fetch(`http://127.0.0.1:${port}/sync`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: 'Bearer s3cret' },
+    body: JSON.stringify({ notes: [peerCopy], deleted: {} })
+  })
+  assert.equal(pushed.status, 200)
+  await worker.request('inbox.opened', { id, seenUpdatedAt: shown.updatedAt, seenAnswerIds: ['first'] })
+  assert.deepEqual(await state(), [false, 'reply'], 'the answer from the peer was not on screen')
   await reply()
   assert.deepEqual(await state(), [true, undefined])
   duringSend = 'late'

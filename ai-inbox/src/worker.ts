@@ -26,6 +26,7 @@ import {
   deserializeNotes,
   markAllNotesRead,
   markNoteOpened,
+  type SeenVersion,
   queryNotes,
   setNoteField,
   shouldNotify,
@@ -920,8 +921,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.panels.handle('inbox.opened', async (input) => {
     await readyPromise
-    const { id, seenUpdatedAt } = input as { id: string; seenUpdatedAt: number }
-    const next = markNoteOpened(notes, id, seenUpdatedAt)
+    const next = markNoteOpened(notes, input as SeenVersion)
     if (next === notes) return buildSnapshot()
     notes = next
     return persistAndBroadcast()
