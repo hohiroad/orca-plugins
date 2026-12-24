@@ -2980,3 +2980,79 @@ test('a peer that read the same line into a note with another id does not bring 
   assert.equal(isCopyOfGoneNote(sizedNote('there', { updatedAt: 1200 }), posted), true)
   assert.equal(isCopyOfGoneNote(sizedNote('there', { updatedAt: 1200, lastSentAt: 1 }), posted), false)
 })
+
+const DAY = 24 * 60 * 60 * 1000
+const userReply = (at) => ({ id: `u${at}`, from: 'user', at, text: 'go?' })
+const plainNote = (over = {}) => ({ ...deserializeNotes([{ id: 'n', title: 'T', body: '', level: 'warn', source: 'http', createdAt: 1000, updatedAt: 1000 }])[0], ...over })
+
+test('unseen: a done note stays marked until it is read by hand, and is not counted', () => {
+  const sent = (input, notes = [], now = 1000) => upsertNote(notes, { source: 'http', dedupeKey: 'job', title: 'Job', ...input }, 20, now).notes
+  const done = sent({ level: 'done', read: true })
+  assert.deepEqual([done[0].read, done[0].unseen], [true, 'note'])
+  assert.equal(computeCounts(done).unreadCount, 0)
+  assert.equal(deserializeNotes(done)[0].unseen, 'note', 'kept over a restart')
+  assert.equal(setNoteField(done, done[0].id, { pinned: true })[0].unseen, 'note')
+  assert.equal(setNoteField(done, done[0].id, { read: true })[0].unseen, undefined)
+  assert.equal(markAllNotesRead(done)[0].unseen, undefined)
+  // An unread note closed by its sender was not opened either; a note the user read stays seen.
+  assert.equal(sent({ level: 'done', read: true }, sent({ level: 'warn' }), 2000)[0].unseen, 'note')
+  const opened = markAllNotesRead(sent({ level: 'warn' }))
+  assert.equal(sent({ level: 'done', read: true }, opened, 2000)[0].unseen, undefined)
+  const reopened = sent({ level: 'done', reopen: true }, done, 2000)[0]
+  assert.deepEqual([reopened.read, reopened.unseen], [false, undefined])
+  // Notes saved before the mark existed count as seen.
+  assert.equal(deserializeNotes([{ id: 'x', title: 'Old', read: true }])[0].unseen, undefined)
+})
+
+test('unseen: an answer marks the note until it is read, and a later done does not hide it', () => {
+  const answered = applyAiReply([plainNote({ dedupeKey: 'job', read: true })], { id: 'r', noteId: 'n', text: 'Done it', at: 1500 }, 1500).notes
+  assert.deepEqual([answered[0].read, answered[0].unseen], [false, 'reply'])
+  for (const input of [{ level: 'done', body: 'all good' }, { level: 'warn' }]) {
+    const closed = upsertNote(answered, { source: 'http', dedupeKey: 'job', title: 'T', read: true, ...input }, 20, 2000).notes[0]
+    assert.deepEqual([closed.read, closed.unseen, closed.level], [false, 'reply', input.level])
+  }
+  const read = setNoteField(answered, 'n', { read: true }, 2500)
+  assert.equal(upsertNote(read, { source: 'http', dedupeKey: 'job', title: 'T', level: 'done', read: true }, 20, 3000).notes[0].read, true)
+})
+
+test('unseen: sync keeps an answer new when the note was read or archived where it had not arrived', () => {
+  const base = [plainNote()]
+  const answered = applyAiReply(base, { id: 'r', noteId: 'n', text: 'A', at: 1500 }, 1500).notes
+  const merge = (local, remote) => mergePeerState({ notes: local, deleted: {} }, { notes: remote, deleted: {} }, 20, 4000)
+  for (const patch of [{ read: true }, { read: true, archived: true }]) {
+    const readElsewhere = setNoteField(base, 'n', patch, 3000)
+    const here = merge(readElsewhere, answered)
+    const there = merge(answered, readElsewhere)
+    for (const { notes } of [here, there]) assert.deepEqual([notes[0].read, notes[0].archived, notes[0].unseen], [false, false, 'reply'])
+    assert.deepEqual(here.notes, there.notes)
+    assert.deepEqual([here.addedReplies.length, there.addedReplies.length], [1, 0])
+    assert.equal(merge(here.notes, there.notes).changed, false)
+    assert.deepEqual(merge(here.notes, readElsewhere).notes, here.notes, 'the old copy again changes nothing')
+    const opened = setNoteField(here.notes, 'n', { read: true }, 3500)
+    assert.deepEqual([merge(there.notes, opened).notes[0].read, merge(there.notes, opened).notes[0].unseen], [true, undefined])
+  }
+  // Read after the answer arrived: seen everywhere.
+  assert.equal(merge(answered, setNoteField(answered, 'n', { read: true }, 3000)).notes[0].read, true)
+})
+
+test('unseen: a peer on an older version, which returns notes without the mark, does not clear it', () => {
+  const { unseen: _lost, ...done } = plainNote({ read: true, unseen: 'note' })
+  const result = mergePeerState({ notes: [{ ...done, unseen: 'note' }], deleted: {} }, { notes: [done], deleted: {} }, 20, 4000)
+  assert.deepEqual([result.notes[0].unseen, result.changed], ['note', false])
+})
+
+test('a note waiting for an answer is kept like an unread one for a day, by size and by count', () => {
+  const now = 10 * DAY
+  const big = (id, over) => plainNote({ id, title: id, body: 'x'.repeat(3000), read: true, updatedAt: now - 5 * DAY, createdAt: now - 5 * DAY, ...over })
+  const others = Array.from({ length: 30 }, (_, i) => big(`o${i}`, { updatedAt: now - DAY + i, createdAt: now - DAY + i }))
+  const ids = (notes) => notes.map((n) => n.id)
+  for (const archived of [false, true]) {
+    const asked = (ago) => big('asked', { archived, replies: [userReply(now - ago)] })
+    const answered = big('asked', { archived, replies: [userReply(now - 2000), { id: 'a', from: 'ai', at: now - 1000, text: 'ok' }] })
+    const fit = (note) => ids(fitNotes([...others, note], 60_000, 70_000, now)).includes('asked')
+    const prune = (note) => ids(pruneNotes([...others, note], 20, now)).includes('asked')
+    assert.deepEqual([fit(asked(1000)), prune(asked(1000))], [true, true])
+    assert.deepEqual([fit(asked(DAY + 1)), prune(asked(DAY + 1))], [false, false])
+    assert.deepEqual([fit(answered), prune(answered)], [false, false])
+  }
+})

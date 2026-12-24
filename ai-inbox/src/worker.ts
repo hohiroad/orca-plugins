@@ -1283,6 +1283,11 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
       // The note may have gained answers while the text was being delivered.
       const thread = notes.find((n) => n.id === note.id)?.replies
+      // Replying means the note was read, except for an answer that came after the send began.
+      const shown = new Set((note.replies ?? []).map((r) => r.id))
+      if (!thread?.some((r) => r.from === 'ai' && !shown.has(r.id))) {
+        notes = setNoteField(notes, note.id, { read: true }, now)
+      }
       notes = appendReply(notes, note.id, {
         id: createReplyId(now),
         from: 'user',

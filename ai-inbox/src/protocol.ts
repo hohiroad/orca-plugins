@@ -71,6 +71,11 @@ export interface InboxNote {
   tags: string[]
   pinned: boolean
   read: boolean
+  /**
+   * `note`: arrived read (done, or sent with `read`) and never opened. `reply`: unread, and an
+   * agent's answer came since the person last opened the note. Absent once they have seen it.
+   */
+  unseen?: 'note' | 'reply'
   archived: boolean
   createdAt: number
   updatedAt: number

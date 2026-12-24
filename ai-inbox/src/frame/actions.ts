@@ -5,7 +5,7 @@
  */
 import type { InboxNote, InboxSnapshot, NoteLevel, ReplyChoice } from '../protocol.ts'
 import { isSafeHref } from './vdom.ts'
-import { canReply, type PanelState, type Store, type Tab } from './state.ts'
+import { canReply, isSeen, type PanelState, type Store, type Tab } from './state.ts'
 
 export interface Bridge {
   request(name: string, input?: unknown): Promise<unknown>
@@ -31,7 +31,7 @@ export interface Actions {
   setDraftLevel(value: NoteLevel): void
   addDraft(): Promise<void>
   jump(note: InboxNote, openFile: boolean): Promise<void>
-  /** Opens a note (and checks where a reply would go), or closes it when it is the open one. */
+  /** Opens a note, which marks it read (and checks where a reply would go), or closes the open one. */
   toggleNote(note: InboxNote): Promise<void>
   toggleEarlier(): void
   toggleBody(): void
@@ -80,6 +80,17 @@ export function createActions(bridge: Bridge, store: Store): Actions {
       set({ snapshot })
     } catch (err) {
       set({ feedback: message(err) })
+    }
+  }
+
+  /** Marks notes read because they were opened. A failure shows; a notice already there stays. */
+  async function markSeen(notes: readonly InboxNote[]): Promise<void> {
+    for (const { id } of notes) {
+      try {
+        set({ snapshot: (await bridge.request('inbox.setRead', { id, read: true })) as InboxSnapshot })
+      } catch (err) {
+        set({ feedback: message(err) })
+      }
     }
   }
 
@@ -163,9 +174,15 @@ export function createActions(bridge: Bridge, store: Store): Actions {
       }
     },
     async toggleNote(note) {
-      const closing = get().openNoteId === note.id
+      const { openNoteId, keepUnread, snapshot } = get()
+      const closing = openNoteId === note.id
+      // An answer that came while a note was open was on screen, so closing the note marks it read.
+      const closed = keepUnread ? undefined : snapshot.notes.find((n) => n.id === openNoteId)
+      const seen = [closed, closing ? undefined : note].filter((n) => n !== undefined && !isSeen(n)) as InboxNote[]
       set({
         openNoteId: closing ? null : note.id,
+        openedUnread: !closing && !note.read,
+        keepUnread: false,
         earlierOpen: false,
         bodyOpen: false,
         detailsOpen: false,
@@ -174,7 +191,8 @@ export function createActions(bridge: Bridge, store: Store): Actions {
         replyTarget: null,
         replyDraft: ''
       })
-      if (!closing && canReply(get(), note)) await actions.openReply(note)
+      const target = !closing && canReply(get(), note) ? actions.openReply(note) : undefined
+      await Promise.all([target, markSeen(seen)])
     },
     toggleEarlier() {
       set({ earlierOpen: !get().earlierOpen })
@@ -247,7 +265,7 @@ export function createActions(bridge: Bridge, store: Store): Actions {
           const { notice: _notice, chosen: _chosen, ...settled } = sentTarget ?? { ok: false, message: '' }
           set({
             ...(res.snapshot ? { snapshot: res.snapshot } : {}),
-            ...(get().replyNoteId === note.id ? { replyDraft: '' } : {}),
+            ...(get().replyNoteId === note.id ? { replyDraft: '', keepUnread: false } : {}),
             ...(sentTarget && (sentTarget.notice || sentTarget.chosen) ? { replyTarget: settled } : {}),
             savedDrafts,
             feedback: res.warning ?? null
@@ -270,7 +288,10 @@ export function createActions(bridge: Bridge, store: Store): Actions {
         set({ feedback: message(err) })
       }
     },
-    setRead: (note, read) => run('inbox.setRead', { id: note.id, read }),
+    setRead(note, read) {
+      if (get().openNoteId === note.id) set({ keepUnread: !read })
+      return run('inbox.setRead', { id: note.id, read })
+    },
     setPinned: (note, pinned) => run('inbox.setPinned', { id: note.id, pinned }),
     setArchived: (note, archived) => run('inbox.setArchived', { id: note.id, archived }),
     remove: (note) => run('inbox.delete', { id: note.id }),

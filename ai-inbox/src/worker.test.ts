@@ -2175,3 +2175,18 @@ for (const way of ['pull', 'push'] as const) {
     }
   })
 }
+
+test('replying in an inbox full of unread notes keeps the note, so its answer can arrive', async () => {
+  const asked = { ...nearlyFullInbox(1)[0], id: 'asked', title: 'Ask', body: '', read: true, terminalId: 'term_7', workspaceId: 'repo-1::/home/dev/work/api' }
+  const host = mockHost({
+    settings: REPLY_SETTINGS,
+    storage: { [STORAGE_KEY_NOTES]: [...nearlyFullInbox(64, { read: false }), asked] as never },
+    results: REPLY_RESULTS
+  })
+  worker = await mountWorker(main, { host })
+  const sent = (await worker.request('inbox.reply', { id: 'asked', text: 'Go', terminalId: 'term_7' })) as ReplyResult
+  assert.equal(sent.ok, true, sent.message)
+  const filled = (await worker.request('inbox.add', { title: 'More', body: 'z'.repeat(3900), level: 'warn' })) as InboxSnapshot
+  const kept = filled.notes.find((n) => n.id === 'asked')
+  assert.deepEqual([kept?.read, kept?.replies?.length], [true, 1])
+})

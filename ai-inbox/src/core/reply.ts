@@ -431,6 +431,14 @@ export function appendReply(
   )
 }
 
+const AWAITING_ANSWER_MS = 24 * 60 * 60 * 1000
+
+/** Whether the user wrote last, within a day: without its note, the agent's answer has nowhere to go. */
+export function awaitsAnswer(note: InboxNote, now = Date.now()): boolean {
+  const last = note.replies?.at(-1)
+  return last?.from === 'user' && now - last.at < AWAITING_ANSWER_MS
+}
+
 export interface AiReplyApplied {
   notes: InboxNote[]
   result: ReplyIngestResult
@@ -494,6 +502,7 @@ export function applyAiReply(
   const note: InboxNote = {
     ...withThread(prev, mergeThread(prev, { replies: [reply] })),
     read: false,
+    unseen: 'reply',
     archived: false,
     updatedAt: now
   }

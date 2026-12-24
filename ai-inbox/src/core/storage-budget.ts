@@ -1,5 +1,5 @@
 import type { InboxNote, NewNoteInput } from '../protocol.ts'
-import { normalizeDroppedReplies, withThread } from './reply.ts'
+import { awaitsAnswer, normalizeDroppedReplies, withThread } from './reply.ts'
 import { createNoteFromInput, REPLAYED_SOURCES } from './store.ts'
 
 /** Orca refuses a stored value over this many bytes of JSON, and then nothing is saved or announced. */
@@ -36,13 +36,14 @@ function withShorterThread(note: InboxNote): InboxNote {
 
 /**
  * Makes the notes fit the storage. Over `maxBytes`, archived notes go first, then read ones, the least
- * recently changed first; the last read one changed stays while Orca takes it. Only when unread and
- * pinned notes alone are over `maxStored` are their longest threads halved, again and again down to the
- * last answer, and after that the oldest unread notes go. Pinned notes
- * and the newest unread one always stay; if those are too much, nothing goes and saving fails, so that the
- * sender hears of it. Returns the same array when they fit below `maxBytes`, or not at all.
+ * recently changed first; the last read one changed stays while Orca takes it. A note waiting for an
+ * agent's answer counts as unread. Only when unread and pinned notes alone are over `maxStored` are
+ * their longest threads halved, again and again down to the last answer, and after that the oldest
+ * unread notes go. Pinned notes and the newest unread one always stay; if those are too much, nothing
+ * goes and saving fails, so that the sender hears of it. Returns the same array when they fit below
+ * `maxBytes`, or not at all.
  */
-export function fitNotes(notes: InboxNote[], maxBytes = MAX_NOTES_BYTES, maxStored = MAX_STORED_BYTES): InboxNote[] {
+export function fitNotes(notes: InboxNote[], maxBytes = MAX_NOTES_BYTES, maxStored = MAX_STORED_BYTES, now = Date.now()): InboxNote[] {
   // Each note is counted with one separator; the brackets take the place of the last one.
   let total = 1
   const sizes = new Map<string, number>()
@@ -61,8 +62,9 @@ export function fitNotes(notes: InboxNote[], maxBytes = MAX_NOTES_BYTES, maxStor
       total -= sizes.get(n.id) ?? 0
     }
   }
-  drop(notes.filter((n) => !n.pinned && n.archived).sort(byAge), maxBytes)
-  const read = notes.filter((n) => !n.pinned && !n.archived && n.read).sort(byAge)
+  const spare = notes.filter((n) => !n.pinned && !awaitsAnswer(n, now))
+  drop(spare.filter((n) => n.archived).sort(byAge), maxBytes)
+  const read = spare.filter((n) => !n.archived && n.read).sort(byAge)
   drop(read.slice(0, -1), maxBytes)
   drop(read.slice(-1), maxStored)
 

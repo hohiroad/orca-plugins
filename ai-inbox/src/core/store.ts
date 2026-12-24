@@ -8,7 +8,7 @@ import type {
   NotifyThreshold
 } from '../protocol.ts'
 import { normalizePathVariants } from './workspace-match.ts'
-import { normalizeDroppedReplies, normalizeReplies } from './reply.ts'
+import { awaitsAnswer, normalizeDroppedReplies, normalizeReplies } from './reply.ts'
 
 const VALID_LEVELS = new Set<NoteLevel>(['info', 'warn', 'blocker', 'done'])
 /** Sources whose lines are read again on every sync. */
@@ -196,6 +196,7 @@ export function deserializeNotes(raw: unknown): InboxNote[] {
     if (!created) continue
     created.read = Boolean(obj.read)
     created.archived = Boolean(obj.archived)
+    if (obj.unseen === (created.read ? 'note' : 'reply')) created.unseen = obj.unseen as InboxNote['unseen']
     if (typeof obj.lastSentAt === 'number' && Number.isFinite(obj.lastSentAt) && obj.lastSentAt > 0) {
       created.lastSentAt = Math.floor(obj.lastSentAt)
     }
@@ -223,7 +224,7 @@ export function sortNotes(notes: readonly InboxNote[]): InboxNote[] {
   })
 }
 
-export function pruneNotes(notes: readonly InboxNote[], maxItems: number): InboxNote[] {
+export function pruneNotes(notes: readonly InboxNote[], maxItems: number, now = Date.now()): InboxNote[] {
   const limit = Math.max(20, Math.min(1000, Math.floor(maxItems || 200)))
   if (notes.length <= limit) return sortNotes(notes)
 
@@ -231,6 +232,8 @@ export function pruneNotes(notes: readonly InboxNote[], maxItems: number): Inbox
   const unpinned = notes
     .filter((n) => !n.pinned)
     .sort((a, b) => {
+      const waiting = awaitsAnswer(a, now)
+      if (waiting !== awaitsAnswer(b, now)) return waiting ? -1 : 1
       if (a.archived !== b.archived) return a.archived ? 1 : -1
       return b.createdAt - a.createdAt
     })
@@ -299,7 +302,10 @@ export function upsertNote(
       ? Math.floor(input.createdAt)
       : undefined
   const senderRead = input.read === true && !reopenRequested
-  if (senderRead) candidate.read = true
+  if (senderRead) {
+    candidate.read = true
+    candidate.unseen = 'note'
+  }
   if (sentAt !== undefined) candidate.lastSentAt = sentAt
   const matchIdx = findMatchingNoteIndex(existing, candidate, now)
 
@@ -374,10 +380,12 @@ export function upsertNote(
       (candidate.filePath !== undefined && prev.filePath !== candidate.filePath)
 
     // Without a send time, a polled read flag applies only when its content is new to the note.
-    const applySenderRead = senderRead && (!polled || (sentAt !== undefined ? !replayed : contentChanged))
+    // An answer the user has not seen keeps the note unread: agents often answer, then send `done`.
+    const applySenderRead =
+      senderRead && prev.unseen !== 'reply' && (!polled || (sentAt !== undefined ? !replayed : contentChanged))
 
     if (applySenderRead && !contentChanged && !prev.read) {
-      const next = replaceAt(existing, matchIdx, { ...prev, read: true, ...(lastSentAt !== undefined ? { lastSentAt } : {}), updatedAt: now })
+      const next = replaceAt(existing, matchIdx, { ...prev, read: true, unseen: 'note', ...(lastSentAt !== undefined ? { lastSentAt } : {}), updatedAt: now })
       return { notes: pruneNotes(next, maxItems), added: null, updated: true, outcome: 'updated', existingId: prev.id }
     }
 
@@ -403,6 +411,8 @@ export function upsertNote(
       createdAt: reopen && candidate.source === 'agent-event' ? candidate.createdAt : prev.createdAt,
       updatedAt: now
     }
+    if (applySenderRead && !prev.read) merged.unseen = 'note'
+    else if (!merged.read && merged.unseen === 'note') delete merged.unseen
     if (lastSentAt !== undefined) merged.lastSentAt = lastSentAt
     if (candidate.dedupeKey !== undefined) merged.dedupeKey = candidate.dedupeKey
     if (candidate.filePath !== undefined) merged.filePath = candidate.filePath
@@ -508,7 +518,13 @@ export function setNoteField(
   if (patch.pinned !== undefined) cleanPatch.pinned = patch.pinned
   if (patch.archived !== undefined) cleanPatch.archived = patch.archived
   return sortNotes(
-    notes.map((n) => (n.id === id ? { ...n, ...cleanPatch, updatedAt: now } : n))
+    notes.map((n) => {
+      if (n.id !== id) return n
+      const next = { ...n, ...cleanPatch, updatedAt: now }
+      // Read or unread by the person's own hand: either way they know the note.
+      if (patch.read !== undefined) delete next.unseen
+      return next
+    })
   )
 }
 
@@ -519,9 +535,10 @@ export function markAllNotesRead(
 ): InboxNote[] {
   return sortNotes(
     notes.map((n) => {
-      if (n.archived || n.read) return n
+      if (n.archived || (n.read && !n.unseen)) return n
       if (hostId && n.hostId !== hostId) return n
-      return { ...n, read: true, updatedAt: now }
+      const { unseen: _unseen, ...rest } = n
+      return { ...rest, read: true, updatedAt: now }
     })
   )
 }
