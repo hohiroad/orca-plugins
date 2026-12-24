@@ -20,7 +20,8 @@ export function jsonBytes(value: unknown): number {
 }
 
 function byAge(a: InboxNote, b: InboxNote): number {
-  return a.updatedAt - b.updatedAt || a.createdAt - b.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  const touched = (n: InboxNote): number => Math.max(n.updatedAt, n.openedAt ?? 0)
+  return touched(a) - touched(b) || a.createdAt - b.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
 }
 
 /** The note without the older half of its thread, remembered as dropped so that no peer or line brings it back. */
@@ -62,9 +63,9 @@ export function fitNotes(notes: InboxNote[], maxBytes = MAX_NOTES_BYTES, maxStor
       total -= sizes.get(n.id) ?? 0
     }
   }
-  const spare = notes.filter((n) => !n.pinned && !awaitsAnswer(n, now))
-  drop(spare.filter((n) => n.archived).sort(byAge), maxBytes)
-  const read = spare.filter((n) => !n.archived && n.read).sort(byAge)
+  const removable = notes.filter((n) => !n.pinned && !awaitsAnswer(n, now))
+  drop(removable.filter((n) => n.archived).sort(byAge), maxBytes)
+  const read = removable.filter((n) => !n.archived && n.read).sort(byAge)
   drop(read.slice(0, -1), maxBytes)
   drop(read.slice(-1), maxStored)
 

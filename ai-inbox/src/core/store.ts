@@ -197,6 +197,7 @@ export function deserializeNotes(raw: unknown): InboxNote[] {
     created.read = Boolean(obj.read)
     created.archived = Boolean(obj.archived)
     if (obj.unseen === (created.read ? 'note' : 'reply')) created.unseen = obj.unseen as InboxNote['unseen']
+    if (typeof obj.openedAt === 'number' && Number.isFinite(obj.openedAt) && obj.openedAt > 0) created.openedAt = obj.openedAt
     if (typeof obj.lastSentAt === 'number' && Number.isFinite(obj.lastSentAt) && obj.lastSentAt > 0) {
       created.lastSentAt = Math.floor(obj.lastSentAt)
     }
@@ -232,14 +233,19 @@ export function pruneNotes(notes: readonly InboxNote[], maxItems: number, now = 
   const unpinned = notes
     .filter((n) => !n.pinned)
     .sort((a, b) => {
-      const waiting = awaitsAnswer(a, now)
-      if (waiting !== awaitsAnswer(b, now)) return waiting ? -1 : 1
       if (a.archived !== b.archived) return a.archived ? 1 : -1
       return b.createdAt - a.createdAt
     })
 
   const remaining = Math.max(0, limit - pinned.length)
-  return sortNotes([...pinned, ...unpinned.slice(0, remaining)])
+  const repliedAt = (n: InboxNote): number => n.replies?.at(-1)?.at ?? 0
+  const roomForWaiting = Math.floor(remaining / 2)
+  const waiting = unpinned
+    .filter((n) => awaitsAnswer(n, now))
+    .sort((a, b) => repliedAt(b) - repliedAt(a))
+    .slice(0, roomForWaiting)
+  const others = unpinned.filter((n) => !waiting.includes(n))
+  return sortNotes([...pinned, ...waiting, ...others.slice(0, remaining - waiting.length)])
 }
 
 function replaceAt(notes: readonly InboxNote[], idx: number, note: InboxNote): InboxNote[] {
@@ -380,13 +386,12 @@ export function upsertNote(
       (candidate.filePath !== undefined && prev.filePath !== candidate.filePath)
 
     // Without a send time, a polled read flag applies only when its content is new to the note.
-    // An answer the user has not seen keeps the note unread: agents often answer, then send `done`.
     const applySenderRead =
       senderRead && prev.unseen !== 'reply' && (!polled || (sentAt !== undefined ? !replayed : contentChanged))
 
     if (applySenderRead && !contentChanged && !prev.read) {
       const next = replaceAt(existing, matchIdx, { ...prev, read: true, unseen: 'note', ...(lastSentAt !== undefined ? { lastSentAt } : {}), updatedAt: now })
-      return { notes: pruneNotes(next, maxItems), added: null, updated: true, outcome: 'updated', existingId: prev.id }
+      return { notes: pruneNotes(next, maxItems, now), added: null, updated: true, outcome: 'updated', existingId: prev.id }
     }
 
     if (!contentChanged && !reopen) return unchanged(prev.read ? 'suppressed_read' : 'deduplicated')
@@ -421,7 +426,7 @@ export function upsertNote(
     const next = [...existing]
     next[matchIdx] = withDestination(merged)
     return {
-      notes: pruneNotes(next, maxItems),
+      notes: pruneNotes(next, maxItems, now),
       added: null,
       updated: true,
       outcome: 'updated',
@@ -430,7 +435,7 @@ export function upsertNote(
   }
 
   return {
-    notes: pruneNotes([candidate, ...existing], maxItems),
+    notes: pruneNotes([candidate, ...existing], maxItems, now),
     added: candidate,
     updated: true,
     outcome: 'added',
@@ -521,11 +526,18 @@ export function setNoteField(
     notes.map((n) => {
       if (n.id !== id) return n
       const next = { ...n, ...cleanPatch, updatedAt: now }
-      // Read or unread by the person's own hand: either way they know the note.
       if (patch.read !== undefined) delete next.unseen
       return next
     })
   )
+}
+
+export function markNoteOpened(notes: InboxNote[], id: string, seenUpdatedAt: number, now = Date.now()): InboxNote[] {
+  const note = notes.find((n) => n.id === id)
+  if (!note || note.updatedAt !== seenUpdatedAt || (note.read && !note.unseen)) return notes
+  const { unseen: _unseen, ...rest } = note
+  const opened: InboxNote = { ...rest, read: true, openedAt: Math.max(now, seenUpdatedAt + 1) }
+  return sortNotes(notes.map((n) => (n === note ? opened : n)))
 }
 
 export function markAllNotesRead(

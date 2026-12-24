@@ -348,7 +348,6 @@ function renderPreview(note: InboxNote, now: number): VElement | null {
   return note.body ? h('span', { class: 'preview' }, markdownLine(note.body)) : null
 }
 
-/** What the person has not seen: an answer, the note, or a note that needs no action (a hollow dot). */
 function renderUnseen(note: InboxNote): VElement | null {
   if (note.archived || isSeen(note)) return null
   if (note.unseen === 'reply') return h('span', { class: 'new-reply', attrs: { title: 'New reply' } }, '↩ 返信あり')

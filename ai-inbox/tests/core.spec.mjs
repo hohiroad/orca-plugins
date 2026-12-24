@@ -14,6 +14,7 @@ import {
   deleteNote,
   deserializeNotes,
   markAllNotesRead,
+  markNoteOpened,
   pruneNotes,
   queryNotes,
   setNoteField,
@@ -2994,13 +2995,11 @@ test('unseen: a done note stays marked until it is read by hand, and is not coun
   assert.equal(setNoteField(done, done[0].id, { pinned: true })[0].unseen, 'note')
   assert.equal(setNoteField(done, done[0].id, { read: true })[0].unseen, undefined)
   assert.equal(markAllNotesRead(done)[0].unseen, undefined)
-  // An unread note closed by its sender was not opened either; a note the user read stays seen.
   assert.equal(sent({ level: 'done', read: true }, sent({ level: 'warn' }), 2000)[0].unseen, 'note')
   const opened = markAllNotesRead(sent({ level: 'warn' }))
   assert.equal(sent({ level: 'done', read: true }, opened, 2000)[0].unseen, undefined)
   const reopened = sent({ level: 'done', reopen: true }, done, 2000)[0]
   assert.deepEqual([reopened.read, reopened.unseen], [false, undefined])
-  // Notes saved before the mark existed count as seen.
   assert.equal(deserializeNotes([{ id: 'x', title: 'Old', read: true }])[0].unseen, undefined)
 })
 
@@ -3031,7 +3030,6 @@ test('unseen: sync keeps an answer new when the note was read or archived where 
     const opened = setNoteField(here.notes, 'n', { read: true }, 3500)
     assert.deepEqual([merge(there.notes, opened).notes[0].read, merge(there.notes, opened).notes[0].unseen], [true, undefined])
   }
-  // Read after the answer arrived: seen everywhere.
   assert.equal(merge(answered, setNoteField(answered, 'n', { read: true }, 3000)).notes[0].read, true)
 })
 
@@ -3055,4 +3053,43 @@ test('a note waiting for an answer is kept like an unread one for a day, by size
     assert.deepEqual([fit(asked(DAY + 1)), prune(asked(DAY + 1))], [false, false])
     assert.deepEqual([fit(answered), prune(answered)], [false, false])
   }
+})
+
+test('opened: looking at an old copy never undoes a newer change on a peer, and reaches the same version', () => {
+  const merge = (local, remote) => mergePeerState({ notes: local, deleted: {} }, { notes: remote, deleted: {} }, 20, 9000)
+  const old = [plainNote({ level: 'done', read: true, unseen: 'note' })]
+  const opened = markNoteOpened(old, 'n', 1000, 3000)
+  assert.deepEqual([opened[0].read, opened[0].unseen, opened[0].updatedAt, opened[0].openedAt], [true, undefined, 1000, 3000])
+  const blocker = [plainNote({ title: 'Broken', level: 'blocker', updatedAt: 2000 })]
+  for (const newer of [blocker, setNoteField(old, 'n', { pinned: true }, 2000), setNoteField(old, 'n', { archived: true }, 2000)]) {
+    assert.deepEqual(merge(opened, newer).notes, newer)
+    assert.equal(merge(newer, opened).changed, false)
+  }
+  const answered = applyAiReply(old, { id: 'r', noteId: 'n', text: 'A', at: 1000 }, 1000).notes
+  for (const before of [old, answered, [plainNote()]]) {
+    const seen = markNoteOpened(before, 'n', 1000, 3000)
+    assert.deepEqual(merge(before, seen).notes, seen)
+    assert.equal(merge(seen, before).changed, false)
+    // A peer on an older version returns the note without the time it was opened, and without marks.
+    const { openedAt: _o, unseen: _u, ...stripped } = seen[0]
+    assert.equal(merge(seen, [stripped]).changed, false)
+  }
+  const late = applyAiReply(old, { id: 'r', noteId: 'n', text: 'A', at: 2000 }, 2000).notes
+  assert.equal(markNoteOpened(late, 'n', 1000, 3000), late)
+  assert.equal(markNoteOpened(opened, 'n', 1000, 4000), opened, 'opening a seen note changes nothing')
+})
+
+test('opened: a note just opened is not the first to go in a full inbox', () => {
+  const notes = Array.from({ length: 30 }, (_, i) => plainNote({ id: `o${i}`, body: 'x'.repeat(3000), read: i !== 0, updatedAt: 1000 + i }))
+  const kept = fitNotes(markNoteOpened(notes, 'o0', 1000, 5000), 60_000, 70_000, 5000)
+  assert.ok(kept.length < 30 && kept.some((n) => n.id === 'o0'))
+})
+
+test('notes waiting for an answer never crowd out one that just arrived', () => {
+  const now = 10 * DAY
+  const waiting = Array.from({ length: 20 }, (_, i) => plainNote({ id: `w${i}`, title: `W${i}`, read: true, createdAt: now - 5000 + i, replies: [userReply(now - 1000 + i)] }))
+  const { notes } = upsertNote(waiting, { source: 'http', title: 'New blocker', level: 'blocker' }, 20, now)
+  assert.equal(notes.length, 20)
+  assert.ok(notes.some((n) => n.title === 'New blocker'))
+  assert.ok(notes.some((n) => n.id === 'w19'))
 })

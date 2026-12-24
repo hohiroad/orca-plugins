@@ -18,9 +18,7 @@ export interface PanelState {
   draftLevel: NoteLevel
   /** The note whose body, thread and reply box are shown; the others are one row each. */
   openNoteId: string | null
-  /** The open note was unread when it was opened: it keeps its place in the list until it closes. */
-  openedUnread: boolean
-  /** The person marked the open note unread, so closing it leaves it so. */
+  aboveOpened: readonly string[] | null
   keepUnread: boolean
   /** For the open note only; each goes back to folded when another note opens. */
   earlierOpen: boolean
@@ -71,7 +69,7 @@ export function initialState(now: number): PanelState {
     draftBody: '',
     draftLevel: 'info',
     openNoteId: null,
-    openedUnread: false,
+    aboveOpened: null,
     keepUnread: false,
     earlierOpen: false,
     bodyOpen: false,
@@ -124,27 +122,29 @@ export function hostOptions(notes: readonly InboxNote[]): { value: string; label
   return [{ value: 'all', label: 'All hosts' }, ...sorted.map((h) => ({ value: h, label: h }))]
 }
 
-/** Whether the person has seen the note and every answer in it. */
 export function isSeen(note: InboxNote): boolean {
   return note.read && !note.unseen
 }
 
-/** The worker's order, with a note that opening has just marked read still among the unread ones. */
-function withOpenInPlace(notes: readonly InboxNote[], openId: string): readonly InboxNote[] {
+function withOpenInPlace(notes: readonly InboxNote[], openId: string, above: readonly string[]): readonly InboxNote[] {
   const open = notes.find((n) => n.id === openId)
   if (!open?.read) return notes
   const others = notes.filter((n) => n !== open)
-  const at = others.findIndex((n) => (n.pinned === open.pinned ? n.read || n.createdAt < open.createdAt : open.pinned))
+  const at = others.findIndex((n) => {
+    if (n.pinned !== open.pinned) return open.pinned
+    if (n.read || n.createdAt !== open.createdAt) return n.read || n.createdAt < open.createdAt
+    return !above.includes(n.id)
+  })
   return at < 0 ? [...others, open] : [...others.slice(0, at), open, ...others.slice(at)]
 }
 
-type ListState = Pick<PanelState, 'snapshot' | 'tab' | 'hostFilter' | 'search'> & Partial<Pick<PanelState, 'openNoteId' | 'openedUnread'>>
+type ListState = Pick<PanelState, 'snapshot' | 'tab' | 'hostFilter' | 'search'> & Partial<Pick<PanelState, 'openNoteId' | 'aboveOpened'>>
 
 /** The notes the current tab, host and search show, in the order the worker sent them. */
 export function visibleNotes(state: ListState): InboxNote[] {
   const q = state.search.trim().toLowerCase()
-  const heldId = state.openedUnread && state.openNoteId ? state.openNoteId : null
-  const notes = heldId ? withOpenInPlace(state.snapshot.notes, heldId) : state.snapshot.notes
+  const heldId = state.aboveOpened && state.openNoteId ? state.openNoteId : null
+  const notes = heldId ? withOpenInPlace(state.snapshot.notes, heldId, state.aboveOpened ?? []) : state.snapshot.notes
   return notes.filter((n) => {
     if (state.tab === 'archived') {
       if (!n.archived) return false

@@ -5,7 +5,7 @@
  */
 import type { InboxNote, InboxSnapshot, NoteLevel, ReplyChoice } from '../protocol.ts'
 import { isSafeHref } from './vdom.ts'
-import { canReply, isSeen, type PanelState, type Store, type Tab } from './state.ts'
+import { canReply, isSeen, visibleNotes, type PanelState, type Store, type Tab } from './state.ts'
 
 export interface Bridge {
   request(name: string, input?: unknown): Promise<unknown>
@@ -31,7 +31,7 @@ export interface Actions {
   setDraftLevel(value: NoteLevel): void
   addDraft(): Promise<void>
   jump(note: InboxNote, openFile: boolean): Promise<void>
-  /** Opens a note, which marks it read (and checks where a reply would go), or closes the open one. */
+  /** Opens a note (and checks where a reply would go), or closes it when it is the open one. */
   toggleNote(note: InboxNote): Promise<void>
   toggleEarlier(): void
   toggleBody(): void
@@ -83,11 +83,10 @@ export function createActions(bridge: Bridge, store: Store): Actions {
     }
   }
 
-  /** Marks notes read because they were opened. A failure shows; a notice already there stays. */
   async function markSeen(notes: readonly InboxNote[]): Promise<void> {
-    for (const { id } of notes) {
+    for (const { id, updatedAt } of notes) {
       try {
-        set({ snapshot: (await bridge.request('inbox.setRead', { id, read: true })) as InboxSnapshot })
+        set({ snapshot: (await bridge.request('inbox.opened', { id, seenUpdatedAt: updatedAt })) as InboxSnapshot })
       } catch (err) {
         set({ feedback: message(err) })
       }
@@ -176,12 +175,12 @@ export function createActions(bridge: Bridge, store: Store): Actions {
     async toggleNote(note) {
       const { openNoteId, keepUnread, snapshot } = get()
       const closing = openNoteId === note.id
-      // An answer that came while a note was open was on screen, so closing the note marks it read.
-      const closed = keepUnread ? undefined : snapshot.notes.find((n) => n.id === openNoteId)
-      const seen = [closed, closing ? undefined : note].filter((n) => n !== undefined && !isSeen(n)) as InboxNote[]
+      const ids = snapshot.notes.map((n) => n.id)
+      const leftOnScreen = keepUnread ? undefined : visibleNotes(get()).find((n) => n.id === openNoteId)
+      const seen = [leftOnScreen, closing ? undefined : note].filter((n) => n !== undefined && !isSeen(n)) as InboxNote[]
       set({
         openNoteId: closing ? null : note.id,
-        openedUnread: !closing && !note.read,
+        aboveOpened: closing || note.read ? null : ids.slice(0, ids.indexOf(note.id)),
         keepUnread: false,
         earlierOpen: false,
         bodyOpen: false,
