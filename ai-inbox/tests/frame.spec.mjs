@@ -618,6 +618,13 @@ test('bridge: each action sends the request and payload the worker handles', { t
   await reply.actions.sendReply(n)
   assert.deepEqual(reply.bridge.calls.at(-1), ['inbox.reply', { id: n.id, text: 'Go ahead\nline two', terminalId: 'term_7', environment: 'dev-box' }])
   assert.deepEqual([reply.store.get().replyNoteId, reply.store.get().replyDraft, reply.store.get().replyBusy], [n.id, '', false], 'the box stays open, empty')
+
+  const unsaved = setup(
+    { replyNoteId: n.id, replyTarget: { ok: true, terminalId: 'term_7', message: '' }, replyDraft: 'hi' },
+    { 'inbox.reply': { ok: true, message: 'Sent', warning: 'Sent, not saved.' } }
+  )
+  await unsaved.actions.sendReply(n)
+  assert.deepEqual([unsaved.store.get().replyDraft, unsaved.store.get().feedback], ['', 'Sent, not saved.'], 'a sent reply leaves the box, and says it was not saved')
 })
 
 test('bridge: replies are not sent empty, twice, to a stale note, or without a verified destination', { timeout: 10_000 }, async () => {

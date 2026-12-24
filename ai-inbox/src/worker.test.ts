@@ -317,6 +317,37 @@ test('replies to the note terminal on this Orca and records the reply under the 
   assert.deepEqual(worker.refusals, [])
 })
 
+test('a reply that reached the terminal counts as sent even when the inbox cannot save it', async () => {
+  const host = mockHost({ settings: REPLY_SETTINGS, results: REPLY_RESULTS })
+  let full = false
+  const activate: typeof main.default = (orca) =>
+    main.default({
+      ...orca,
+      storage: {
+        ...orca.storage,
+        set: async (...args: Parameters<typeof orca.storage.set>) => {
+          if (full) throw new Error('value exceeds 262144 bytes')
+          return orca.storage.set(...args)
+        }
+      }
+    })
+  worker = await mountWorker({ ...main, default: activate }, { host })
+  const added = (await worker.request('inbox.add', {
+    title: 'Deploy to staging?',
+    workspacePath: '/home/dev/work/api',
+    terminalId: 'term_7'
+  })) as InboxSnapshot
+  const note = added.notes[0]
+
+  full = true
+  const res = (await worker.request('inbox.reply', { id: note.id, text: 'ship it', terminalId: 'term_7' })) as ReplyResult
+  full = false
+  assert.equal(host.callsOf('terminal.sendText').length, 1)
+  assert.equal(res.ok, true)
+  assert.match(res.warning ?? '', /was sent, but the inbox could not save it \(value exceeds 262144 bytes\)/)
+  assert.equal(res.snapshot?.notes.find((n) => n.id === note.id)?.replies?.at(-1)?.text, 'ship it')
+})
+
 test('refuses to reply without a terminal, to a closed terminal, or when replies are off', async () => {
   const host = mockHost({ settings: REPLY_SETTINGS, results: REPLY_RESULTS })
   worker = await mountWorker(main, { host })

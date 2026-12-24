@@ -209,6 +209,8 @@ export interface ReplyResult {
   ok: boolean
   message: string
   snapshot?: InboxSnapshot
+  /** Sent, but something after the delivery failed; shown to the person. */
+  warning?: string
 }
 
 export interface CopyResult {
