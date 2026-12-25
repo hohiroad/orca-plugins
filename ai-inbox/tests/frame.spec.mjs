@@ -668,6 +668,8 @@ test('approve: sends "approved" once, and never over a draft or to an agent aler
   approveButton(picked).on.click({ detail: 2 })
   await new Promise((r) => setImmediate(r))
   assert.deepEqual(picked.bridge.calls, [], 'a double click on a terminal choice does not approve')
+  const followedUp = { ...approved, replies: [...approved.replies, { id: 'r2', from: 'user', at: NOW, text: 'and the docs' }] }
+  assert.equal(approveButton(view([followedUp])).attrs.disabled, true, 'your own follow-up is not an answer')
   const agentSaid = { ...n, replies: [{ id: 'r1', from: 'ai', at: NOW, text: 'approved' }] }
   assert.equal(approveButton(view([agentSaid])).attrs.disabled, false, 'the word came from the agent')
   assert.equal(approveButton(view([n], { replyBusy: true })).attrs.disabled, true)

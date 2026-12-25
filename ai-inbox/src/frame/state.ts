@@ -260,6 +260,7 @@ export function offersApprove(state: PanelState, note: InboxNote): boolean {
 }
 
 export function isApproved(note: InboxNote): boolean {
-  const newest = note.replies?.at(-1)
-  return newest?.from === 'user' && newest.text.trim().toLowerCase() === APPROVAL
+  const replies = note.replies ?? []
+  const sinceAnswer = replies.slice(replies.findLastIndex((r) => r.from === 'ai') + 1)
+  return sinceAnswer.some((r) => r.text.trim().toLowerCase() === APPROVAL)
 }

@@ -177,7 +177,7 @@ function renderReplyForm(note: InboxNote, state: PanelState, actions: Actions): 
     return h(
       'div',
       { key, class: 'reply' },
-      h('div', { class: 'small', attrs: { role: 'status' } }, target.message),
+      h('div', { class: 'small to', attrs: { role: 'status' } }, target.message),
       h(
         'div',
         { key: 'choices', class: 'row wrap' },
