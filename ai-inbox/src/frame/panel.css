@@ -162,11 +162,11 @@ code, pre { font-family: var(--orca-font-mono, ui-monospace, monospace); font-si
 .reply { position: sticky; bottom: 0; display: flex; flex-direction: column; gap: 4px; padding: 8px 0 4px; background: var(--note-area); }
 .reply .btn { max-width: 100%; overflow-wrap: anywhere; }
 .to { min-width: 0; overflow-wrap: anywhere; }
-.dest { display: flex; flex: 1 1 170px; min-width: 0; white-space: pre; }
+.dest { display: flex; flex: 1 1 170px; min-width: 0; gap: 4px; }
 .reply-buttons { margin-left: auto; }
 .keeps-place { visibility: hidden; }
 .send { min-width: 6.4em; }
-.dest-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.dest-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nowrap { flex: none; white-space: nowrap; }
 
 .md { overflow-wrap: anywhere; }

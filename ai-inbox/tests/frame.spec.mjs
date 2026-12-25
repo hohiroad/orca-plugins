@@ -636,8 +636,8 @@ test('bridge: each action sends the request and payload the worker handles', { t
 test('styles: the reply box keeps its buttons and "(not verified)" whole, and cuts or wraps long names', { timeout: 10_000 }, () => {
   const css = readFileSync(new URL('../src/frame/panel.css', import.meta.url), 'utf8')
   const rule = (selector) => css.split('\n').find((line) => line.startsWith(`${selector} {`)) ?? ''
-  assert.match(rule('.dest'), /flex: 1 1 170px; min-width: 0; white-space: pre;/)
-  assert.match(rule('.dest-name'), /min-width: 0; overflow: hidden; text-overflow: ellipsis;/)
+  assert.match(rule('.dest'), /flex: 1 1 170px; min-width: 0; gap: 4px;/)
+  assert.match(rule('.dest-name'), /min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;/)
   assert.match(rule('.nowrap'), /flex: none; white-space: nowrap;/)
   assert.match(rule('.keeps-place'), /visibility: hidden;/)
   assert.match(rule('.send'), /min-width: 6\.4em;/)
@@ -688,7 +688,8 @@ test('approve: sends "approved" once, and never over a draft or to an agent aler
   for (const [notes, patch] of [[[n], { replyDraft: 'wait' }], [[note({ source: 'agent-event' })], {}]]) {
     const hidden = view(notes, patch)
     const shown = approveButton(hidden)
-    assert.ok(shown === null || (shown.attrs.disabled && /\bkeeps-place\b/.test(shown.attrs.class)))
+    if (patch.replyDraft) assert.ok(shown.attrs.disabled && /\bkeeps-place\b/.test(shown.attrs.class))
+    else assert.equal(shown, null)
     await hidden.actions.approve(notes[0])
     assert.deepEqual(hidden.bridge.calls, [])
   }
