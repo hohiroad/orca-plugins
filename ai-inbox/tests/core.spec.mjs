@@ -13,7 +13,7 @@ import {
   computeCounts,
   deleteNote,
   deserializeNotes,
-  markAllNotesRead,
+  markAllNotesSeen,
   markNoteOpened,
   answerIds,
   pruneNotes,
@@ -22,6 +22,7 @@ import {
   shouldNotify,
   upsertNote
 } from '../src/core/store.ts'
+import { isSeen } from '../src/protocol.ts'
 import {
   extractTerminalMarkers,
   extractTerminalRecords,
@@ -115,7 +116,7 @@ test('store: upsert deduplicates, preserves pins on prune, and computes counts',
   assert.equal(counts.unreadCount, 20)
   assert.equal(counts.blockerCount, 1)
 
-  const afterRead = markAllNotesRead(pruned)
+  const afterRead = markAllNotesSeen(pruned)
   assert.equal(computeCounts(afterRead).unreadCount, 0)
 
   const archived = setNoteField(afterRead, afterRead[1].id, { archived: true })
@@ -881,7 +882,7 @@ test('worker integration: end-to-end event capture, HTTP push, jump, and status 
     assert.equal(listHttp.source, 'http')
     assert.equal(listHttp.unreadCount, 0)
     assert.equal(listHttp.notes.length, 3)
-    assert.equal(listHttp.notes.every((n) => n.read === true), true)
+    assert.equal(listHttp.notes.every(isSeen), true)
 
     const { stdout: listStateOut } = await execFileAsync(
       process.execPath,
@@ -2996,10 +2997,14 @@ test('unseen: a done note stays marked until it is read by hand, and is not coun
   assert.equal(deserializeNotes(done)[0].unseen, 'note', 'kept over a restart')
   assert.equal(setNoteField(done, done[0].id, { pinned: true })[0].unseen, 'note')
   assert.equal(setNoteField(done, done[0].id, { read: true })[0].unseen, undefined)
-  assert.equal(markAllNotesRead(done)[0].unseen, undefined)
+  assert.equal(markAllNotesSeen(done)[0].unseen, undefined)
   assert.equal(sent({ level: 'done', read: true }, sent({ level: 'warn' }), 2000)[0].unseen, 'note')
-  const opened = markAllNotesRead(sent({ level: 'warn' }))
-  assert.equal(sent({ level: 'done', read: true }, opened, 2000)[0].unseen, undefined)
+  const opened = markAllNotesSeen(sent({ level: 'warn' }))
+  assert.deepEqual([opened[0].read, isSeen(opened[0])], [false, true], 'seen, and still open')
+  const news = sent({ level: 'done', read: true }, opened, 3000)[0]
+  assert.deepEqual([news.read, news.unseen], [true, 'note'], 'a finish the person has not seen yet')
+  const closed = sent({ level: 'warn', read: true }, opened, 3000)[0]
+  assert.deepEqual([closed.read, closed.unseen], [true, undefined])
   const reopened = sent({ level: 'done', reopen: true }, done, 2000)[0]
   assert.deepEqual([reopened.read, reopened.unseen], [false, undefined])
   assert.equal(deserializeNotes([{ id: 'x', title: 'Old', read: true }])[0].unseen, undefined)
@@ -3061,9 +3066,12 @@ test('opened: looking at an old copy never undoes a newer change on a peer, and 
   const merge = (local, remote) => mergePeerState({ notes: local, deleted: {} }, { notes: remote, deleted: {} }, 20, 9000)
   const old = [plainNote({ level: 'done', read: true, unseen: 'note' })]
   const opened = openedAs(old, 'n', 1000, 3000)
+  const [openNote] = openedAs([plainNote()], 'n', 1000, 3000)
+  assert.deepEqual([openNote.read, isSeen(openNote), computeCounts([openNote]).unreadCount], [false, true, 0], 'opening does not close')
+  assert.deepEqual(['unread', 'read', 'active'].map((status) => queryNotes([openNote], { status }).length), [0, 1, 1])
   assert.deepEqual([opened[0].read, opened[0].unseen, opened[0].updatedAt, opened[0].openedAt], [true, undefined, 1000, 3000])
   assert.deepEqual(setNoteField(old, 'n', { read: true }, 3000), opened, 'Mark read on a hollow dot is the same as opening')
-  assert.deepEqual(markAllNotesRead(old, undefined, 3000), opened)
+  assert.deepEqual(markAllNotesSeen(old, undefined, 3000), opened)
   const blocker = [plainNote({ title: 'Broken', level: 'blocker', updatedAt: 2000 })]
   for (const newer of [blocker, setNoteField(old, 'n', { pinned: true }, 2000), setNoteField(old, 'n', { archived: true }, 2000)]) {
     assert.deepEqual(merge(opened, newer).notes, newer)
@@ -3088,6 +3096,60 @@ test('opened: looking at an old copy never undoes a newer change on a peer, and 
   const late = applyAiReply(old, { id: 'r', noteId: 'n', text: 'A', at: 2000 }, 2000).notes
   assert.equal(openedAs(late, 'n', 1000, 3000), late)
   assert.equal(openedAs(opened, 'n', 1000, 4000), opened, 'opening a seen note changes nothing')
+})
+
+test('opened: news makes a seen note unread again; a new place, or old lines read again, do not', () => {
+  const [seen] = openedAs([plainNote({ dedupeKey: 'job', body: 'b' })], 'n', 1000, 3000)
+  const send = (input, note = seen) => {
+    const { notes, outcome } = upsertNote([note], { source: 'http', dedupeKey: 'job', title: 'T', body: 'b', level: 'warn', ...input }, 20, 4000)
+    return [notes[0].read, isSeen(notes[0]), outcome]
+  }
+  assert.deepEqual(send({}), [false, true, 'suppressed_read'])
+  assert.deepEqual(send({ workspacePath: '/home/dev/work/app' }), [false, true, 'suppressed_read'])
+  assert.deepEqual(send({ body: 'more' }), [false, false, 'updated'])
+  assert.deepEqual(send({ level: 'blocker' }), [false, false, 'updated'])
+  assert.deepEqual(send({ reopen: true }), [false, false, 'updated'])
+  const pulled = { ...seen, lastSentAt: 2000 }
+  assert.deepEqual(send({ source: 'file', body: 'older', createdAt: 1500 }, pulled), [false, true, 'updated'])
+  assert.deepEqual(send({ source: 'file', body: 'newer', createdAt: 2500 }, pulled), [false, false, 'updated'])
+  assert.deepEqual(send({ source: 'file', body: 'no send time' }), [false, true, 'updated'])
+})
+
+test('orca-inbox-list tells read from unread notes as the inbox does', async () => {
+  const states = {
+    unread: {},
+    seen: { openedAt: 2000 },
+    changed: { openedAt: 500 },
+    answered: { unseen: 'reply', openedAt: 2000 },
+    closed: { read: true },
+    hollow: { read: true, unseen: 'note' }
+  }
+  const notes = Object.entries(states).map(([id, over]) => plainNote({ id, title: id, ...over }))
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-inbox-list-'))
+  try {
+    const file = path.join(dir, 'state.json')
+    await fs.writeFile(file, JSON.stringify({ notes }))
+    const cli = fileURLToPath(new URL('../bin/orca-inbox-list', import.meta.url))
+    for (const [status, expected] of [['unread', ['unread', 'changed', 'answered']], ['read', ['seen', 'closed', 'hollow']]]) {
+      const { stdout } = await execFileAsync(process.execPath, [cli, '--state-file', file, '--all-workspaces', '--status', status, '--json'], {
+        timeout: 5000,
+        env: { ...process.env, ORCA_INBOX_URL: '', ORCA_INBOX_TOKEN: '' }
+      })
+      assert.deepEqual(JSON.parse(stdout).notes.map((n) => n.id).sort(), [...expected].sort())
+      assert.deepEqual(queryNotes(notes, { status }).map((n) => n.id).sort(), [...expected].sort())
+    }
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('storage: open notes the person has seen go only when Orca would refuse to save, before unread ones', () => {
+  const notes = Array.from({ length: 30 }, (_, i) => plainNote({ id: `o${i}`, body: 'x'.repeat(3000), updatedAt: 1000 + i }))
+  const mixed = notes.map((n, i) => (i >= 15 ? { ...n, openedAt: 5000 } : n))
+  assert.equal(fitNotes(mixed, 60_000, 200_000, 5000).length, 30)
+  const kept = fitNotes(mixed, 60_000, 70_000, 5000).map((n) => n.id)
+  assert.ok(kept.length < 30)
+  assert.deepEqual(kept.slice(0, 15), notes.slice(0, 15).map((n) => n.id))
 })
 
 test('opened: a note just opened is not the first to go in a full inbox', () => {

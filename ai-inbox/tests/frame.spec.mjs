@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
-import { markNoteOpened, sortNotes } from '../src/core/store.ts'
+import { isSeen } from '../src/protocol.ts'
+import { markNoteOpened, setNoteField, sortNotes } from '../src/core/store.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
@@ -109,8 +110,8 @@ function snapshot(notes, over = {}) {
   }
 }
 
-function withRead(snap, { id, read = true }) {
-  return snapshot(snap.notes.map((n) => (n.id === id ? { ...n, read, unseen: undefined } : n)))
+function withRead(snap, { id, read }) {
+  return snapshot(snap.notes.map((n) => (n.id === id ? { ...n, read: read ?? n.read, unseen: undefined, openedAt: n.updatedAt + 1 } : n)))
 }
 
 /** A bridge that records every request and answers from a table. */
@@ -998,7 +999,7 @@ test('view: every control on a note calls its action', { timeout: 10_000 }, () =
   press(byText('Jump'))
   press(byText('Open File'))
   press(byText('Reply')) // open, but its destination was never asked for
-  press(byLabel('Mark read'))
+  press(byLabel('Close note'))
   press(byLabel('Pin'))
   press(byLabel('Archive'))
   assert.equal(find(v.tree(), (x) => textOf(x).includes('id …')), null)
@@ -1023,7 +1024,7 @@ test('view: every control on a note calls its action', { timeout: 10_000 }, () =
   find(va.tree(), byLabel('Restore')).on.click()
   find(va.tree(), byLabel('Delete permanently')).on.click()
   find(va.tree(), byLabel('Unpin')).on.click()
-  find(va.tree(), byLabel('Mark unread')).on.click()
+  find(va.tree(), byLabel('Reopen note')).on.click()
   find(va.tree(), byText('Clear Archived')).on.click()
   assert.deepEqual(va.calls, [
     ['setArchived', archived.id, false],
@@ -1079,7 +1080,7 @@ test('view: header, tabs, filters, compose and status controls call their action
   const caught = viewWith({ snapshot: snapshot([]) }).tree()
   assert.ok(find(caught, (x) => textOf(x) === 'All caught up'))
   assert.equal(find(caught, byLabel('Mark all read')), null)
-  assert.ok(find(caught, (x) => textOf(x) === 'No unread AI notes'))
+  assert.ok(find(caught, (x) => textOf(x) === 'No open notes'))
   assert.ok(find(viewWith({ loading: true }).tree(), (x) => textOf(x) === 'Loading notes...'))
   const issue = viewWith({ snapshot: snapshot([], { status: { ...EMPTY_SNAPSHOT.status, httpError: 'port in use' } }), feedback: 'Bad' }).tree()
   assert.ok(find(issue, (x) => x.attrs.role === 'alert' && textOf(x) === 'Sync issueport in use'))
@@ -1144,7 +1145,7 @@ test('view: a closed note is one row with its state, title and newest reply, and
   assert.equal(textOf(find(row, byHead)), 'Review★api · dev-box · 8 replies5m agoDeploy?claude 1m ago: Done moved all rows ok')
   assert.deepEqual(findAll(row, (x) => x.attrs.class === 'md-host' || x.tag === 'textarea'), [])
   assert.doesNotMatch(textOf(row), /term_7|ab12cd|text 7/)
-  assert.deepEqual(findAll(row, (x) => x.tag === 'button' && x.attrs['aria-label']).map((b) => b.attrs['aria-label']), ['Mark read', 'Archive'])
+  assert.deepEqual(findAll(row, (x) => x.tag === 'button' && x.attrs['aria-label']).map((b) => b.attrs['aria-label']), ['Close note', 'Archive'])
 
   const preview = (over) => textOf(find(viewWith({ snapshot: snapshot([note(over)]), tab: 'all' }).tree(), (x) => x.attrs.class === 'preview'))
   assert.equal(preview({ replies: [{ id: 'u', from: 'user', at: NOW, text: 'Use **it**\nnow', by: 'Orca Desktop' }] }), 'You just now: Use **it** now', 'your text is not Markdown')
@@ -1448,7 +1449,7 @@ test('state: tabs, host and search pick the notes; empty states and relative tim
     note({ id: 'n3', read: true, archived: true, pinned: false, hostLabel: undefined, hostId: undefined, title: 'Old', body: '', tags: [] })
   ]
   const ids = (over) => visibleNotes({ snapshot: snapshot(notes), tab: 'all', hostFilter: 'all', search: '', ...over }).map((n) => n.id)
-  assert.deepEqual(ids({ tab: 'unread' }), ['n1'])
+  assert.deepEqual(ids({ tab: 'open' }), ['n1'])
   assert.deepEqual(ids({ tab: 'all' }), ['n1', 'n2'])
   assert.deepEqual(ids({ tab: 'pinned' }), ['n2'])
   assert.deepEqual(ids({ tab: 'archived' }), ['n3'])
@@ -1472,87 +1473,71 @@ test('state: tabs, host and search pick the notes; empty states and relative tim
   assert.equal(store.get().now, NOW + 60_000)
 })
 
-test('open: opening marks a note read once, and it keeps its place in Unread and All until it closes', { timeout: 10_000 }, async () => {
-  const old = note({ id: 'note_old', createdAt: NOW - 3000 })
-  const mid = note({ id: 'note_mid', createdAt: NOW - 2000 })
-  const fresh = note({ id: 'note_new', createdAt: NOW - 1000 })
-  const sorted = (snap) => ({ ...snap, notes: [...snap.notes].sort((a, b) => Number(a.read) - Number(b.read) || b.createdAt - a.createdAt) })
+test('open: opening a note marks it seen once and leaves it in Open, in place; ✓ and ✕ take it out', { timeout: 10_000 }, async () => {
+  const [fresh, mid, old] = [1000, 2000, 3000].map((ago, i) => note({ id: `n${i + 1}`, createdAt: NOW - ago }))
   const { store, bridge, actions } = setup(
-    { snapshot: snapshot([fresh, mid, old]), tab: 'unread' },
-    { 'inbox.opened': (input) => sorted(withRead(store.get().snapshot, input)) }
+    { snapshot: snapshot(sortNotes([old, mid, fresh])) },
+    {
+      'inbox.opened': (seen) => snapshot(markNoteOpened(store.get().snapshot.notes, seen, NOW)),
+      'inbox.setRead': ({ id, read }) => snapshot(setNoteField(store.get().snapshot.notes, id, { read }, NOW)),
+      'inbox.setArchived': ({ id, archived }) => snapshot(setNoteField(store.get().snapshot.notes, id, { archived, read: archived }, NOW))
+    }
   )
+  assert.equal(store.get().tab, 'open')
   const ids = (tab) => visibleNotes({ ...store.get(), tab }).map((n) => n.id)
-  const reads = () => bridge.calls.filter(([name]) => name === 'inbox.opened').map(([, input]) => input)
-  await actions.toggleNote(mid)
-  assert.deepEqual(reads(), [{ id: 'note_mid', seenUpdatedAt: mid.updatedAt, seenAnswerIds: [] }])
-  assert.equal(store.get().snapshot.notes.at(-1).id, 'note_mid')
-  assert.deepEqual(ids('unread'), ['note_new', 'note_mid', 'note_old'])
-  assert.deepEqual(ids('all'), ['note_new', 'note_mid', 'note_old'])
-  await actions.toggleNote(store.get().snapshot.notes.at(-1))
-  assert.deepEqual(ids('unread'), ['note_new', 'note_old'])
-  assert.equal(reads().length, 1, 'closing a read note sends nothing')
-
-  await actions.toggleNote(store.get().snapshot.notes.at(-1))
-  assert.equal(reads().length, 1)
-  assert.deepEqual(ids('unread'), ['note_new', 'note_old'])
+  const current = (id) => store.get().snapshot.notes.find((n) => n.id === id)
+  const opens = () => bridge.calls.filter(([name]) => name === 'inbox.opened').map(([, input]) => input)
+  for (const _ of ['open', 'close', 'open again', 'close again']) {
+    await actions.toggleNote(current('n2'))
+    for (const tab of ['open', 'all']) assert.deepEqual(ids(tab), ['n1', 'n2', 'n3'])
+  }
+  assert.deepEqual(opens(), [{ id: 'n2', seenUpdatedAt: mid.updatedAt, seenAnswerIds: [] }])
+  assert.equal(isSeen(current('n2')), true)
+  await actions.setRead(current('n2'), true)
+  assert.deepEqual(ids('open'), ['n1', 'n3'])
+  await actions.setArchived(current('n3'), true)
+  assert.deepEqual([ids('open'), ids('archived')], [['n1'], ['n3']])
+  await actions.setArchived(current('n3'), false)
+  await actions.setRead(current('n2'), false)
+  assert.deepEqual(ids('open'), ['n1', 'n2', 'n3'])
+  assert.deepEqual([isSeen(current('n2')), isSeen(current('n3'))], [true, true], 'reopening does not make a note unread')
 })
 
-test('open: an answer that comes while the note is open stays new until the note closes; Mark unread outlasts closing', { timeout: 10_000 }, async () => {
+test('open: a note that needs no action waits in Open until it was looked at', { timeout: 10_000 }, async () => {
+  const done = note({ id: 'done', level: 'done', read: true, unseen: 'note' })
+  const other = note({ id: 'other' })
+  const v = viewWith({ snapshot: snapshot([other, done]) })
+  const { store, actions } = setup({ snapshot: snapshot([other, done]) })
+  const ids = () => visibleNotes(store.get()).map((n) => n.id)
+  const tabText = (state) => textOf(find(viewWith(state).tree(), (x) => x.attrs.role === 'tab'))
+  assert.equal(textOf(find(v.tree(), (x) => x.attrs.role === 'tab')), 'Open (2)')
+  await actions.toggleNote(done)
+  assert.deepEqual(ids(), ['other', 'done'], 'not taken away while it is read')
+  assert.equal(tabText(store.get()), 'Open (2)')
+  assert.ok(find(viewWith(store.get()).tree(), (x) => x.tag === 'article' && x.attrs['data-note'] === 'done' && find(x, byLabel('Close note'))))
+  await actions.toggleNote(other)
+  assert.deepEqual(ids(), ['other'])
+
+  const checked = setup({ snapshot: snapshot([other, done]) })
+  await checked.actions.toggleNote(done)
+  await checked.actions.setRead(checked.store.get().snapshot.notes[1], true)
+  assert.deepEqual(visibleNotes(checked.store.get()).map((n) => n.id), ['other'], '✓ closes it while it is open')
+})
+
+test('open: an answer that comes while the note is open stays new until the note closes', { timeout: 10_000 }, async () => {
   const a = note({ id: 'note_a', read: true })
   const b = note({ id: 'note_b', read: true })
-  const { store, bridge, actions } = setup({ snapshot: snapshot([a, b]) })
+  const { store, actions } = setup({ snapshot: snapshot([a, b]), tab: 'all' })
   const current = (id) => store.get().snapshot.notes.find((n) => n.id === id)
-  const answered = { ...a, read: false, unseen: 'reply' }
   await actions.toggleNote(a)
-  actions.received(snapshot([answered, b]))
-  assert.equal(current('note_a').unseen, 'reply')
+  actions.received(snapshot([{ ...a, read: false, unseen: 'reply' }, b]))
+  assert.equal(isSeen(current('note_a')), false)
   await actions.toggleNote(b)
-  assert.deepEqual([current('note_a').read, current('note_a').unseen], [true, undefined])
-
-  await actions.setRead(current('note_b'), false)
-  await actions.toggleNote(current('note_b'))
-  assert.equal(current('note_b').read, false)
-  await actions.toggleNote(current('note_b'))
-  assert.equal(current('note_b').read, true)
-  actions.received(snapshot([a, { ...b, read: false, unseen: 'reply' }]))
-  await actions.toggleNote(current('note_b'))
-  assert.equal(current('note_b').read, true)
-
-  const target = { ok: true, terminalId: 'term_7', message: 'm' }
-  const c = note({ id: 'note_c', read: true })
-  const replied = setup({ snapshot: snapshot([c]) }, { 'inbox.replyTarget': target, 'inbox.reply': { ok: true, message: 'Sent', snapshot: snapshot([c]) } })
-  await replied.actions.toggleNote(c)
-  await replied.actions.setRead(c, false)
-  replied.actions.setReplyDraft('go')
-  await replied.actions.sendReply(c)
-  replied.actions.received(snapshot([{ ...c, read: false, unseen: 'reply' }]))
-  await replied.actions.toggleNote(c)
-  assert.equal(replied.store.get().snapshot.notes[0].read, true)
+  assert.deepEqual([current('note_a').read, isSeen(current('note_a'))], [false, true])
 
   const failing = setup({ snapshot: snapshot([note()]) }, { 'inbox.opened': new Error('storage full') })
   await failing.actions.toggleNote(note())
   assert.deepEqual([failing.store.get().feedback, failing.store.get().openNoteId], ['storage full', note().id])
-})
-
-test('open: notes that arrived in the same millisecond keep their order when one is opened', { timeout: 10_000 }, async () => {
-  const batch = ['x', 'y', 'z'].map((id) => note({ id }))
-  for (const opened of batch) {
-    const { store, actions } = setup(
-      { snapshot: snapshot(sortNotes(batch)), tab: 'unread' },
-      { 'inbox.opened': (seen) => snapshot(markNoteOpened(store.get().snapshot.notes, seen, NOW)) }
-    )
-    await actions.toggleNote(opened)
-    assert.equal(store.get().snapshot.notes.at(-1).id, opened.id)
-    for (const tab of ['unread', 'all']) assert.deepEqual(visibleNotes({ ...store.get(), tab }).map((n) => n.id), ['x', 'y', 'z'])
-  }
-})
-
-test('open: a pinned note stays among the pinned ones, and another one below them', () => {
-  const pinnedRead = note({ id: 'p1', pinned: true, read: true })
-  const plain = note({ id: 'u1' })
-  const ids = (notes, openNoteId) => visibleNotes({ ...initialState(NOW), tab: 'all', snapshot: snapshot(notes), openNoteId, aboveOpened: [] }).map((n) => n.id)
-  assert.deepEqual(ids([pinnedRead, plain, note({ id: 'o', read: true })], 'o'), ['p1', 'o', 'u1'])
-  assert.deepEqual(ids([note({ id: 'o', pinned: true, read: true }), note({ id: 'u1', createdAt: NOW })], 'o'), ['o', 'u1'])
 })
 
 test('open: an answer that comes while a tab or a search hides the open note stays new', { timeout: 10_000 }, async () => {
@@ -1574,7 +1559,7 @@ test('view: unread, a new answer and a never opened done note each look differen
   const marks = (over) => {
     const r = row(over)
     const m = find(r, (x) => /^(dot|new-reply)/.test(x.attrs.class ?? ''))
-    return [r.attrs.class.includes('unread'), m?.attrs.class, find(r, byLabel('Mark read')) !== null]
+    return [r.attrs.class.includes('unread'), m?.attrs.class, find(r, byLabel('Close note')) !== null]
   }
   assert.deepEqual(marks({}), [true, 'dot', true])
   assert.deepEqual(marks({ unseen: 'reply' }), [true, 'new-reply', true])

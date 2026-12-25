@@ -7,6 +7,7 @@ import type {
   NoteSource,
   NotifyThreshold
 } from '../protocol.ts'
+import { isSeen } from '../protocol.ts'
 import { normalizePathVariants } from './workspace-match.ts'
 import { awaitsAnswer, normalizeDroppedReplies, normalizeReplies } from './reply.ts'
 
@@ -390,11 +391,11 @@ export function upsertNote(
       senderRead && prev.unseen !== 'reply' && (!polled || (sentAt !== undefined ? !replayed : contentChanged))
 
     if (applySenderRead && !contentChanged && !prev.read) {
-      const next = replaceAt(existing, matchIdx, { ...prev, read: true, unseen: 'note', ...(lastSentAt !== undefined ? { lastSentAt } : {}), updatedAt: now })
+      const next = replaceAt(existing, matchIdx, { ...prev, read: true, ...(isSeen(prev) ? {} : { unseen: 'note' as const }), ...(lastSentAt !== undefined ? { lastSentAt } : {}), updatedAt: now })
       return { notes: pruneNotes(next, maxItems, now), added: null, updated: true, outcome: 'updated', existingId: prev.id }
     }
 
-    if (!contentChanged && !reopen) return unchanged(prev.read ? 'suppressed_read' : 'deduplicated')
+    if (!contentChanged && !reopen) return unchanged(prev.read || isSeen(prev) ? 'suppressed_read' : 'deduplicated')
 
     // If the user already read this note and only metadata/minor text arrived without reopen, keep it
     // read; a reply still goes to the terminal (and its place) the sender's line now names.
@@ -416,7 +417,12 @@ export function upsertNote(
       createdAt: reopen && candidate.source === 'agent-event' ? candidate.createdAt : prev.createdAt,
       updatedAt: now
     }
-    if (applySenderRead && !prev.read) merged.unseen = 'note'
+    const saysMore = !sameText || prev.level !== candidate.level
+    const readAgain = replayed || (polled && sentAt === undefined)
+    const staysSeen = isSeen(prev) && (!saysMore || readAgain)
+    if (reopen) delete merged.openedAt
+    else if (staysSeen) merged.openedAt = now + 1
+    if (applySenderRead && !prev.read && (saysMore || !isSeen(prev))) merged.unseen = 'note'
     else if (!merged.read && merged.unseen === 'note') delete merged.unseen
     if (lastSentAt !== undefined) merged.lastSentAt = lastSentAt
     if (candidate.dedupeKey !== undefined) merged.dedupeKey = candidate.dedupeKey
@@ -429,7 +435,7 @@ export function upsertNote(
       notes: pruneNotes(next, maxItems, now),
       added: null,
       updated: true,
-      outcome: 'updated',
+      outcome: isSeen(prev) && !saysMore && !reopen && !applySenderRead ? 'suppressed_read' : 'updated',
       existingId: prev.id
     }
   }
@@ -454,8 +460,8 @@ export function queryNotes(notes: readonly InboxNote[], options: NoteQueryOption
 
   const filtered = notes.filter((n) => {
     if (status === 'active' && n.archived) return false
-    if (status === 'unread' && (n.archived || n.read)) return false
-    if (status === 'read' && (n.archived || !n.read)) return false
+    if (status === 'unread' && (n.archived || n.read || isSeen(n))) return false
+    if (status === 'read' && (n.archived || !(n.read || isSeen(n)))) return false
     if (status === 'pinned' && (n.archived || !n.pinned)) return false
     if (status === 'archived' && !n.archived) return false
 
@@ -512,9 +518,9 @@ export function queryNotes(notes: readonly InboxNote[], options: NoteQueryOption
   return filtered.slice(0, limit)
 }
 
-function asOpened(note: InboxNote, now: number): InboxNote {
+export function asOpened(note: InboxNote, now: number): InboxNote {
   const { unseen: _unseen, ...rest } = note
-  return { ...rest, read: true, openedAt: Math.max(now, note.updatedAt + 1) }
+  return { ...rest, openedAt: Math.max(now, note.updatedAt + 1) }
 }
 
 export function setNoteField(
@@ -534,7 +540,7 @@ export function setNoteField(
       if (onlyClearsMark) return asOpened(n, now)
       const next = { ...n, ...cleanPatch, updatedAt: now }
       if (patch.read !== undefined) delete next.unseen
-      return next
+      return patch.read === false || isSeen(n) ? asOpened(next, now) : next
     })
   )
 }
@@ -551,24 +557,22 @@ export interface SeenVersion {
 
 export function markNoteOpened(notes: InboxNote[], seen: SeenVersion, now = Date.now()): InboxNote[] {
   const note = notes.find((n) => n.id === seen.id)
-  if (!note || note.updatedAt !== seen.seenUpdatedAt || (note.read && !note.unseen)) return notes
+  if (!note || note.updatedAt !== seen.seenUpdatedAt || isSeen(note)) return notes
   const answerSyncedSinceShown = answerIds(note).some((id) => !seen.seenAnswerIds.includes(id))
   if (answerSyncedSinceShown) return notes
   return sortNotes(notes.map((n) => (n === note ? asOpened(n, now) : n)))
 }
 
-export function markAllNotesRead(
+export function markAllNotesSeen(
   notes: readonly InboxNote[],
   hostId?: string,
   now = Date.now()
 ): InboxNote[] {
   return sortNotes(
     notes.map((n) => {
-      if (n.archived || (n.read && !n.unseen)) return n
+      if (n.archived || isSeen(n)) return n
       if (hostId && n.hostId !== hostId) return n
-      if (n.read) return asOpened(n, now)
-      const { unseen: _unseen, ...rest } = n
-      return { ...rest, read: true, updatedAt: now }
+      return asOpened(n, now)
     })
   )
 }
@@ -588,7 +592,7 @@ export function computeCounts(notes: readonly InboxNote[]): {
   let unreadCount = 0
   let blockerCount = 0
   for (const n of notes) {
-    if (n.archived || n.read) continue
+    if (n.archived || n.read || isSeen(n)) continue
     unreadCount += 1
     if (n.level === 'blocker') blockerCount += 1
   }

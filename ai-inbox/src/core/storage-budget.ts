@@ -1,4 +1,4 @@
-import type { InboxNote, NewNoteInput } from '../protocol.ts'
+import { isSeen, type InboxNote, type NewNoteInput } from '../protocol.ts'
 import { awaitsAnswer, normalizeDroppedReplies, withThread } from './reply.ts'
 import { createNoteFromInput, REPLAYED_SOURCES } from './store.ts'
 
@@ -38,11 +38,11 @@ function withShorterThread(note: InboxNote): InboxNote {
 /**
  * Makes the notes fit the storage. Over `maxBytes`, archived notes go first, then read ones, the least
  * recently changed first; the last read one changed stays while Orca takes it. A note waiting for an
- * agent's answer counts as unread. Only when unread and pinned notes alone are over `maxStored` are
- * their longest threads halved, again and again down to the last answer, and after that the oldest
- * unread notes go. Pinned notes and the newest unread one always stay; if those are too much, nothing
- * goes and saving fails, so that the sender hears of it. Returns the same array when they fit below
- * `maxBytes`, or not at all.
+ * agent's answer counts as unread. Over `maxStored`, open notes the person has seen go next. Only when
+ * unread and pinned notes alone are over it are their longest threads halved, again and again down to
+ * the last answer, and after that the oldest unread notes go. Pinned notes and the newest unread one
+ * always stay; if those are too much, nothing goes and saving fails, so that the sender hears of it.
+ * Returns the same array when they fit below `maxBytes`, or not at all.
  */
 export function fitNotes(notes: InboxNote[], maxBytes = MAX_NOTES_BYTES, maxStored = MAX_STORED_BYTES, now = Date.now()): InboxNote[] {
   // Each note is counted with one separator; the brackets take the place of the last one.
@@ -68,6 +68,7 @@ export function fitNotes(notes: InboxNote[], maxBytes = MAX_NOTES_BYTES, maxStor
   const read = removable.filter((n) => !n.archived && n.read).sort(byAge)
   drop(read.slice(0, -1), maxBytes)
   drop(read.slice(-1), maxStored)
+  drop(removable.filter((n) => !n.archived && !n.read && isSeen(n)).sort(byAge), maxStored)
 
   while (total > maxStored) {
     let longest: InboxNote | null = null

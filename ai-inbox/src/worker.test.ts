@@ -6,7 +6,7 @@ import path from 'node:path'
 import { mock } from 'node:test'
 import { afterEach, assert, mockHost, mountWorker, test, type TestWorker } from 'orca/testing'
 import * as main from './worker.ts'
-import { STORAGE_KEY_NOTES, type InboxSnapshot, type JumpResult, type ReplyResult, type ReplyTarget } from './protocol.ts'
+import { isSeen, STORAGE_KEY_NOTES, type InboxSnapshot, type JumpResult, type ReplyResult, type ReplyTarget } from './protocol.ts'
 
 let worker: TestWorker | undefined
 afterEach(async () => {
@@ -135,7 +135,7 @@ test('adds manual note, marks read, and archives cleanly', async () => {
   assert.deepEqual(worker.refusals, [])
 })
 
-test('sender-read and done notes from the inbox file arrive read, without a notification, and stay unread once the user reopens them', async () => {
+test('sender-read and done notes from the inbox file arrive read, without a notification, and stay open once the user reopens them', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-inbox-sender-read-'))
   const file = path.join(dir, 'ai-inbox.jsonl')
   const line = (obj: Record<string, unknown>) => `${JSON.stringify({ createdAt: Date.now(), ...obj })}\n`
@@ -182,7 +182,7 @@ test('sender-read and done notes from the inbox file arrive read, without a noti
     await fs.appendFile(file, line({ key: 'review', title: 'Please review', level: 'warn', read: true }))
     const acked = (await worker.request('inbox.sync')) as InboxSnapshot
     assert.equal(acked.notes.find((n) => n.dedupeKey === 'review')?.read, true)
-    assert.equal(acked.unreadCount, 4)
+    assert.equal(acked.unreadCount, 1, 'the notes the user reopened are open, not unread')
     assert.deepEqual(worker.refusals, [])
   } finally {
     await fs.rm(dir, { recursive: true, force: true })
@@ -2191,7 +2191,7 @@ test('replying in an inbox full of unread notes keeps the note, so its answer ca
   assert.deepEqual([kept?.read, kept?.replies?.length], [true, 1])
 })
 
-test('opening marks only the shown version read; a reply marks its note read, but not an answer that came while it was sent', async () => {
+test('opening marks only the shown version seen; a reply marks its note seen, but not an answer that came while it was sent; neither closes it', async () => {
   const port = await freePort()
   const host = mockHost({
     settings: { ...REPLY_SETTINGS, httpEnabled: true, httpHost: '127.0.0.1', httpPort: port, httpToken: 's3cret', notifyOnPriority: 'none' },
@@ -2221,7 +2221,7 @@ test('opening marks only the shown version read; a reply marks its note read, bu
   noteId = id
   const state = async (): Promise<unknown[]> => {
     const [n] = ((await worker!.request('inbox.snapshot')) as InboxSnapshot).notes
-    return [n.read, n.unseen]
+    return [n.read, n.unseen ?? isSeen(n)]
   }
   const reply = async (): Promise<void> => {
     const res = (await worker!.request('inbox.reply', { id, text: 'go', terminalId: 'term_7' })) as ReplyResult
@@ -2229,7 +2229,7 @@ test('opening marks only the shown version read; a reply marks its note read, bu
   }
 
   await worker.request('inbox.opened', { id, seenUpdatedAt: updatedAt, seenAnswerIds: [] })
-  assert.deepEqual(await state(), [true, undefined])
+  assert.deepEqual(await state(), [false, true])
   await new Promise((resolve) => setTimeout(resolve, 5))
   await answer('first')
   await worker.request('inbox.opened', { id, seenUpdatedAt: updatedAt, seenAnswerIds: [] })
@@ -2245,7 +2245,7 @@ test('opening marks only the shown version read; a reply marks its note read, bu
   await worker.request('inbox.opened', { id, seenUpdatedAt: shown.updatedAt, seenAnswerIds: ['first'] })
   assert.deepEqual(await state(), [false, 'reply'], 'the answer from the peer was not on screen')
   await reply()
-  assert.deepEqual(await state(), [true, undefined])
+  assert.deepEqual(await state(), [false, true])
   duringSend = 'late'
   await reply()
   assert.deepEqual(await state(), [false, 'reply'])
