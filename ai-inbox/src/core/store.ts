@@ -420,8 +420,8 @@ export function upsertNote(
     const saysMore = !sameText || prev.level !== candidate.level
     const readAgain = replayed || (polled && sentAt === undefined)
     const staysSeen = isSeen(prev) && (!saysMore || readAgain)
-    if (reopen) delete merged.openedAt
-    else if (staysSeen) merged.openedAt = now + 1
+    if (staysSeen && !reopen) merged.openedAt = now + 1
+    else delete merged.openedAt
     if (applySenderRead && !prev.read && (saysMore || !isSeen(prev))) merged.unseen = 'note'
     else if (!merged.read && merged.unseen === 'note') delete merged.unseen
     if (lastSentAt !== undefined) merged.lastSentAt = lastSentAt

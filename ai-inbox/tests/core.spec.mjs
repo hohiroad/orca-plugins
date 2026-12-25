@@ -3068,6 +3068,7 @@ test('opened: looking at an old copy never undoes a newer change on a peer, and 
   const opened = openedAs(old, 'n', 1000, 3000)
   const [openNote] = openedAs([plainNote()], 'n', 1000, 3000)
   assert.deepEqual([openNote.read, isSeen(openNote), computeCounts([openNote]).unreadCount], [false, true, 0], 'opening does not close')
+  assert.equal(isSeen(setNoteField([openNote], 'n', { pinned: true }, 4000)[0]), true, 'a pin keeps it seen')
   assert.deepEqual(['unread', 'read', 'active'].map((status) => queryNotes([openNote], { status }).length), [0, 1, 1])
   assert.deepEqual([opened[0].read, opened[0].unseen, opened[0].updatedAt, opened[0].openedAt], [true, undefined, 1000, 3000])
   assert.deepEqual(setNoteField(old, 'n', { read: true }, 3000), opened, 'Mark read on a hollow dot is the same as opening')
@@ -3107,6 +3108,7 @@ test('opened: news makes a seen note unread again; a new place, or old lines rea
   assert.deepEqual(send({}), [false, true, 'suppressed_read'])
   assert.deepEqual(send({ workspacePath: '/home/dev/work/app' }), [false, true, 'suppressed_read'])
   assert.deepEqual(send({ body: 'more' }), [false, false, 'updated'])
+  assert.deepEqual(send({ body: 'more' }, { ...seen, openedAt: 9000 }), [false, false, 'updated'], 'opened on a machine whose clock is ahead')
   assert.deepEqual(send({ level: 'blocker' }), [false, false, 'updated'])
   assert.deepEqual(send({ reopen: true }), [false, false, 'updated'])
   const pulled = { ...seen, lastSentAt: 2000 }
@@ -3143,6 +3145,24 @@ test('orca-inbox-list tells read from unread notes as the inbox does', async () 
   }
 })
 
+test('sync: an answer the person has seen on the peer is not announced, though the note is still open', () => {
+  const base = [plainNote()]
+  const answered = applyAiReply(base, { id: 'r', noteId: 'n', text: 'A', at: 1500 }, 1500).notes
+  const merge = (remote) => mergePeerState({ notes: base, deleted: {} }, { notes: remote, deleted: {} }, 20, 4000)
+  assert.equal(merge(answered).addedReplies.length, 1)
+  const seenThere = merge(openedAs(answered, 'n', 1500, 3000))
+  assert.deepEqual([seenThere.addedReplies.length, seenThere.notes[0].read, isSeen(seenThere.notes[0])], [0, false, true])
+})
+
+test('sync: a note closed on one machine and opened on the other is closed on both', () => {
+  const base = [plainNote()]
+  const closed = setNoteField(base, 'n', { read: true }, 2000)
+  const opened = openedAs(base, 'n', 1000, 3000)
+  const merge = (local, remote) => mergePeerState({ notes: local, deleted: {} }, { notes: remote, deleted: {} }, 20, 4000).notes
+  assert.deepEqual(merge(closed, opened), merge(opened, closed))
+  assert.equal(merge(opened, closed)[0].read, true)
+})
+
 test('storage: open notes the person has seen go only when Orca would refuse to save, before unread ones', () => {
   const notes = Array.from({ length: 30 }, (_, i) => plainNote({ id: `o${i}`, body: 'x'.repeat(3000), updatedAt: 1000 + i }))
   const mixed = notes.map((n, i) => (i >= 15 ? { ...n, openedAt: 5000 } : n))
@@ -3150,6 +3170,8 @@ test('storage: open notes the person has seen go only when Orca would refuse to 
   const kept = fitNotes(mixed, 60_000, 70_000, 5000).map((n) => n.id)
   assert.ok(kept.length < 30)
   assert.deepEqual(kept.slice(0, 15), notes.slice(0, 15).map((n) => n.id))
+  const hollow = notes.map((n, i) => ({ ...n, read: true, ...(i < 15 ? { unseen: 'note' } : {}) }))
+  assert.deepEqual(fitNotes(hollow, 60_000, 70_000, 5000).slice(0, 15).map((n) => n.id), kept.slice(0, 15), 'a finish nobody has looked at outlasts closed notes')
 })
 
 test('opened: a note just opened is not the first to go in a full inbox', () => {

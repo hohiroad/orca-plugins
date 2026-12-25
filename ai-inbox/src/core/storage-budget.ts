@@ -36,13 +36,13 @@ function withShorterThread(note: InboxNote): InboxNote {
 }
 
 /**
- * Makes the notes fit the storage. Over `maxBytes`, archived notes go first, then read ones, the least
- * recently changed first; the last read one changed stays while Orca takes it. A note waiting for an
- * agent's answer counts as unread. Over `maxStored`, open notes the person has seen go next. Only when
- * unread and pinned notes alone are over it are their longest threads halved, again and again down to
- * the last answer, and after that the oldest unread notes go. Pinned notes and the newest unread one
- * always stay; if those are too much, nothing goes and saving fails, so that the sender hears of it.
- * Returns the same array when they fit below `maxBytes`, or not at all.
+ * Makes the notes fit the storage. Over `maxBytes`, archived notes go first, then closed ones, the least
+ * recently changed first; the last closed one changed stays while Orca takes it. A note waiting for an
+ * agent's answer counts as unread. Over `maxStored`, open notes that were seen or need no action go
+ * next. Only when unread and pinned notes alone are over it are their longest threads halved, again and
+ * again down to the last answer, and after that the oldest unread notes go. Pinned notes and the newest
+ * unread one always stay; if those are too much, nothing goes and saving fails, so that the sender hears
+ * of it. Returns the same array when they fit below `maxBytes`, or not at all.
  */
 export function fitNotes(notes: InboxNote[], maxBytes = MAX_NOTES_BYTES, maxStored = MAX_STORED_BYTES, now = Date.now()): InboxNote[] {
   // Each note is counted with one separator; the brackets take the place of the last one.
@@ -65,10 +65,10 @@ export function fitNotes(notes: InboxNote[], maxBytes = MAX_NOTES_BYTES, maxStor
   }
   const removable = notes.filter((n) => !n.pinned && !awaitsAnswer(n, now))
   drop(removable.filter((n) => n.archived).sort(byAge), maxBytes)
-  const read = removable.filter((n) => !n.archived && n.read).sort(byAge)
-  drop(read.slice(0, -1), maxBytes)
-  drop(read.slice(-1), maxStored)
-  drop(removable.filter((n) => !n.archived && !n.read && isSeen(n)).sort(byAge), maxStored)
+  const closed = removable.filter((n) => !n.archived && n.read && !n.unseen).sort(byAge)
+  drop(closed.slice(0, -1), maxBytes)
+  drop(closed.slice(-1), maxStored)
+  drop(removable.filter((n) => !n.archived && !closed.includes(n) && (n.read || isSeen(n))).sort(byAge), maxStored)
 
   while (total > maxStored) {
     let longest: InboxNote | null = null

@@ -310,7 +310,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     for (const item of notifyNewNotes) {
       // A note there was no room for, such as an old one a peer still holds, is not announced.
       if (!present.has(item.id)) continue
-      if (item.read || !shouldNotify(item.level, settings.notifyOnPriority)) continue
+      if (item.read || isSeen(item) || !shouldNotify(item.level, settings.notifyOnPriority)) continue
       try {
         const prefix = item.hostLabel && item.hostLabel !== 'local' ? `[${item.hostLabel}] ` : ''
         await orca.host.call('notifications.show', {

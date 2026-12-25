@@ -1524,6 +1524,23 @@ test('open: a note that needs no action waits in Open until it was looked at', {
   assert.deepEqual(visibleNotes(checked.store.get()).map((n) => n.id), ['other'], '✓ closes it while it is open')
 })
 
+test('open: the note being read stays in Open when its sender closes it, until it is folded or closed', { timeout: 10_000 }, async () => {
+  const a = note({ id: 'a' })
+  const b = note({ id: 'b' })
+  const start = async () => {
+    const t = setup({ snapshot: snapshot([a, b]) })
+    await t.actions.toggleNote(a)
+    t.actions.received(snapshot([b, { ...a, read: true, openedAt: a.updatedAt + 1 }]))
+    return { ...t, ids: () => visibleNotes(t.store.get()).map((n) => n.id).sort(), current: () => t.store.get().snapshot.notes.find((n) => n.id === 'a') }
+  }
+  for (const leave of [(t) => t.actions.toggleNote(t.current()), (t) => t.actions.toggleNote(b), (t) => t.actions.setRead(t.current(), true)]) {
+    const t = await start()
+    assert.deepEqual(t.ids(), ['a', 'b'])
+    await leave(t)
+    assert.deepEqual(t.ids(), ['b'])
+  }
+})
+
 test('open: an answer that comes while the note is open stays new until the note closes', { timeout: 10_000 }, async () => {
   const a = note({ id: 'note_a', read: true })
   const b = note({ id: 'note_b', read: true })

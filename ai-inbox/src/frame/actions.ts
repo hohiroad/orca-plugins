@@ -220,7 +220,7 @@ export function createActions(bridge: Bridge, store: Store): Actions {
       const seen = [leftOnScreen, closing ? undefined : note].filter((n) => n !== undefined && !isSeen(n)) as InboxNote[]
       set({
         openNoteId: closing ? null : note.id,
-        keptWhileReadingId: !closing && note.read && isOpen(get(), note) ? note.id : null,
+        keptWhileReadingId: !closing && isOpen(get(), note) ? note.id : null,
         earlierOpen: false,
         bodyOpen: false,
         detailsOpen: false,
@@ -293,7 +293,7 @@ export function createActions(bridge: Bridge, store: Store): Actions {
       }
     },
     async setRead(note, read) {
-      if (get().keptWhileReadingId === note.id) set({ keptWhileReadingId: null })
+      if (get().openNoteId === note.id) set({ keptWhileReadingId: read ? null : note.id })
       await run('inbox.setRead', { id: note.id, read })
     },
     setPinned: (note, pinned) => run('inbox.setPinned', { id: note.id, pinned }),

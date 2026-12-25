@@ -132,6 +132,8 @@ test('adds manual note, marks read, and archives cleanly', async () => {
     archived: true
   })) as InboxSnapshot
   assert.equal(afterArchive.notes[0].archived, true)
+  const [restored] = ((await worker.request('inbox.setArchived', { id, archived: false })) as InboxSnapshot).notes
+  assert.deepEqual([restored.archived, restored.read], [false, false], 'back in Open')
   assert.deepEqual(worker.refusals, [])
 })
 
@@ -840,6 +842,26 @@ test('an AI answer that arrives through peer sync (POST /sync) marks the note un
   assert.equal(snap.notes[0].read, false)
   assert.equal(snap.notes[0].replies?.[0].id, 'reply_peer')
   assert.deepEqual(host.callsOf('notifications.show'), [{ title: 'Reply: Question', body: 'Answered on the other desktop' }])
+})
+
+test('a note from a sync peer is announced only when it was not opened there', async () => {
+  const port = await freePort()
+  const host = mockHost({
+    settings: { ...REPLY_SETTINGS, httpEnabled: true, httpHost: '127.0.0.1', httpPort: port, httpToken: 's3cret' },
+    results: { ...REPLY_RESULTS, 'notifications.show': { delivered: true } }
+  })
+  worker = await mountWorker(main, { host })
+  await worker.request('inbox.snapshot')
+  const base = { body: 'b', level: 'warn', source: 'http', read: false, createdAt: 1000, updatedAt: 1000 }
+  const res = await fetch(`http://127.0.0.1:${port}/sync`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: 'Bearer s3cret' },
+    body: JSON.stringify({ notes: [{ ...base, id: 'new', title: 'New' }, { ...base, id: 'opened', title: 'Opened', openedAt: 2000 }], deleted: {} })
+  })
+  assert.equal(res.status, 200)
+  const snap = (await worker.request('inbox.snapshot')) as InboxSnapshot
+  assert.deepEqual([snap.notes.length, snap.unreadCount], [2, 1])
+  assert.deepEqual(host.callsOf('notifications.show'), [{ title: 'New', body: 'b' }])
 })
 
 const replyMarker = (obj: Record<string, unknown>) => `[[ORCA_NOTE:${JSON.stringify({ type: 'reply', ...obj })}]]`
@@ -1693,6 +1715,12 @@ test('an agent whose screen cannot be read is told again once the note was dealt
   await stop()
   assert.deepEqual((await notes()).map((n) => n.read), [false])
   assert.equal(host.callsOf('notifications.show').length, 2)
+  const [{ id, updatedAt }] = await notes()
+  await worker!.request('inbox.opened', { id, seenUpdatedAt: updatedAt, seenAnswerIds: [] })
+  assert.deepEqual((await notes()).map(isSeen), [true])
+  await stop()
+  assert.deepEqual((await notes()).map(isSeen), [false], 'seen is dealt with too')
+  assert.equal(host.callsOf('notifications.show').length, 3)
 })
 
 test('the same request long after the first one is a new request', async () => {

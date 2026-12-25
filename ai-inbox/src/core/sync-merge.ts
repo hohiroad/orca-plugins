@@ -174,7 +174,7 @@ export function mergePeerState(
   const readOnPeer = new Set(remoteNotes.flatMap((n) => (n.read || isSeen(n) ? (n.replies ?? []).map((r) => r.id) : [])))
   for (const mn of mergedNotes) {
     const prev = localMap.get(mn.id)
-    if (!prev || mn.read || mn.archived || isSeen(mn)) continue
+    if (!prev || mn.read || mn.archived) continue
     const known = new Set((prev.replies ?? []).map((r) => r.id))
     for (const reply of mn.replies ?? []) {
       if (reply.from === 'ai' && !known.has(reply.id) && !readOnPeer.has(reply.id)) addedReplies.push({ note: mn, reply })
