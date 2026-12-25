@@ -10,6 +10,7 @@ import {
   canReply,
   isApproved,
   offersApprove,
+  takesApproval,
   emptyText,
   foldThread,
   hostOptions,
@@ -242,7 +243,7 @@ function renderReplyForm(note: InboxNote, state: PanelState, actions: Actions): 
     }),
     h(
       'div',
-      { key: 'reply-foot', class: 'row between' },
+      { key: 'reply-foot', class: 'row wrap' },
       target
         ? h(
             'span',
@@ -254,19 +255,19 @@ function renderReplyForm(note: InboxNote, state: PanelState, actions: Actions): 
       length > MAX_REPLY_LENGTH * 0.8 ? h('span', { class: 'muted small nowrap' }, `${length} / ${MAX_REPLY_LENGTH}`) : null,
       h(
         'div',
-        { key: 'reply-buttons', class: 'row nowrap' },
+        { key: 'reply-buttons', class: 'row nowrap reply-buttons' },
         jumpButton(note, actions),
-        offersApprove(state, note)
+        takesApproval(note)
           ? button('Approve', () => void actions.approve(note), {
               key: 'approve',
-              class: 'small',
-              disabled: busy || !target || isApproved(note),
+              class: offersApprove(state, note) ? 'small' : 'small keeps-place',
+              disabled: busy || !target || isApproved(note) || !offersApprove(state, note),
               title: isApproved(note) ? 'Already approved' : 'Sends "approved" right away'
             })
           : null,
         button(busy ? 'Sending…' : 'Send', () => void actions.sendReply(note), {
           key: 'send',
-          class: 'primary small',
+          class: 'primary small send',
           disabled: busy || !target || !draft.trim(),
           title: 'Enter'
         })

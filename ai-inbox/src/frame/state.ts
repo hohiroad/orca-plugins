@@ -251,11 +251,16 @@ export function relativeTime(at: number, now: number): string {
 export const APPROVAL = 'approved'
 
 /** Not for an agent alert: its agent may be at a terminal prompt, which the text and Enter would answer. */
+export function takesApproval(note: InboxNote): boolean {
+  return note.source !== 'agent-event'
+}
+
 export function offersApprove(state: PanelState, note: InboxNote): boolean {
-  return note.source !== 'agent-event' && !state.replyDraft.trim()
+  return takesApproval(note) && !state.replyDraft.trim()
 }
 
 export function isApproved(note: InboxNote): boolean {
   const newest = note.replies?.at(-1)
-  return newest?.from === 'user' && newest.text.trim().toLowerCase() === APPROVAL
+  const changedSince = newest !== undefined && note.updatedAt > newest.at
+  return !changedSince && newest?.from === 'user' && newest.text.trim().toLowerCase() === APPROVAL
 }

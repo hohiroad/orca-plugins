@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { markNoteOpened, sortNotes } from '../src/core/store.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -632,10 +633,22 @@ test('bridge: each action sends the request and payload the worker handles', { t
   assert.deepEqual([unsaved.store.get().replyDraft, unsaved.store.get().feedback], ['', 'Sent, not saved.'], 'a sent reply leaves the box, and says it was not saved')
 })
 
+test('styles: the reply box keeps its buttons and "(not verified)" whole, and cuts or wraps long names', { timeout: 10_000 }, () => {
+  const css = readFileSync(new URL('../src/frame/panel.css', import.meta.url), 'utf8')
+  const rule = (selector) => css.split('\n').find((line) => line.startsWith(`${selector} {`)) ?? ''
+  assert.match(rule('.dest'), /flex: 1 1 170px; min-width: 0; white-space: pre;/)
+  assert.match(rule('.dest-name'), /min-width: 0; overflow: hidden; text-overflow: ellipsis;/)
+  assert.match(rule('.nowrap'), /flex: none; white-space: nowrap;/)
+  assert.match(rule('.keeps-place'), /visibility: hidden;/)
+  assert.match(rule('.send'), /min-width: 6\.4em;/)
+  assert.match(rule('.row.wrap'), /flex-wrap: wrap;/)
+  assert.match(rule('.reply .btn'), /max-width: 100%; overflow-wrap: anywhere;/)
+})
+
 test('approve: sends "approved" once, and never over a draft or to an agent alert', { timeout: 10_000 }, async () => {
   const n = note()
   const target = { ok: true, terminalId: 'term_7', message: 'm' }
-  const approved = { ...n, replies: [{ id: 'r1', from: 'user', at: NOW, text: 'approved' }] }
+  const approved = { ...n, updatedAt: NOW, replies: [{ id: 'r1', from: 'user', at: NOW, text: 'approved' }] }
   const view = (notes, patch = {}) =>
     viewWith({ snapshot: snapshot(notes), openNoteId: n.id, replyNoteId: n.id, replyTarget: target, ...patch }, { 'inbox.reply': { ok: true, message: 'Sent', snapshot: snapshot([approved]) } })
   const approveButton = (v) => find(v.tree(), byText('Approve'))
@@ -650,14 +663,20 @@ test('approve: sends "approved" once, and never over a draft or to an agent aler
   assert.equal(approveButton(v).attrs.disabled, true)
   const answered = { ...approved, replies: [...approved.replies, { id: 'r2', from: 'ai', at: NOW, text: 'One more?' }] }
   assert.equal(approveButton(view([answered])).attrs.disabled, false, 'the agent asked again')
+  assert.equal(approveButton(view([{ ...approved, body: 'And this?', updatedAt: NOW + 1 }])).attrs.disabled, false, 'the note was posted again')
   const agentSaid = { ...n, replies: [{ id: 'r1', from: 'ai', at: NOW, text: 'approved' }] }
   assert.equal(approveButton(view([agentSaid])).attrs.disabled, false, 'the word came from the agent')
   assert.equal(approveButton(view([n], { replyBusy: true })).attrs.disabled, true)
   assert.equal(approveButton(view([n], { replyTarget: null })).attrs.disabled, true)
 
+  const buttons = (patch) => findAll(find(view([n], patch).tree(), (x) => /\breply-buttons\b/.test(x.attrs.class ?? '')), (x) => x.tag === 'button').map(textOf)
+  assert.deepEqual(buttons({ replyDraft: 'wait' }), buttons({}), 'Approve never turns up where Jump was when a sent draft empties the box')
+  assert.deepEqual(buttons({}), ['Jump', 'Approve', 'Send'])
+
   for (const [notes, patch] of [[[n], { replyDraft: 'wait' }], [[note({ source: 'agent-event' })], {}]]) {
     const hidden = view(notes, patch)
-    assert.equal(approveButton(hidden), null)
+    const shown = approveButton(hidden)
+    assert.ok(shown === null || (shown.attrs.disabled && /\bkeeps-place\b/.test(shown.attrs.class)))
     await hidden.actions.approve(notes[0])
     assert.deepEqual(hidden.bridge.calls, [])
   }
@@ -848,6 +867,9 @@ test('view: the reply form shows its destination, its warnings and its failures'
   assert.ok(find(untitled, (x) => textOf(x) === 'To: api · term_7'), 'an unnamed terminal shows its id')
   const unverified = viewWith({ snapshot: snapshot([n]), openNoteId: n.id, replyNoteId: n.id, replyTarget: { ok: true, terminalId: 't', message: 'api · t', verified: false } }).tree()
   assert.ok(find(unverified, (x) => textOf(x) === 'To: api · t (not verified)'))
+  const cut = find(unverified, (x) => x.attrs.class === 'dest-name')
+  const kept = find(unverified, (x) => x.attrs.class === 'nowrap' && textOf(x) === ' (not verified)')
+  assert.deepEqual([textOf(cut), textOf(kept)], ['To: api · t', ' (not verified)'], 'only the name may be cut')
   assert.ok(find(unverified, (x) => textOf(x).startsWith('This agent may be waiting at an approval prompt')))
   const plain = viewWith({ snapshot: snapshot([note()]), openNoteId: n.id, replyNoteId: n.id, replyTarget: { ok: true, terminalId: 't', message: 'm' } }).tree()
   assert.equal(find(plain, (x) => textOf(x).startsWith('This agent may be waiting')), null)
