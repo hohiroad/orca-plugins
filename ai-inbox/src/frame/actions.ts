@@ -3,9 +3,9 @@
  * `orca.shell.openExternal`; the frame itself makes no network request. Tested in Node with a
  * stand-in bridge.
  */
-import type { InboxNote, InboxSnapshot, NoteLevel, ReplyChoice } from '../protocol.ts'
+import { isSeen, type InboxNote, type InboxSnapshot, type NoteLevel, type ReplyChoice } from '../protocol.ts'
 import { isSafeHref } from './vdom.ts'
-import { APPROVAL, canReply, isApproved, isSeen, offersApprove, visibleNotes, type PanelState, type Store, type Tab } from './state.ts'
+import { APPROVAL, canReply, isApproved, isOpen, offersApprove, visibleNotes, type PanelState, type Store, type Tab } from './state.ts'
 
 export interface Bridge {
   request(name: string, input?: unknown): Promise<unknown>
@@ -128,7 +128,7 @@ export function createActions(bridge: Bridge, store: Store): Actions {
         const { notice: _notice, chosen: _chosen, ...settled } = sentTarget ?? { ok: false, message: '' }
         set({
           ...(res.snapshot ? { snapshot: res.snapshot } : {}),
-          ...(get().replyNoteId === note.id ? { replyDraft: '', keepUnread: false } : {}),
+          ...(get().replyNoteId === note.id ? { replyDraft: '' } : {}),
           ...(sentTarget && (sentTarget.notice || sentTarget.chosen) ? { replyTarget: settled } : {}),
           savedDrafts,
           feedback: res.warning ?? null
@@ -214,15 +214,13 @@ export function createActions(bridge: Bridge, store: Store): Actions {
       }
     },
     async toggleNote(note) {
-      const { openNoteId, keepUnread, snapshot } = get()
+      const { openNoteId } = get()
       const closing = openNoteId === note.id
-      const ids = snapshot.notes.map((n) => n.id)
-      const leftOnScreen = keepUnread ? undefined : visibleNotes(get()).find((n) => n.id === openNoteId)
+      const leftOnScreen = visibleNotes(get()).find((n) => n.id === openNoteId)
       const seen = [leftOnScreen, closing ? undefined : note].filter((n) => n !== undefined && !isSeen(n)) as InboxNote[]
       set({
         openNoteId: closing ? null : note.id,
-        aboveOpened: closing || note.read ? null : ids.slice(0, ids.indexOf(note.id)),
-        keepUnread: false,
+        keptWhileReadingId: !closing && isOpen(get(), note) ? note.id : null,
         earlierOpen: false,
         bodyOpen: false,
         detailsOpen: false,
@@ -294,9 +292,9 @@ export function createActions(bridge: Bridge, store: Store): Actions {
         set({ feedback: message(err) })
       }
     },
-    setRead(note, read) {
-      if (get().openNoteId === note.id) set({ keepUnread: !read })
-      return run('inbox.setRead', { id: note.id, read })
+    async setRead(note, read) {
+      if (get().openNoteId === note.id) set({ keptWhileReadingId: read ? null : note.id })
+      await run('inbox.setRead', { id: note.id, read })
     },
     setPinned: (note, pinned) => run('inbox.setPinned', { id: note.id, pinned }),
     setArchived: (note, archived) => run('inbox.setArchived', { id: note.id, archived }),

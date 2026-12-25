@@ -70,14 +70,15 @@ export interface InboxNote {
   agent?: string
   tags: string[]
   pinned: boolean
+  /** Closed: checked off or archived by the person, or sent as needing no action. Opening a note does not set it. */
   read: boolean
   /**
-   * `note`: read only because its sender said so (done, or sent with `read`), not by the person.
-   * `reply`: unread, with an agent's answer the person has not seen. Absent otherwise.
+   * `note`: closed only because its sender said so (done, or sent with `read`), not by the person.
+   * `reply`: open, with an agent's answer the person has not seen. Absent otherwise.
    */
   unseen?: 'note' | 'reply'
   /**
-   * When the note was last marked read by opening it. Opening leaves `updatedAt` alone, so that looking
+   * When the person last looked at the note. Opening leaves `updatedAt` alone, so that looking
    * at an old copy never wins over a change made on another machine; this version of the note was
    * opened only if this is later than `updatedAt`.
    */
@@ -190,6 +191,10 @@ export interface JumpResult {
   ok: boolean
   action: 'terminal' | 'file' | 'workspace' | 'none'
   message: string
+}
+
+export function isSeen(note: Pick<InboxNote, 'read' | 'unseen' | 'openedAt' | 'updatedAt'>): boolean {
+  return !note.unseen && (note.read || (note.openedAt ?? 0) > note.updatedAt)
 }
 
 export interface ReplyTarget {

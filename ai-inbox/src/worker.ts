@@ -19,12 +19,14 @@ import {
   type ReplyTarget,
   type SyncStatus
 } from './protocol.ts'
+import { isSeen } from './protocol.ts'
 import {
   clearArchivedNotes,
   computeCounts,
   deleteNote,
   deserializeNotes,
-  markAllNotesRead,
+  markAllNotesSeen,
+  asOpened,
   markNoteOpened,
   type SeenVersion,
   queryNotes,
@@ -308,7 +310,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     for (const item of notifyNewNotes) {
       // A note there was no room for, such as an old one a peer still holds, is not announced.
       if (!present.has(item.id)) continue
-      if (item.read || !shouldNotify(item.level, settings.notifyOnPriority)) continue
+      if (item.read || isSeen(item) || !shouldNotify(item.level, settings.notifyOnPriority)) continue
       try {
         const prefix = item.hostLabel && item.hostLabel !== 'local' ? `[${item.hostLabel}] ` : ''
         await orca.host.call('notifications.show', {
@@ -792,7 +794,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       need.kind !== 'done' &&
       prev !== undefined &&
       agentAsked.get(dedupeKey) === asked &&
-      !(unseen && (prev.read || prev.archived)) &&
+      !(unseen && (prev.read || prev.archived || isSeen(prev))) &&
       prev.title === text.title &&
       prev.body === text.body &&
       // Not `updatedAt`: reading or archiving the note moves that one.
@@ -937,7 +939,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('inbox.setArchived', async (input) => {
     await readyPromise
     const { id, archived } = input as { id: string; archived: boolean }
-    notes = setNoteField(notes, id, archived ? { archived: true, read: true } : { archived: false })
+    notes = setNoteField(notes, id, { archived, read: archived })
     return persistAndBroadcast()
   })
 
@@ -952,7 +954,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('inbox.markAllRead', async (input) => {
     await readyPromise
     const hostId = (input as { hostId?: string } | undefined)?.hostId
-    notes = markAllNotesRead(notes, hostId)
+    notes = markAllNotesSeen(notes, hostId)
     return persistAndBroadcast()
   })
 
@@ -1295,9 +1297,6 @@ export default function activate(orca: OrcaWorkerApi): void {
       const thread = notes.find((n) => n.id === note.id)?.replies
       const shown = new Set((note.replies ?? []).map((r) => r.id))
       const answeredDuringSend = thread?.some((r) => r.from === 'ai' && !shown.has(r.id))
-      if (!answeredDuringSend) {
-        notes = setNoteField(notes, note.id, { read: true }, now)
-      }
       notes = appendReply(notes, note.id, {
         id: createReplyId(now),
         from: 'user',
@@ -1311,6 +1310,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         }),
         by: settings.replyAuthorLabel.trim() || 'Orca Desktop'
       }, now)
+      if (!answeredDuringSend) notes = notes.map((n) => (n.id === note.id ? asOpened(n, now) : n))
       try {
         const snapshot = await persistAndBroadcast()
         return { ok: true, message: sent.message, snapshot }
@@ -1355,7 +1355,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
 
   orca.commands.register('ai-inbox.markAllRead', async () => {
-    notes = markAllNotesRead(notes)
+    notes = markAllNotesSeen(notes)
     await persistAndBroadcast()
     return 'All AI Inbox notes marked as read.'
   })
