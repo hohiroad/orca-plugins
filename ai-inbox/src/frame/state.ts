@@ -261,6 +261,5 @@ export function offersApprove(state: PanelState, note: InboxNote): boolean {
 
 export function isApproved(note: InboxNote): boolean {
   const newest = note.replies?.at(-1)
-  const changedSince = newest !== undefined && note.updatedAt > newest.at
-  return !changedSince && newest?.from === 'user' && newest.text.trim().toLowerCase() === APPROVAL
+  return newest?.from === 'user' && newest.text.trim().toLowerCase() === APPROVAL
 }

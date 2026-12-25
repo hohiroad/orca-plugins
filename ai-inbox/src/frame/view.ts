@@ -78,7 +78,7 @@ function markdownBlock(source: string | VElement, actions: Actions): VElement {
 
 function button(
   label: string,
-  onClick: () => void,
+  onClick: (e: Event) => void,
   options: { class?: string; title?: string; disabled?: boolean; pressed?: boolean; key?: string; ariaLabel?: string } = {}
 ): VElement {
   return h(
@@ -93,10 +93,15 @@ function button(
         'aria-pressed': options.pressed === undefined ? undefined : String(options.pressed),
         'aria-label': options.ariaLabel
       },
-      on: { click: () => onClick() }
+      on: { click: (e: Event) => onClick(e) }
     },
     label
   )
+}
+
+/** The second click of a double click counts even when the first one put another button under the pointer. */
+function endsDoubleClick(e: Event): boolean {
+  return (e as MouseEvent).detail > 1
 }
 
 function time(at: number, now: number): VElement {
@@ -255,10 +260,12 @@ function renderReplyForm(note: InboxNote, state: PanelState, actions: Actions): 
       length > MAX_REPLY_LENGTH * 0.8 ? h('span', { class: 'muted small nowrap' }, `${length} / ${MAX_REPLY_LENGTH}`) : null,
       h(
         'div',
-        { key: 'reply-buttons', class: 'row nowrap reply-buttons' },
+        { key: 'reply-buttons', class: 'row wrap end reply-buttons' },
         jumpButton(note, actions),
         takesApproval(note)
-          ? button('Approve', () => void actions.approve(note), {
+          ? button('Approve', (e) => {
+              if (!endsDoubleClick(e)) void actions.approve(note)
+            }, {
               key: 'approve',
               class: offersApprove(state, note) ? 'small' : 'small keeps-place',
               disabled: busy || !target || isApproved(note) || !offersApprove(state, note),

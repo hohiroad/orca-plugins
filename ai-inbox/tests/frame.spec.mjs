@@ -655,15 +655,19 @@ test('approve: sends "approved" once, and never over a draft or to an agent aler
 
   const v = view([n])
   const click = approveButton(v).on.click
-  click()
+  click({ detail: 1 })
   await new Promise((r) => setImmediate(r))
-  click()
+  click({ detail: 1 })
   await new Promise((r) => setImmediate(r))
   assert.deepEqual(v.bridge.calls, [['inbox.reply', { id: n.id, text: 'approved', terminalId: 'term_7' }]], 'a double click approves once')
   assert.equal(approveButton(v).attrs.disabled, true)
   const answered = { ...approved, replies: [...approved.replies, { id: 'r2', from: 'ai', at: NOW, text: 'One more?' }] }
   assert.equal(approveButton(view([answered])).attrs.disabled, false, 'the agent asked again')
-  assert.equal(approveButton(view([{ ...approved, body: 'And this?', updatedAt: NOW + 1 }])).attrs.disabled, false, 'the note was posted again')
+  assert.equal(approveButton(view([{ ...approved, pinned: true, read: false, updatedAt: NOW + 1 }])).attrs.disabled, true, 'pinning or marking unread is not an answer')
+  const picked = view([n], { replyTarget: { ...target, chosen: true } })
+  approveButton(picked).on.click({ detail: 2 })
+  await new Promise((r) => setImmediate(r))
+  assert.deepEqual(picked.bridge.calls, [], 'a double click on a terminal choice does not approve')
   const agentSaid = { ...n, replies: [{ id: 'r1', from: 'ai', at: NOW, text: 'approved' }] }
   assert.equal(approveButton(view([agentSaid])).attrs.disabled, false, 'the word came from the agent')
   assert.equal(approveButton(view([n], { replyBusy: true })).attrs.disabled, true)
@@ -672,6 +676,12 @@ test('approve: sends "approved" once, and never over a draft or to an agent aler
   const buttons = (patch) => findAll(find(view([n], patch).tree(), (x) => /\breply-buttons\b/.test(x.attrs.class ?? '')), (x) => x.tag === 'button').map(textOf)
   assert.deepEqual(buttons({ replyDraft: 'wait' }), buttons({}), 'Approve never turns up where Jump was when a sent draft empties the box')
   assert.deepEqual(buttons({}), ['Jump', 'Approve', 'Send'])
+  const classOf = (match) => find(view([n]).tree(), match).attrs.class
+  assert.match(classOf(byText('Send')), /\bsend\b/)
+  const counter = find(view([n], { replyDraft: 'あ'.repeat(1601) }).tree(), (x) => textOf(x) === '1601 / 2000' && /\bnowrap\b/.test(x.attrs.class ?? ''))
+  assert.ok(counter)
+  assert.match(classOf((x) => x.key === 'reply-foot'), /\brow wrap\b/)
+  assert.match(classOf((x) => x.key === 'reply-buttons'), /\brow wrap end reply-buttons\b/)
 
   for (const [notes, patch] of [[[n], { replyDraft: 'wait' }], [[note({ source: 'agent-event' })], {}]]) {
     const hidden = view(notes, patch)
