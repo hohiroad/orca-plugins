@@ -3172,6 +3172,8 @@ test('storage: open notes the person has seen go only when Orca would refuse to 
   assert.deepEqual(kept.slice(0, 15), notes.slice(0, 15).map((n) => n.id))
   const hollow = notes.map((n, i) => ({ ...n, read: true, ...(i < 15 ? { unseen: 'note' } : {}) }))
   assert.deepEqual(fitNotes(hollow, 60_000, 70_000, 5000).slice(0, 15).map((n) => n.id), kept.slice(0, 15), 'a finish nobody has looked at outlasts closed notes')
+  const newestHollow = notes.map((n, i) => (i === 29 ? { ...n, read: true, unseen: 'note' } : n))
+  assert.deepEqual(fitNotes(newestHollow, 60_000, jsonBytes(notes) - 1000, 5000).map((n) => n.id), notes.slice(0, 29).map((n) => n.id), 'and goes before unread ones')
 })
 
 test('opened: a note just opened is not the first to go in a full inbox', () => {

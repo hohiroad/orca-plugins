@@ -1539,6 +1539,11 @@ test('open: the note being read stays in Open when its sender closes it, until i
     await leave(t)
     assert.deepEqual(t.ids(), ['b'])
   }
+  const t = await start()
+  await t.actions.setRead(t.current(), true)
+  await t.actions.setRead(t.current(), false)
+  t.actions.received(snapshot([b, { ...t.current(), read: true }]))
+  assert.deepEqual(t.ids(), ['a', 'b'], 'reopened while it is being read')
 })
 
 test('open: an answer that comes while the note is open stays new until the note closes', { timeout: 10_000 }, async () => {
