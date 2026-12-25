@@ -247,3 +247,15 @@ export function relativeTime(at: number, now: number): string {
   if (days < 7) return `${days}d ago`
   return new Date(at).toISOString().slice(0, 10)
 }
+
+export const APPROVAL = 'approved'
+
+/** Not for an agent alert: its agent may be at a terminal prompt, which the text and Enter would answer. */
+export function offersApprove(state: PanelState, note: InboxNote): boolean {
+  return note.source !== 'agent-event' && !state.replyDraft.trim()
+}
+
+export function isApproved(note: InboxNote): boolean {
+  const newest = note.replies?.at(-1)
+  return newest?.from === 'user' && newest.text.trim().toLowerCase() === APPROVAL
+}

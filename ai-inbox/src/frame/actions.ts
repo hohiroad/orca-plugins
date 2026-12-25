@@ -5,7 +5,7 @@
  */
 import type { InboxNote, InboxSnapshot, NoteLevel, ReplyChoice } from '../protocol.ts'
 import { isSafeHref } from './vdom.ts'
-import { canReply, isSeen, visibleNotes, type PanelState, type Store, type Tab } from './state.ts'
+import { APPROVAL, canReply, isApproved, isSeen, offersApprove, visibleNotes, type PanelState, type Store, type Tab } from './state.ts'
 
 export interface Bridge {
   request(name: string, input?: unknown): Promise<unknown>
@@ -40,6 +40,7 @@ export interface Actions {
   setReplyDraft(value: string): void
   chooseReplyTerminal(note: InboxNote, choice: ReplyChoice): void
   sendReply(note: InboxNote): Promise<void>
+  approve(note: InboxNote): Promise<void>
   copy(note: InboxNote, field: 'id' | 'dedupeKey'): Promise<void>
   setRead(note: InboxNote, read: boolean): Promise<void>
   setPinned(note: InboxNote, pinned: boolean): Promise<void>
@@ -102,6 +103,45 @@ export function createActions(bridge: Bridge, store: Store): Actions {
     if (replyDraft.trim()) drafts[replyNoteId] = replyDraft
     else delete drafts[replyNoteId]
     return drafts
+  }
+
+  async function sendText(note: InboxNote, text: string): Promise<void> {
+    const state = get()
+    const target = state.replyTarget
+    if (!text || state.replyBusy || state.replyNoteId !== note.id || !target?.ok || !target.terminalId) return
+    set({ replyBusy: true })
+    try {
+      const res = (await bridge.request('inbox.reply', {
+        id: note.id,
+        text,
+        terminalId: target.terminalId,
+        ...(target.environment ? { environment: target.environment } : {}),
+        ...(target.chosen ? { chosen: true } : {})
+      })) as { ok: boolean; message: string; warning?: string; snapshot?: InboxSnapshot }
+      if (res.ok) {
+        // The box stays, empty, for the next reply. The person may have opened another note
+        // meanwhile; that note's draft is not this one's to clear.
+        const savedDrafts = { ...get().savedDrafts }
+        delete savedDrafts[note.id]
+        // The note now points at the terminal it was sent to, so the line about a replacement goes.
+        const sentTarget = get().replyNoteId === note.id ? get().replyTarget : null
+        const { notice: _notice, chosen: _chosen, ...settled } = sentTarget ?? { ok: false, message: '' }
+        set({
+          ...(res.snapshot ? { snapshot: res.snapshot } : {}),
+          ...(get().replyNoteId === note.id ? { replyDraft: '', keepUnread: false } : {}),
+          ...(sentTarget && (sentTarget.notice || sentTarget.chosen) ? { replyTarget: settled } : {}),
+          savedDrafts,
+          feedback: res.warning ?? null
+        })
+      } else {
+        set({ feedback: res.message })
+        await refreshReplyTarget(note)
+      }
+    } catch (err) {
+      set({ feedback: message(err) })
+    } finally {
+      set({ replyBusy: false })
+    }
   }
 
   const actions: Actions = {
@@ -241,44 +281,10 @@ export function createActions(bridge: Bridge, store: Store): Actions {
         }
       })
     },
-    async sendReply(note) {
-      const state = get()
-      const text = state.replyDraft.trim()
-      const target = state.replyTarget
-      if (!text || state.replyBusy || state.replyNoteId !== note.id || !target?.ok || !target.terminalId) return
-      set({ replyBusy: true })
-      try {
-        const res = (await bridge.request('inbox.reply', {
-          id: note.id,
-          text,
-          terminalId: target.terminalId,
-          ...(target.environment ? { environment: target.environment } : {}),
-          ...(target.chosen ? { chosen: true } : {})
-        })) as { ok: boolean; message: string; warning?: string; snapshot?: InboxSnapshot }
-        if (res.ok) {
-          // The box stays, empty, for the next reply. The person may have opened another note
-          // meanwhile; that note's draft is not this one's to clear.
-          const savedDrafts = { ...get().savedDrafts }
-          delete savedDrafts[note.id]
-          // The note now points at the terminal it was sent to, so the line about a replacement goes.
-          const sentTarget = get().replyNoteId === note.id ? get().replyTarget : null
-          const { notice: _notice, chosen: _chosen, ...settled } = sentTarget ?? { ok: false, message: '' }
-          set({
-            ...(res.snapshot ? { snapshot: res.snapshot } : {}),
-            ...(get().replyNoteId === note.id ? { replyDraft: '', keepUnread: false } : {}),
-            ...(sentTarget && (sentTarget.notice || sentTarget.chosen) ? { replyTarget: settled } : {}),
-            savedDrafts,
-            feedback: res.warning ?? null
-          })
-        } else {
-          set({ feedback: res.message })
-          await refreshReplyTarget(note)
-        }
-      } catch (err) {
-        set({ feedback: message(err) })
-      } finally {
-        set({ replyBusy: false })
-      }
+    sendReply: (note) => sendText(note, get().replyDraft.trim()),
+    async approve(note) {
+      const current = get().snapshot.notes.find((n) => n.id === note.id)
+      if (current && offersApprove(get(), current) && !isApproved(current)) await sendText(note, APPROVAL)
     },
     async copy(note, field) {
       try {

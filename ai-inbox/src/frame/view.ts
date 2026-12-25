@@ -8,6 +8,8 @@ import { replyKeyAction, titleKeyAction } from './keys.ts'
 import { foldBody, markdownLine, oneLine, renderMarkdownCached } from './markdown.ts'
 import {
   canReply,
+  isApproved,
+  offersApprove,
   emptyText,
   foldThread,
   hostOptions,
@@ -242,13 +244,26 @@ function renderReplyForm(note: InboxNote, state: PanelState, actions: Actions): 
       'div',
       { key: 'reply-foot', class: 'row between' },
       target
-        ? h('span', { class: 'muted small to', attrs: { title: target.message } }, `To: ${destination(target)}${target.verified === false ? ' (not verified)' : ''}`)
+        ? h(
+            'span',
+            { class: 'muted small dest', attrs: { title: target.message } },
+            h('span', { class: 'dest-name' }, `To: ${destination(target)}`),
+            target.verified === false ? h('span', { class: 'nowrap' }, ' (not verified)') : null
+          )
         : h('span', { class: 'muted small to', attrs: { 'aria-busy': 'true' } }, 'Checking reply destination…'),
-      length > MAX_REPLY_LENGTH * 0.8 ? h('span', { class: 'muted small' }, `${length} / ${MAX_REPLY_LENGTH}`) : null,
+      length > MAX_REPLY_LENGTH * 0.8 ? h('span', { class: 'muted small nowrap' }, `${length} / ${MAX_REPLY_LENGTH}`) : null,
       h(
         'div',
-        { key: 'reply-buttons', class: 'row' },
+        { key: 'reply-buttons', class: 'row nowrap' },
         jumpButton(note, actions),
+        offersApprove(state, note)
+          ? button('Approve', () => void actions.approve(note), {
+              key: 'approve',
+              class: 'small',
+              disabled: busy || !target || isApproved(note),
+              title: isApproved(note) ? 'Already approved' : 'Sends "approved" right away'
+            })
+          : null,
         button(busy ? 'Sending…' : 'Send', () => void actions.sendReply(note), {
           key: 'send',
           class: 'primary small',

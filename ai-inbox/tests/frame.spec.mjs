@@ -632,6 +632,37 @@ test('bridge: each action sends the request and payload the worker handles', { t
   assert.deepEqual([unsaved.store.get().replyDraft, unsaved.store.get().feedback], ['', 'Sent, not saved.'], 'a sent reply leaves the box, and says it was not saved')
 })
 
+test('approve: sends "approved" once, and never over a draft or to an agent alert', { timeout: 10_000 }, async () => {
+  const n = note()
+  const target = { ok: true, terminalId: 'term_7', message: 'm' }
+  const approved = { ...n, replies: [{ id: 'r1', from: 'user', at: NOW, text: 'approved' }] }
+  const view = (notes, patch = {}) =>
+    viewWith({ snapshot: snapshot(notes), openNoteId: n.id, replyNoteId: n.id, replyTarget: target, ...patch }, { 'inbox.reply': { ok: true, message: 'Sent', snapshot: snapshot([approved]) } })
+  const approveButton = (v) => find(v.tree(), byText('Approve'))
+
+  const v = view([n])
+  const click = approveButton(v).on.click
+  click()
+  await new Promise((r) => setImmediate(r))
+  click()
+  await new Promise((r) => setImmediate(r))
+  assert.deepEqual(v.bridge.calls, [['inbox.reply', { id: n.id, text: 'approved', terminalId: 'term_7' }]], 'a double click approves once')
+  assert.equal(approveButton(v).attrs.disabled, true)
+  const answered = { ...approved, replies: [...approved.replies, { id: 'r2', from: 'ai', at: NOW, text: 'One more?' }] }
+  assert.equal(approveButton(view([answered])).attrs.disabled, false, 'the agent asked again')
+  const agentSaid = { ...n, replies: [{ id: 'r1', from: 'ai', at: NOW, text: 'approved' }] }
+  assert.equal(approveButton(view([agentSaid])).attrs.disabled, false, 'the word came from the agent')
+  assert.equal(approveButton(view([n], { replyBusy: true })).attrs.disabled, true)
+  assert.equal(approveButton(view([n], { replyTarget: null })).attrs.disabled, true)
+
+  for (const [notes, patch] of [[[n], { replyDraft: 'wait' }], [[note({ source: 'agent-event' })], {}]]) {
+    const hidden = view(notes, patch)
+    assert.equal(approveButton(hidden), null)
+    await hidden.actions.approve(notes[0])
+    assert.deepEqual(hidden.bridge.calls, [])
+  }
+})
+
 test('bridge: replies are not sent empty, twice, to a stale note, or without a verified destination', { timeout: 10_000 }, async () => {
   const n = note()
   const target = { ok: true, terminalId: 'term_7', message: 'api · term_7 · local' }
@@ -811,7 +842,7 @@ test('view: the reply form shows its destination, its warnings and its failures'
   find(failed.tree(), byText('Check again')).on.click()
   assert.deepEqual(failed.bridge.calls, [['inbox.replyTarget', { id: n.id }]])
   const named = viewWith({ snapshot: snapshot([n]), openNoteId: n.id, replyNoteId: n.id, replyTarget: { ok: true, terminalId: 'term_7', terminalTitle: 'claude', workspaceName: 'api', environment: 'dev-box', message: 'api · claude (term_7) · dev-box' } }).tree()
-  const to = find(named, (x) => textOf(x) === 'To: api · claude · dev-box')
+  const to = find(named, (x) => /\bdest\b/.test(x.attrs.class ?? '') && textOf(x) === 'To: api · claude · dev-box')
   assert.equal(to.attrs.title, 'api · claude (term_7) · dev-box', 'the terminal id is in the tooltip')
   const untitled = viewWith({ snapshot: snapshot([n]), openNoteId: n.id, replyNoteId: n.id, replyTarget: { ok: true, terminalId: 'term_7', workspaceName: 'api', message: 'm' } }).tree()
   assert.ok(find(untitled, (x) => textOf(x) === 'To: api · term_7'), 'an unnamed terminal shows its id')
