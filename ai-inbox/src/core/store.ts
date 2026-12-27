@@ -7,7 +7,7 @@ import type {
   NoteSource,
   NotifyThreshold
 } from '../protocol.ts'
-import { isApprovalKind, isSeen } from '../protocol.ts'
+import { isApprovalKind, isSeen, MAX_TITLE_LENGTH } from '../protocol.ts'
 import { normalizePathVariants } from './workspace-match.ts'
 import { awaitsAnswer, normalizeDroppedReplies, normalizeReplies } from './reply.ts'
 
@@ -16,7 +16,6 @@ const VALID_LEVELS = new Set<NoteLevel>(['info', 'warn', 'blocker', 'done'])
 export const REPLAYED_SOURCES = new Set<NoteSource>(['file', 'ssh', 'marker'])
 const VALID_SOURCES = new Set<NoteSource>(['http', 'file', 'ssh', 'marker', 'agent-event', 'manual'])
 
-const MAX_TITLE_LEN = 200
 const MAX_BODY_LEN = 4000
 const MAX_TAGS = 8
 const MAX_TAG_LEN = 32
@@ -112,11 +111,11 @@ export function createNoteId(now: number): string {
 }
 
 export function createNoteFromInput(input: NewNoteInput, now = Date.now()): InboxNote | null {
-  const title = cleanString(input.title, MAX_TITLE_LEN)
+  const title = cleanString(input.title, MAX_TITLE_LENGTH)
   const body = cleanString(input.body ?? '', MAX_BODY_LEN) ?? ''
   if (!title && !body) return null
 
-  const effectiveTitle = title ?? body.split('\n')[0].slice(0, MAX_TITLE_LEN)
+  const effectiveTitle = title ?? body.split('\n')[0].slice(0, MAX_TITLE_LENGTH)
   const createdAt =
     typeof input.createdAt === 'number' && Number.isFinite(input.createdAt) && input.createdAt > 0
       ? Math.floor(input.createdAt)
@@ -302,6 +301,7 @@ export function upsertNote(
     return { notes: [...existing], added: null, updated: false, outcome: 'invalid' }
   }
 
+  if (candidate.createdAt > now) candidate.saidAt = now
   const reopenRequested = Boolean(input.reopen)
   // File, SSH and marker sources read the same lines again on every poll; only their send times are
   // recorded and compared (sender clock against sender clock, never this machine's clock). HTTP
@@ -431,7 +431,7 @@ export function upsertNote(
     if (applySenderRead && !prev.read && (saysMore || !isSeen(prev))) merged.unseen = 'note'
     else if (!merged.read && merged.unseen === 'note') delete merged.unseen
     if (lastSentAt !== undefined) merged.lastSentAt = lastSentAt
-    if ((saysMore || reopen) && !polled) merged.saidAt = Math.min(candidate.createdAt, now)
+    if ((saysMore || reopen) && !readAgain) merged.saidAt = Math.min(candidate.createdAt, now)
     if (candidate.dedupeKey !== undefined) merged.dedupeKey = candidate.dedupeKey
     if (candidate.filePath !== undefined) merged.filePath = candidate.filePath
     if (candidate.agent !== undefined) merged.agent = candidate.agent

@@ -2302,7 +2302,7 @@ test('approves the linked pull request through gh, only at the commit shown and 
     await fs.writeFile(process.env.GH_PATH, FAKE_GH, { mode: 0o755 })
     const calls = () => readCalls(path.join(dir, 'calls.jsonl'))
     const mutations = async () => (await calls()).filter((a) => a.some((x) => x.startsWith('query=mutation')))
-    const github = (head: string, committedAt: number, extra = {}) =>
+    const github = (head: string, committedAt: number, extra = {}, pr = {}) =>
       fs.writeFile(
         path.join(dir, 'answer.json'),
         JSON.stringify({
@@ -2312,7 +2312,8 @@ test('approves the linked pull request through gh, only at the commit shown and 
             repository: {
               pullRequest: {
                 id: 'PR_1', title: 'Add login', state: 'OPEN', viewerDidAuthor: false, headRefOid: head, viewerLatestReview: null,
-                commits: { nodes: [{ commit: { oid: head, committedDate: new Date(committedAt).toISOString(), checkSuites: { nodes: [] } } }] }
+                commits: { nodes: [{ commit: { oid: head, committedDate: new Date(committedAt).toISOString(), checkSuites: { nodes: [] } } }] },
+                ...pr
               }
             }
           }
@@ -2324,7 +2325,7 @@ test('approves the linked pull request through gh, only at the commit shown and 
       ((await worker!.request('inbox.add', { title: `Merge? ${body}`, body })) as InboxSnapshot).notes.find((n) => n.body === body)!.id
     const id = await add('https://github.com/acme/app/pull/7')
     const look = async (noteId = id) => (await worker!.request('inbox.pullRequest', { id: noteId })) as PullRequestTarget
-    const approve = async (head: string) => (await worker!.request('inbox.approvePullRequest', { id, head })) as ApprovePullRequestResult
+    const approve = async (head: string, label = 'acme/app#7') => (await worker!.request('inbox.approvePullRequest', { id, label, head })) as ApprovePullRequestResult
     const old = Date.now() - 3_600_000
 
     assert.deepEqual(await look(await add('no link')), { state: 'none' })
@@ -2338,6 +2339,7 @@ test('approves the linked pull request through gh, only at the commit shown and 
 
     await github('def', old)
     assert.equal((await approve('abc')).ok, false, 'another commit than the one shown')
+    assert.equal((await approve('def', 'acme/app#8')).ok, false, 'another pull request than the one shown')
     await github('abc', Date.now() + 60_000)
     const stale = await approve('abc')
     assert.deepEqual([stale.ok, stale.target.state], [false, 'stale'])
@@ -2353,7 +2355,13 @@ test('approves the linked pull request through gh, only at the commit shown and 
     assert.deepEqual([done.ok, done.target.state], [true, 'approved'])
     assert.deepEqual((await mutations()).at(-1)?.slice(-4), ['-f', 'id=PR_1', '-f', 'head=abc'])
 
+    const sent = (await mutations()).length
+    await github('abc', old, {}, { viewerLatestReview: { state: 'APPROVED', commit: { oid: 'abc' } } })
+    assert.equal((await approve('abc')).ok, true)
+    assert.equal((await mutations()).length, sent, 'already approved')
+
     await fs.writeFile(path.join(dir, 'answer.json'), JSON.stringify({ exit: 4 }))
+    assert.equal((await approve('abc')).message, 'Nothing was approved or sent: gh is not signed in (run gh auth login).')
     assert.deepEqual(await look(), { state: 'unavailable', message: 'gh is not signed in (run gh auth login)' })
 
     await worker.deactivate()

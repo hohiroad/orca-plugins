@@ -14,6 +14,7 @@ export function isApprovalKind(value: unknown): value is ApprovalKind {
 
 export type NotifyThreshold = 'none' | 'blocker' | 'warn' | 'all'
 
+export const MAX_TITLE_LENGTH = 200
 export const MAX_REPLY_LENGTH = 2000
 /** AI replies carry Markdown like a note body, so they share the body's limit. */
 export const MAX_AI_REPLY_LENGTH = 4000
@@ -98,7 +99,10 @@ export interface InboxNote {
   updatedAt: number
   /** Newest send time (sender's clock) seen from file, SSH or marker lines; older such lines are replays. */
   lastSentAt?: number
-  /** When a sender last changed the text or level, for senders whose lines are not read again. */
+  /**
+   * When the sender last wrote something new here, by its clock but not later than this machine
+   * received it. Absent until that differs from `createdAt`.
+   */
   saidAt?: number
   approval?: ApprovalKind
   replies?: NoteReply[]
@@ -338,8 +342,8 @@ declare module 'orca' {
       output: ReplyResult
     }
     'inbox.pullRequest': { input: { id: string }; output: PullRequestTarget }
-    /** `head`: the commit the person was shown. */
-    'inbox.approvePullRequest': { input: { id: string; head: string }; output: ApprovePullRequestResult }
+    /** `label` and `head`: the pull request and commit the person was shown. */
+    'inbox.approvePullRequest': { input: { id: string; label: string; head: string }; output: ApprovePullRequestResult }
     'inbox.copy': { input: { id: string; field: 'id' | 'dedupeKey' }; output: CopyResult }
   }
 

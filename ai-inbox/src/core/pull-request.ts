@@ -1,4 +1,4 @@
-import type { InboxNote, PullRequestTarget } from '../protocol.ts'
+import { MAX_AI_REPLY_LENGTH, MAX_TITLE_LENGTH, type InboxNote, type PullRequestTarget } from '../protocol.ts'
 
 export interface PullRequestRef {
   owner: string
@@ -6,13 +6,17 @@ export interface PullRequestRef {
   number: number
 }
 
-const PULL_REQUEST_LINK = /(?<![\w.-])(?:www\.)?github\.com\/([a-z\d][a-z\d-]*)\/([\w.-]+)\/pull\/(\d{1,9})(?!\d)/gi
+const PULL_REQUEST_LINK = /(?<![\w.\-/=?&%@+])(?:https?:\/\/)?(?:www\.)?github\.com\/([a-z\d][a-z\d-]*)\/([\w.-]+)\/pull\/(\d{1,9})(?![\d…])/gi
 /** GitHub notices a push a few seconds after it, when the note may already have been sent. */
 const PUSH_NOTICE_MS = 60_000
 
-export function findPullRequest(note: Pick<InboxNote, 'title' | 'body' | 'replies' | 'approval'>): PullRequestRef | null {
+export function findOnlyPullRequest(note: Pick<InboxNote, 'title' | 'body' | 'replies' | 'approval'>): PullRequestRef | null {
   if (note.approval === 'content' || note.approval === 'none') return null
-  const texts = [note.title, note.body, ...(note.replies ?? []).filter((r) => r.from === 'ai').map((r) => r.text)]
+  // A title taken from the body's first line can end in the middle of a link.
+  const texts = note.title && note.body.startsWith(note.title) ? [note.body] : [note.title, note.body]
+  texts.push(...(note.replies ?? []).filter((r) => r.from === 'ai').map((r) => r.text))
+  const mayHaveLostLinks = [note.title.length >= MAX_TITLE_LENGTH && note.title, ...texts.filter((t) => t.length >= MAX_AI_REPLY_LENGTH)].some((t) => t && t.endsWith('…'))
+  if (mayHaveLostLinks && note.approval !== 'pr') return null
   const found = new Map<string, PullRequestRef>()
   for (const match of texts.join('\n').matchAll(PULL_REQUEST_LINK)) {
     const ref = { owner: match[1], repo: match[2], number: Number(match[3]) }
@@ -25,9 +29,11 @@ export function pullRequestLabel(ref: PullRequestRef): string {
   return `${ref.owner}/${ref.repo}#${ref.number}`
 }
 
-export function lastSaidAt(note: InboxNote): number {
+/** Never later than when it reached this machine, so a sender's fast clock does not cover later commits. */
+export function senderLastSaidAt(note: InboxNote): number {
+  if (note.saidAt !== undefined) return note.saidAt
   const answers = (note.replies ?? []).filter((r) => r.from === 'ai').map((r) => r.at)
-  return Math.max(note.createdAt, note.lastSentAt ?? 0, note.saidAt ?? 0, ...answers)
+  return Math.max(note.createdAt, ...answers)
 }
 
 export const PULL_REQUEST_QUERY = `query($owner: String!, $name: String!, $number: Int!) {

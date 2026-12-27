@@ -75,7 +75,7 @@ import {
   type ReplyRoute,
   type TerminalCandidate
 } from './core/reply.ts'
-import { findPullRequest, lastSaidAt } from './core/pull-request.ts'
+import { findOnlyPullRequest, senderLastSaidAt } from './core/pull-request.ts'
 import { approvePullRequest, lookUpPullRequest } from './ingestors/github-cli.ts'
 import { writeClipboard } from './ingestors/clipboard.ts'
 import { writeStateSnapshot } from './ingestors/state-snapshot.ts'
@@ -1339,9 +1339,9 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   async function pullRequestOf(id: string): Promise<{ target: PullRequestTarget; id?: string }> {
     const note = notes.find((n) => n.id === id)
-    const ref = note && settings.approvePullRequests && settings.replyEnabled ? findPullRequest(note) : null
+    const ref = note && settings.approvePullRequests && settings.replyEnabled ? findOnlyPullRequest(note) : null
     if (!note || !ref) return { target: { state: 'none' } }
-    return lookUpPullRequest(ref, lastSaidAt(note))
+    return lookUpPullRequest(ref, senderLastSaidAt(note))
   }
 
   orca.panels.handle('inbox.pullRequest', async (input): Promise<PullRequestTarget> => {
@@ -1351,10 +1351,12 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.panels.handle('inbox.approvePullRequest', async (input): Promise<ApprovePullRequestResult> => {
     await readyPromise
-    const { id, head } = input as { id: string; head: string }
+    const { id, label, head } = input as { id: string; label: string; head: string }
     const { target, id: pullRequestId } = await pullRequestOf(id)
-    if (target.state === 'approved' && target.head === head) return { ok: true, message: `${target.label} is approved.`, target }
-    if (target.state !== 'ready' || target.head !== head || !pullRequestId) {
+    if (target.state === 'unavailable') return { ok: false, message: `Nothing was approved or sent: ${target.message}.`, target }
+    const asShown = target.state !== 'none' && target.label === label && target.head === head
+    if (target.state === 'approved' && asShown) return { ok: true, message: `${target.label} is approved.`, target }
+    if (target.state !== 'ready' || !asShown || !pullRequestId) {
       return { ok: false, message: 'Nothing was approved or sent: the pull request changed since you opened this note.', target }
     }
     try {

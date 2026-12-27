@@ -78,6 +78,11 @@ function mergeNote(a: InboxNote, b: InboxNote): InboxNote {
   const newer = pickNewerNote(a, b)
   const older = newer === a ? b : a
   const merged = withThread(newer, mergeThread(a, b))
+  // An older version of the plugin drops both fields.
+  if (merged.approval === undefined && older.approval !== undefined) merged.approval = older.approval
+  if (older.saidAt !== undefined && older.title === newer.title && older.body === newer.body) {
+    merged.saidAt = Math.max(older.saidAt, newer.saidAt ?? 0)
+  }
   if (older.unseen === 'reply' && newer.unseen !== 'reply') {
     const known = new Set([...(newer.replies ?? []), ...(newer.droppedReplies ?? [])].map((r) => r.id))
     if (older.replies?.some((r) => r.from === 'ai' && !known.has(r.id))) {

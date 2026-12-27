@@ -8,6 +8,7 @@ import {
   type NoteSource,
   type ReplyIngestResult
 } from '../protocol.ts'
+import { senderLastSaidAt } from './pull-request.ts'
 
 const REPLAYED_SOURCES = new Set<NoteSource>(['file', 'ssh', 'marker'])
 import { matchWorkspace, type WorkspaceEntry } from './workspace-match.ts'
@@ -498,8 +499,11 @@ export function applyAiReply(
   const reply: NoteReply = { id, from: 'ai', at: nextThreadAt(thread, sentAt ?? now), text }
   const by = cleanReplyString(input.by, MAX_REPLY_BY_LENGTH)
   if (by !== undefined) reply.by = by
+  // A line without a time may have been written long before it was read.
+  const said = sentAt ?? (polled ? 0 : now)
   const note: InboxNote = {
     ...withThread(prev, mergeThread(prev, { replies: [reply] })),
+    saidAt: Math.max(senderLastSaidAt(prev), Math.min(said, now)),
     read: false,
     unseen: 'reply',
     archived: false,

@@ -722,7 +722,7 @@ test('approve: a pull request is approved on GitHub first, and the agent hears o
   assert.equal(line(v), 'Approves acme/app#7 (abcdef1) on GitHub as dev: Add login')
   await v.actions.approve(n)
   assert.deepEqual(v.bridge.calls, [
-    ['inbox.approvePullRequest', { id: n.id, head: 'abcdef123' }],
+    ['inbox.approvePullRequest', { id: n.id, label: 'acme/app#7', head: 'abcdef123' }],
     ['inbox.reply', { id: n.id, text: 'approved', terminalId: 'term_7' }]
   ])
   assert.deepEqual([v.store.get().replyBusy, v.store.get().feedback, textOf(approveButton(v))], [false, null, 'Approve'])
@@ -751,6 +751,38 @@ test('approve: a pull request is approved on GitHub first, and the agent hears o
   assert.equal(approveButton(checking).attrs.disabled, true)
   await checking.actions.approve(n)
   assert.deepEqual(checking.bridge.calls, [])
+})
+
+test('approve: an answer about a note that is no longer open does not change the open one', { timeout: 10_000 }, async () => {
+  const a = note({ id: 'a', body: 'https://github.com/acme/app/pull/1' })
+  const b = note({ id: 'b', body: 'https://github.com/acme/app/pull/2' })
+  const pr = (label, state = 'ready') => ({ state, label, title: 't', head: 'abc', login: 'dev' })
+  let release
+  const slow = new Promise((resolve) => (release = resolve))
+  const answers = {
+    'inbox.replyTarget': { ok: true, terminalId: 'term_7', message: 'm' },
+    'inbox.reply': { ok: true, message: 'Sent' }
+  }
+  const looked = setup({ snapshot: snapshot([a, b]) }, { ...answers, 'inbox.pullRequest': ({ id }) => (id === 'a' ? slow.then(() => pr('acme/app#1')) : pr('acme/app#2')) })
+  const first = looked.actions.openReply(a)
+  await looked.actions.openReply(b)
+  release()
+  await first
+  assert.equal(looked.store.get().pullRequest.label, 'acme/app#2')
+
+  let approved
+  const slowApproval = new Promise((resolve) => (approved = resolve))
+  const pressed = setup(
+    { snapshot: snapshot([a, b]) },
+    { ...answers, 'inbox.pullRequest': ({ id }) => pr(id === 'a' ? 'acme/app#1' : 'acme/app#2'), 'inbox.approvePullRequest': () => slowApproval }
+  )
+  await pressed.actions.openReply(a)
+  const pressing = pressed.actions.approve(a)
+  await pressed.actions.openReply(b)
+  approved({ ok: true, message: 'ok', target: pr('acme/app#1', 'approved') })
+  await pressing
+  assert.deepEqual(pressed.store.get().pullRequest, pr('acme/app#2'))
+  assert.deepEqual(pressed.bridge.calls.at(-1), ['inbox.reply', { id: 'a', text: 'approved', terminalId: 'term_7' }], 'its own agent still hears')
 })
 
 test('approve: the sender chooses between the pull request, the content, and no button', { timeout: 10_000 }, async () => {

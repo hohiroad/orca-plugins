@@ -1,5 +1,5 @@
 /** The panel's state, and what is worked out from it. No DOM and no Orca: tested in Node. */
-import { findPullRequest, lastSaidAt, pullRequestLabel } from '../core/pull-request.ts'
+import { findOnlyPullRequest, senderLastSaidAt, pullRequestLabel } from '../core/pull-request.ts'
 import type { InboxNote, InboxSnapshot, NoteLevel, NoteReply, PullRequestTarget, ReplyTarget } from '../protocol.ts'
 
 export type Tab = 'open' | 'all' | 'pinned' | 'archived'
@@ -249,8 +249,8 @@ export function offersApprove(state: PanelState, note: InboxNote): boolean {
 }
 
 export function pullRequestKey(note: InboxNote): string | null {
-  const ref = takesApproval(note) ? findPullRequest(note) : null
-  return ref && `${pullRequestLabel(ref)} ${lastSaidAt(note)}`
+  const ref = takesApproval(note) ? findOnlyPullRequest(note) : null
+  return ref && `${pullRequestLabel(ref)} ${senderLastSaidAt(note)}`
 }
 
 export function isApproved(note: InboxNote): boolean {

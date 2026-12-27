@@ -23,7 +23,7 @@ import {
   upsertNote
 } from '../src/core/store.ts'
 import { isSeen } from '../src/protocol.ts'
-import { findPullRequest, judgePullRequest, lastSaidAt } from '../src/core/pull-request.ts'
+import { findOnlyPullRequest, judgePullRequest, senderLastSaidAt } from '../src/core/pull-request.ts'
 import {
   extractTerminalMarkers,
   extractTerminalRecords,
@@ -3193,16 +3193,32 @@ test('notes waiting for an answer never crowd out one that just arrived', () => 
 })
 
 test('pull request: only a single one linked by the sender is found', { timeout: 10_000 }, () => {
-  const find = (body, replies = []) => findPullRequest({ title: 'Merge?', body, replies })
+  const find = (body, replies = []) => findOnlyPullRequest({ title: 'Merge?', body, replies })
   const seven = { owner: 'acme', repo: 'app.web', number: 7 }
   assert.deepEqual(find('See [#7](https://github.com/acme/app.web/pull/7/files) and https://github.com/Acme/App.web/pull/7'), { ...seven, owner: 'Acme', repo: 'App.web' })
-  assert.deepEqual(findPullRequest({ title: 'github.com/acme/app.web/pull/7', body: '' }), seven)
+  assert.deepEqual(findOnlyPullRequest({ title: 'github.com/acme/app.web/pull/7', body: '' }), seven)
   assert.equal(find('https://github.com/acme/app/pull/7 https://github.com/acme/app/pull/8'), null)
   assert.equal(find('https://github.com/acme/app/issues/7 https://notgithub.com/acme/app/pull/7 #7'), null)
+  assert.equal(find('https://example.com/github.com/acme/app/pull/7 https://example.com/?u=https://github.com/acme/app/pull/7'), null)
+  assert.deepEqual(find('PR:https://github.com/acme/app.web/pull/7。'), seven)
   const reply = (from) => [{ id: 'r', from, at: 1, text: 'https://github.com/acme/app.web/pull/7' }]
   assert.deepEqual(find('', reply('ai')), seven)
   assert.equal(find('', reply('user')), null)
   assert.equal(find('https://github.com/acme/app/pull/8', reply('ai')), null)
+})
+
+test('pull request: a text cut to fit never names another one, nor hides a second one', { timeout: 10_000 }, () => {
+  const kept = (over) => upsertNote([], { title: 'T', body: '', source: 'http', ...over }, 50, 1000).notes[0]
+  const link = 'https://github.com/acme/app/pull/1234'
+  for (const approval of [undefined, 'pr']) {
+    assert.equal(findOnlyPullRequest(kept({ approval, body: 'x'.repeat(3999 - link.length + 1) + ' ' + link })), null)
+    assert.equal(findOnlyPullRequest(kept({ approval, title: 'x'.repeat(199 - link.length + 1) + ' ' + link })), null)
+  }
+  const long = `${link} ${'x'.repeat(4000)} https://github.com/acme/app/pull/8`
+  assert.equal(findOnlyPullRequest(kept({ body: long })), null)
+  assert.equal(findOnlyPullRequest(kept({ body: long, approval: 'pr' })).number, 1234)
+  const line = `Please look at this: ${'x'.repeat(65)} ${link}`
+  assert.equal(findOnlyPullRequest(kept({ title: line.slice(0, 120), body: line })).number, 1234, 'a title cut from the body')
 })
 
 test('pull request: ready, stale, approved or not approvable, by what GitHub says', { timeout: 10_000 }, () => {
@@ -3245,15 +3261,25 @@ test('pull request: ready, stale, approved or not approvable, by what GitHub say
 test('pull request: the sender last wrote when it sent, updated, or answered; what the person does does not count', { timeout: 10_000 }, () => {
   const send = (notes, over, now) => upsertNote(notes, { dedupeKey: 'k', title: 'Merge?', body: 'one', source: 'http', createdAt: now, ...over }, 50, now).notes
   const first = send([], {}, 1000)
-  assert.equal(lastSaidAt(first[0]), 1000)
-  assert.equal(lastSaidAt(send(first, {}, 2000)[0]), 1000, 'the same note sent again')
+  assert.equal(senderLastSaidAt(first[0]), 1000)
+  assert.equal(senderLastSaidAt(send(first, {}, 2000)[0]), 1000, 'the same note sent again')
   const updated = send(first, { body: 'two' }, 3000)
-  assert.equal(lastSaidAt(updated[0]), 3000)
-  assert.equal(lastSaidAt(deserializeNotes(JSON.parse(JSON.stringify(updated)))[0]), 3000)
-  assert.equal(lastSaidAt(setNoteField(updated, updated[0].id, { pinned: true }, 9000)[0]), 3000)
+  assert.equal(senderLastSaidAt(updated[0]), 3000)
+  assert.equal(senderLastSaidAt(deserializeNotes(JSON.parse(JSON.stringify(updated)))[0]), 3000)
+  assert.equal(senderLastSaidAt(setNoteField(updated, updated[0].id, { pinned: true }, 9000)[0]), 3000)
   const line = send([], { source: 'file' }, 1000)
-  assert.equal(lastSaidAt(upsertNote(line, { dedupeKey: 'k', title: 'Merge?', body: 'two', source: 'file', createdAt: 2000 }, 50, 8000).notes[0]), 2000, 'a line read late counts from when it was sent')
-  assert.equal(lastSaidAt({ ...first[0], replies: [{ id: 'a', from: 'ai', at: 5000, text: 'x' }, { id: 'b', from: 'user', at: 6000, text: 'y' }] }), 5000)
+  assert.equal(senderLastSaidAt(upsertNote(line, { dedupeKey: 'k', title: 'Merge?', body: 'two', source: 'file', createdAt: 2000 }, 50, 8000).notes[0]), 2000, 'a line read late counts from when it was sent')
+  assert.equal(senderLastSaidAt({ ...first[0], replies: [{ id: 'a', from: 'ai', at: 5000, text: 'x' }, { id: 'b', from: 'user', at: 6000, text: 'y' }] }), 5000)
+
+  const answer = (over, now) => applyAiReply(updated, { noteId: updated[0].id, text: 'Fixed', ...over }, now).notes[0]
+  assert.equal(senderLastSaidAt(answer({ source: 'http' }, 5000)), 5000)
+  assert.equal(senderLastSaidAt(answer({ source: 'file', at: 4000 }, 9000)), 4000)
+  assert.equal(senderLastSaidAt(answer({ source: 'file' }, 9000)), 3000, 'a line without a time does not say when it was written')
+
+  assert.equal(senderLastSaidAt(send([], { createdAt: 5000 }, 1000)[0]), 1000, 'a sender whose clock runs fast')
+  assert.equal(senderLastSaidAt(send([], { source: 'file', createdAt: 5000 }, 1000)[0]), 1000)
+  assert.equal(senderLastSaidAt(send(first, { body: 'two', createdAt: 9000 }, 3000)[0]), 3000)
+  assert.equal(senderLastSaidAt(answer({ source: 'http', at: 6000 }, 5000)), 5000)
 })
 
 test('approval: the sender says what Approve is for, and an old line never changes it back', { timeout: 10_000 }, () => {
@@ -3263,9 +3289,9 @@ test('approval: the sender says what Approve is for, and an old line never chang
   const body = 'https://github.com/acme/app/pull/7'
   const send = (notes, over, now) => upsertNote(notes, { dedupeKey: 'k', title: 'T', body, source: 'http', ...over }, 50, now).notes
   const asked = send([], { approval: 'content' }, 1000)
-  assert.equal(findPullRequest(asked[0]), null)
-  assert.equal(findPullRequest({ ...asked[0], approval: 'none' }), null)
-  assert.equal(findPullRequest({ ...asked[0], approval: 'pr' }).number, 7)
+  assert.equal(findOnlyPullRequest(asked[0]), null)
+  assert.equal(findOnlyPullRequest({ ...asked[0], approval: 'none' }), null)
+  assert.equal(findOnlyPullRequest({ ...asked[0], approval: 'pr' }).number, 7)
   assert.equal(deserializeNotes(JSON.parse(JSON.stringify(asked)))[0].approval, 'content')
   assert.equal(send(asked, { body: 'new text' }, 2000)[0].approval, 'content')
   assert.equal(send(asked, { approval: 'pr' }, 2000)[0].approval, 'pr')
@@ -3284,4 +3310,14 @@ test('orca-inbox-send passes --approval on, and refuses a kind it does not know'
   assert.match((await run('--approval', 'content')).stdout, /"approval":"content"/)
   assert.doesNotMatch((await run()).stdout, /approval/)
   await assert.rejects(run('--approval', 'yes'), /--approval must be pr, content or none/)
+})
+
+test('sync: an older version of the plugin on a peer does not drop what the sender asks to approve', { timeout: 10_000 }, () => {
+  const [note] = upsertNote([], { title: 'T', body: 'b', source: 'http', approval: 'none', createdAt: 9000 }, 50, 1000).notes
+  const { approval: _a, saidAt: _s, ...fromOldPeer } = { ...note, pinned: true, updatedAt: 2000 }
+  const merge = (local, remote) => mergePeerState({ notes: [local], deleted: {} }, { notes: [remote], deleted: {} }, 50, 3000).notes[0]
+  const merged = merge(note, fromOldPeer)
+  assert.deepEqual([merged.pinned, merged.approval, merged.saidAt], [true, 'none', 1000])
+  assert.equal(merge(note, { ...note, approval: 'pr', updatedAt: 2000 }).approval, 'pr')
+  assert.equal(merge(note, { ...fromOldPeer, body: 'other' }).saidAt, undefined, 'not the time of another text')
 })

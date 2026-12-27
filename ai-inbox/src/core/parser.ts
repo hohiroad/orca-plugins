@@ -43,6 +43,7 @@ export function parseRawNoteObject(
     : undefined
 
   const levelRaw = toStringOrUndefined(obj.level) ?? toStringOrUndefined(obj.severity) ?? defaults.level
+  const approval = toStringOrUndefined(obj.approval)?.toLowerCase()
   const reopen = typeof obj.reopen === 'boolean' ? obj.reopen : defaults.reopen
   // A sender that reports a note as done is closing it, so it needs no action from the user.
   const read =
@@ -73,7 +74,7 @@ export function parseRawNoteObject(
     pinned: typeof obj.pinned === 'boolean' ? obj.pinned : defaults.pinned,
     read: read || undefined,
     reopen,
-    approval: isApprovalKind(obj.approval) ? obj.approval : defaults.approval,
+    approval: isApprovalKind(approval) ? approval : defaults.approval,
     createdAt: toNumberOrUndefined(obj.createdAt) ?? toNumberOrUndefined(obj.ts) ?? defaults.createdAt
   }
 }

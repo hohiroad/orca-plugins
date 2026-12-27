@@ -105,7 +105,7 @@ export function createActions(bridge: Bridge, store: Store): Actions {
     return drafts
   }
 
-  async function checkPullRequest(note: InboxNote): Promise<void> {
+  async function checkPullRequestIfChanged(note: InboxNote): Promise<void> {
     const key = pullRequestKey(note)
     if (key && get().checkedPullRequestKey === key) return
     const missing: PullRequestTarget =
@@ -137,13 +137,13 @@ export function createActions(bridge: Bridge, store: Store): Actions {
     }
   }
 
-  async function approveOnGitHub(note: InboxNote, head: string): Promise<void> {
+  async function approveOnGitHub(note: InboxNote, shown: { label: string; head: string }): Promise<void> {
     const target = sendableTarget(note)
     if (!target) return
     set({ replyBusy: true, feedback: null })
     const key = get().checkedPullRequestKey
     try {
-      const res = (await bridge.request('inbox.approvePullRequest', { id: note.id, head })) as ApprovePullRequestResult
+      const res = (await bridge.request('inbox.approvePullRequest', { id: note.id, label: shown.label, head: shown.head })) as ApprovePullRequestResult
       if (get().replyNoteId === note.id && get().checkedPullRequestKey === key) set({ pullRequest: res.target })
       if (res.ok) await deliver(note, APPROVAL, target, 'The pull request is approved on GitHub, but the agent was not told. ')
       else set({ feedback: res.message })
@@ -201,7 +201,7 @@ export function createActions(bridge: Bridge, store: Store): Actions {
     received(snapshot) {
       set({ snapshot, loading: false })
       const note = snapshot.notes.find((n) => n.id === get().replyNoteId)
-      if (note) void checkPullRequest(note)
+      if (note) void checkPullRequestIfChanged(note)
     },
     async sync() {
       if (get().syncing) return
@@ -289,7 +289,7 @@ export function createActions(bridge: Bridge, store: Store): Actions {
     async openReply(note) {
       const savedDrafts = putAwayDraft()
       set({ feedback: null, replyNoteId: note.id, replyTarget: null, checkedPullRequestKey: null, pullRequest: { state: 'none' }, replyDraft: savedDrafts[note.id] ?? '', savedDrafts })
-      const checked = checkPullRequest(note)
+      const checked = checkPullRequestIfChanged(note)
       try {
         const target = (await bridge.request('inbox.replyTarget', { id: note.id })) as PanelState['replyTarget']
         // The person may have opened another note's reply meanwhile.
@@ -332,7 +332,7 @@ export function createActions(bridge: Bridge, store: Store): Actions {
       const { pullRequest } = get()
       if (!current || !offersApprove(get(), current) || isApproved(current)) return
       if (!pullRequest || pullRequest.state === 'stale') return
-      if (pullRequest.state === 'ready') await approveOnGitHub(note, pullRequest.head)
+      if (pullRequest.state === 'ready') await approveOnGitHub(note, pullRequest)
       else await sendText(note, APPROVAL)
     },
     async copy(note, field) {
