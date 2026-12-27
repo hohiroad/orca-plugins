@@ -741,10 +741,14 @@ test('approve: a pull request is approved on GitHub first, and the agent hears o
   await untold.actions.approve(n)
   assert.equal(untold.store.get().feedback, 'The pull request is approved on GitHub, but the agent was not told. Terminal closed')
 
-  const offline = await open({ 'inbox.approvePullRequest': { ok: false, message: 'No answer.', target: { state: 'unavailable', message: 'x' } } })
+  const offline = await open({ 'inbox.approvePullRequest': { ok: false, message: 'No answer.', target: { state: 'unavailable', message: 'x', unanswered: true } } })
   await offline.actions.approve(n)
   await offline.actions.approve(n)
   assert.deepEqual(offline.bridge.calls.map(([name]) => name), ['inbox.approvePullRequest', 'inbox.approvePullRequest'], 'pressing again tries GitHub again')
+
+  const merged = await open({ 'inbox.approvePullRequest': { ok: false, message: 'It is merged.', target: { state: 'unavailable', message: 'acme/app#7 is merged' } } })
+  await merged.actions.approve(n)
+  assert.deepEqual([textOf(approveButton(merged)), line(merged)], ['Approve', 'Approve only tells the agent: acme/app#7 is merged.'])
 
   const alone = await open({ 'inbox.pullRequest': { state: 'unavailable', message: 'gh is not signed in' } })
   assert.equal(textOf(approveButton(alone)), 'Approve')

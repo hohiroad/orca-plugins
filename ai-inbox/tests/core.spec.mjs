@@ -3200,6 +3200,11 @@ test('pull request: only a single one linked by the sender is found', { timeout:
   assert.equal(find('https://github.com/acme/app/pull/7 https://github.com/acme/app/pull/8'), null)
   assert.equal(find('https://github.com/acme/app/issues/7 https://notgithub.com/acme/app/pull/7 #7'), null)
   assert.equal(find('https://example.com/github.com/acme/app/pull/7 https://example.com/?u=https://github.com/acme/app/pull/7'), null)
+  for (const between of [',', 'と', '、', '|', ')(', ' ']) {
+    const both = `https://ci.example.com/run/1${between}https://github.com/acme/app.web/pull/7`
+    assert.deepEqual(find(both), seven, between)
+    assert.equal(find(`${both} https://github.com/acme/app/pull/8`), null, between)
+  }
   assert.equal(find('https://example.com/#github.com/acme/app/pull/7 example.com/github.com/acme/app/pull/7'), null)
   for (const before of ['PR:', 'PR=', '(', '見て', 'https://example.com/a、']) assert.deepEqual(find(`${before}https://github.com/acme/app.web/pull/7。`), seven, before)
   const reply = (from) => [{ id: 'r', from, at: 1, text: 'https://github.com/acme/app.web/pull/7' }]

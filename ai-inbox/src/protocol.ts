@@ -251,10 +251,11 @@ export interface ReplyResult {
 /**
  * Whether **Approve** can also approve the note's pull request on GitHub, as the person `gh` is
  * signed in as. `stale`: commits came after the sender last wrote. `none`: no single pull request.
+ * `unanswered`: GitHub could not be asked, so asking again may help.
  */
 export type PullRequestTarget =
   | { state: 'none' }
-  | { state: 'unavailable'; message: string }
+  | { state: 'unavailable'; message: string; unanswered?: boolean }
   | { state: 'ready' | 'stale' | 'approved'; label: string; title: string; head: string; login: string }
 
 export interface ApprovePullRequestResult {

@@ -145,7 +145,8 @@ export function createActions(bridge: Bridge, store: Store): Actions {
     try {
       const res = (await bridge.request('inbox.approvePullRequest', { id: note.id, label: shown.label, head: shown.head })) as ApprovePullRequestResult
       // Left as it was when GitHub cannot be asked, so that pressing again tries again rather than only telling the agent.
-      if (res.target.state !== 'unavailable' && get().replyNoteId === note.id && get().checkedPullRequestKey === key) set({ pullRequest: res.target })
+      const unanswered = res.target.state === 'unavailable' && res.target.unanswered
+      if (!unanswered && get().replyNoteId === note.id && get().checkedPullRequestKey === key) set({ pullRequest: res.target })
       if (res.ok) await deliver(note, APPROVAL, target, 'The pull request is approved on GitHub, but the agent was not told. ')
       else set({ feedback: res.message })
     } catch (err) {

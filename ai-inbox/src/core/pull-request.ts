@@ -6,7 +6,7 @@ export interface PullRequestRef {
   number: number
 }
 
-const OTHER_SITE_LINK = /https?:\/\/(?!(?:www\.)?github\.com\/)[^\s<>()[\]"'、。）」]+/gi
+const OTHER_SITE_LINK = /https?:\/\/(?!(?:www\.)?github\.com\/)(?:(?![,;|]|https?:\/\/github)[\w\-.~:/?#@!$&*+=%]|(?<=[=/])https?:\/\/)+/gi
 const PULL_REQUEST_LINK = /(?<![\w.\-/@])(?:https?:\/\/)?(?:www\.)?github\.com\/([a-z\d][a-z\d-]*)\/([\w.-]+)\/pull\/(\d{1,9})(?![\d…])/gi
 /** GitHub notices a push a few seconds after it, when the note may already have been sent. */
 const PUSH_NOTICE_MS = 60_000

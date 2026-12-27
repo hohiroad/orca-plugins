@@ -45,7 +45,7 @@ export async function lookUpPullRequest(ref: PullRequestRef, saidAt: number): Pr
     const answer = await graphql(PULL_REQUEST_QUERY, ['-f', `owner=${ref.owner}`, '-f', `name=${ref.repo}`, '-F', `number=${ref.number}`])
     return judgePullRequest(answer, ref, saidAt)
   } catch (err) {
-    return { target: { state: 'unavailable', message: (err as Error).message } }
+    return { target: { state: 'unavailable', message: (err as Error).message, unanswered: true } }
   }
 }
 

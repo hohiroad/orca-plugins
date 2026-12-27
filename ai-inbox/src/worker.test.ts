@@ -2364,7 +2364,7 @@ test('approves the linked pull request through gh, only at the commit shown and 
 
     await fs.writeFile(path.join(dir, 'answer.json'), JSON.stringify({ exit: 4 }))
     assert.equal((await approve('abc')).message, 'Nothing was approved or sent: gh is not signed in (run gh auth login).')
-    assert.deepEqual(await look(), { state: 'unavailable', message: 'gh is not signed in (run gh auth login)' })
+    assert.deepEqual(await look(), { state: 'unavailable', message: 'gh is not signed in (run gh auth login)', unanswered: true })
 
     await github('abc', old)
     for (const off of [{ approvePullRequests: false }, { replyEnabled: false }]) {
