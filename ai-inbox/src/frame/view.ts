@@ -2,19 +2,19 @@
  * The panel as a tree (`vdom.ts`), drawn from the state. Handlers only call actions; what a key
  * does comes from `keys.ts`. No DOM access here beyond reading the event that a handler gets.
  */
-import { MAX_REPLY_LENGTH, shortNoteId, type InboxNote, type NoteLevel, type NoteReply, type ReplyTarget } from '../protocol.ts'
+import { isSeen, MAX_REPLY_LENGTH, shortNoteId, type InboxNote, type NoteLevel, type NoteReply, type ReplyTarget } from '../protocol.ts'
 import type { Actions } from './actions.ts'
 import { replyKeyAction, titleKeyAction } from './keys.ts'
 import { foldBody, markdownLine, oneLine, renderMarkdownCached } from './markdown.ts'
 import {
   canReply,
   isApproved,
+  isOpen,
   offersApprove,
   takesApproval,
   emptyText,
   foldThread,
   hostOptions,
-  isSeen,
   levelLabel,
   levelTone,
   noteHost,
@@ -283,10 +283,10 @@ function renderReplyForm(note: InboxNote, state: PanelState, actions: Actions): 
   )
 }
 
-function readButton(note: InboxNote, actions: Actions): VElement {
-  const seen = isSeen(note)
-  const label = seen ? 'Mark unread' : 'Mark read'
-  return button('✓', () => void actions.setRead(note, !seen), { key: 'read', class: 'icon', ariaLabel: label, title: label, pressed: seen })
+function readButton(note: InboxNote, state: PanelState, actions: Actions): VElement {
+  const closed = !isOpen(state, note)
+  const label = closed ? 'Reopen note' : 'Close note'
+  return button('✓', () => void actions.setRead(note, !closed), { key: 'read', class: 'icon', ariaLabel: label, title: label, pressed: closed })
 }
 
 function archiveButton(note: InboxNote, actions: Actions): VElement {
@@ -324,7 +324,7 @@ function renderFooter(note: InboxNote, state: PanelState, actions: Actions): VEl
     h(
       'div',
       { class: 'row tight' },
-      readButton(note, actions),
+      readButton(note, state, actions),
       button('★', () => void actions.setPinned(note, !note.pinned), {
         class: ['icon', note.pinned ? 'on' : ''].join(' '),
         ariaLabel: note.pinned ? 'Unpin' : 'Pin',
@@ -407,7 +407,7 @@ function renderNote(note: InboxNote, state: PanelState, actions: Actions): VElem
       h('span', { class: 'title' }, note.title),
       open ? null : renderPreview(note, state.now)
     ),
-    open ? null : h('div', { key: 'quick', class: 'quick row tight' }, readButton(note, actions), archiveButton(note, actions)),
+    open ? null : h('div', { key: 'quick', class: 'quick row tight' }, readButton(note, state, actions), archiveButton(note, actions)),
     open
       ? h(
           'div',
@@ -477,7 +477,7 @@ function renderCompose(state: PanelState, actions: Actions): VElement {
   )
 }
 
-const TAB_LABELS: Record<Tab, string> = { unread: 'Unread', all: 'All', pinned: 'Pinned', archived: 'Archived' }
+const TAB_LABELS: Record<Tab, string> = { open: 'Open', all: 'All', pinned: 'Pinned', archived: 'Archived' }
 
 function renderStatus(state: PanelState, actions: Actions): VElement {
   const s = state.snapshot.status
@@ -541,7 +541,7 @@ export function view(state: PanelState, actions: Actions): VElement {
           disabled: state.syncing
         }),
         snap.notes.some((n) => !n.archived && !isSeen(n))
-          ? button('✓', () => void actions.markAllRead(), { class: 'icon', ariaLabel: 'Mark all read', title: 'Mark all notes as read' })
+          ? button('✓', () => void actions.markAllRead(), { class: 'icon', ariaLabel: 'Mark all read', title: 'Mark all notes as read; open ones stay open' })
           : null
       )
     ),
@@ -591,7 +591,7 @@ export function view(state: PanelState, actions: Actions): VElement {
                   attrs: { type: 'button', role: 'tab', 'aria-selected': String(state.tab === tab) },
                   on: { click: () => actions.setTab(tab) }
                 },
-                tab === 'unread' ? `Unread (${snap.unreadCount})` : TAB_LABELS[tab]
+                tab === 'open' ? `Open (${snap.notes.filter((n) => isOpen(state, n)).length})` : TAB_LABELS[tab]
               )
             )
           ),

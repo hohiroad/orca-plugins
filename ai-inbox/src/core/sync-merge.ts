@@ -1,4 +1,4 @@
-import type { InboxNote, NoteReply, PeerSyncPayload } from '../protocol.ts'
+import { isSeen, type InboxNote, type NoteReply, type PeerSyncPayload } from '../protocol.ts'
 import { deserializeNotes, pruneNotes } from './store.ts'
 import { fitNotes, isCopyOfGoneNote } from './storage-budget.ts'
 import { mergeThread, sameThread, withThread } from './reply.ts'
@@ -171,7 +171,7 @@ export function mergePeerState(
 
   // A new note already notifies on its own; only answers added to a note this side had count here.
   const addedReplies: { note: InboxNote; reply: NoteReply }[] = []
-  const readOnPeer = new Set(remoteNotes.flatMap((n) => (n.read ? (n.replies ?? []).map((r) => r.id) : [])))
+  const readOnPeer = new Set(remoteNotes.flatMap((n) => (n.read || isSeen(n) ? (n.replies ?? []).map((r) => r.id) : [])))
   for (const mn of mergedNotes) {
     const prev = localMap.get(mn.id)
     if (!prev || mn.read || mn.archived) continue

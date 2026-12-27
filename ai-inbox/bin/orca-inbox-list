@@ -105,6 +105,10 @@ function parseArgs(argv) {
   return opts
 }
 
+function isClosedOrSeen(n) {
+  return Boolean(n.read) || (!n.unseen && (n.openedAt ?? 0) > n.updatedAt)
+}
+
 function filterNotesLocal(notes, opts, scopePath, scopeBranch) {
   const status = opts.status.toLowerCase()
   const pathVars = !opts.allWorkspaces && scopePath ? normalizePathVariants(scopePath) : []
@@ -115,8 +119,8 @@ function filterNotesLocal(notes, opts, scopePath, scopeBranch) {
   return notes
     .filter((n) => {
       if (status === 'active' && n.archived) return false
-      if (status === 'unread' && (n.archived || n.read)) return false
-      if (status === 'read' && (n.archived || !n.read)) return false
+      if (status === 'unread' && (n.archived || isClosedOrSeen(n))) return false
+      if (status === 'read' && (n.archived || !isClosedOrSeen(n))) return false
       if (status === 'pinned' && (n.archived || !n.pinned)) return false
       if (status === 'archived' && !n.archived) return false
 
@@ -255,7 +259,7 @@ async function readJsonlFallback(filePath, opts, scopePath, scopeBranch) {
 }
 
 function formatNoteLine(n) {
-  const state = n.archived ? 'ARCHIVED' : n.read ? 'READ' : 'UNREAD'
+  const state = n.archived ? 'ARCHIVED' : isClosedOrSeen(n) ? 'READ' : 'UNREAD'
   const badges = [`[${state}]`, `[${n.level || 'info'}]`]
   if (n.pinned) badges.push('[pinned]')
   const meta = []
