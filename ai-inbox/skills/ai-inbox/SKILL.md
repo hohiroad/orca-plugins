@@ -44,6 +44,11 @@ Environment variables supported by `orca-inbox-list`:
 
 - **No action needed (`--read`)**: Any level; the note arrives already read, or marks the matching `--key` note read. It never makes a note unread, and `--reopen` wins over it. A note whose latest answer the user has not seen stays unread.
 
+Say what the user would approve with `--approval`:
+- `pr`: the pull request the note links to. The button approves it on GitHub as the user, then sends you `approved`. Link to exactly that one pull request, push before you send, and answer in the thread after any later push: the button is off while there are commits newer than your last word.
+- `content`: what the note says (a design, a plan). The button only sends you `approved`.
+- `none`: nothing to approve, such as a question that needs an answer in words, or a step the user must do. No button is shown.
+
 Keep titles short (under 80 chars) and put details or checklists in `--body`. Always pass a stable `--key` for recurring topics so updates merge cleanly in place.
 
 ```bash

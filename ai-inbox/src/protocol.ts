@@ -2,6 +2,16 @@ export type NoteLevel = 'info' | 'warn' | 'blocker' | 'done'
 
 export type NoteSource = 'http' | 'file' | 'ssh' | 'marker' | 'agent-event' | 'manual'
 
+/**
+ * What the sender asks the person to approve: a pull request, what the note says (a design, a plan),
+ * or nothing. Without one, a note that links to a single pull request is taken to ask for that.
+ */
+export type ApprovalKind = 'pr' | 'content' | 'none'
+
+export function isApprovalKind(value: unknown): value is ApprovalKind {
+  return value === 'pr' || value === 'content' || value === 'none'
+}
+
 export type NotifyThreshold = 'none' | 'blocker' | 'warn' | 'all'
 
 export const MAX_REPLY_LENGTH = 2000
@@ -88,6 +98,9 @@ export interface InboxNote {
   updatedAt: number
   /** Newest send time (sender's clock) seen from file, SSH or marker lines; older such lines are replays. */
   lastSentAt?: number
+  /** When a sender last changed the text or level, for senders whose lines are not read again. */
+  saidAt?: number
+  approval?: ApprovalKind
   replies?: NoteReply[]
   /**
    * Entries the thread cap dropped (the newest 200 by time, then id), so a re-read line or a peer
@@ -124,6 +137,7 @@ export interface NewNoteInput {
   /** Sender says no action is needed: create or mark the note read. Never un-reads; `reopen` wins. */
   read?: boolean
   reopen?: boolean
+  approval?: ApprovalKind
   createdAt?: number
 }
 
@@ -229,6 +243,21 @@ export interface ReplyResult {
   warning?: string
 }
 
+/**
+ * Whether **Approve** can also approve the note's pull request on GitHub, as the person `gh` is
+ * signed in as. `stale`: commits came after the sender last wrote. `none`: no single pull request.
+ */
+export type PullRequestTarget =
+  | { state: 'none' }
+  | { state: 'unavailable'; message: string }
+  | { state: 'ready' | 'stale' | 'approved'; label: string; title: string; head: string; login: string }
+
+export interface ApprovePullRequestResult {
+  ok: boolean
+  message: string
+  target: PullRequestTarget
+}
+
 export interface CopyResult {
   ok: boolean
   message: string
@@ -254,6 +283,7 @@ export interface PluginSettings {
   captureDoneAlerts: boolean
   scanTerminalMarkers: boolean
   replyEnabled: boolean
+  approvePullRequests: boolean
   replyAuthorLabel: string
   notifyOnPriority: NotifyThreshold
   maxItems: number
@@ -275,6 +305,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   captureDoneAlerts: false,
   scanTerminalMarkers: true,
   replyEnabled: true,
+  approvePullRequests: true,
   replyAuthorLabel: '',
   notifyOnPriority: 'warn',
   maxItems: 200
@@ -306,6 +337,9 @@ declare module 'orca' {
       input: { id: string; text: string; terminalId: string; environment?: string; chosen?: boolean }
       output: ReplyResult
     }
+    'inbox.pullRequest': { input: { id: string }; output: PullRequestTarget }
+    /** `head`: the commit the person was shown. */
+    'inbox.approvePullRequest': { input: { id: string; head: string }; output: ApprovePullRequestResult }
     'inbox.copy': { input: { id: string; field: 'id' | 'dedupeKey' }; output: CopyResult }
   }
 

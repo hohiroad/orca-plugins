@@ -1,4 +1,5 @@
 import type { NewNoteInput, NewReplyInput, NoteLevel, NoteSource } from '../protocol.ts'
+import { isApprovalKind } from '../protocol.ts'
 import { normalizeLevel } from './store.ts'
 
 export const NOTE_MARKER_PREFIX = '[[ORCA_NOTE:'
@@ -72,6 +73,7 @@ export function parseRawNoteObject(
     pinned: typeof obj.pinned === 'boolean' ? obj.pinned : defaults.pinned,
     read: read || undefined,
     reopen,
+    approval: isApprovalKind(obj.approval) ? obj.approval : defaults.approval,
     createdAt: toNumberOrUndefined(obj.createdAt) ?? toNumberOrUndefined(obj.ts) ?? defaults.createdAt
   }
 }

@@ -3,9 +3,9 @@
  * `orca.shell.openExternal`; the frame itself makes no network request. Tested in Node with a
  * stand-in bridge.
  */
-import { isSeen, type InboxNote, type InboxSnapshot, type NoteLevel, type ReplyChoice } from '../protocol.ts'
+import { isSeen, type InboxNote, type ApprovePullRequestResult, type InboxSnapshot, type NoteLevel, type PullRequestTarget, type ReplyChoice, type ReplyTarget } from '../protocol.ts'
 import { isSafeHref } from './vdom.ts'
-import { APPROVAL, canReply, isApproved, isOpen, offersApprove, visibleNotes, type PanelState, type Store, type Tab } from './state.ts'
+import { APPROVAL, canReply, isApproved, isOpen, offersApprove, pullRequestKey, visibleNotes, type PanelState, type Store, type Tab } from './state.ts'
 
 export interface Bridge {
   request(name: string, input?: unknown): Promise<unknown>
@@ -105,11 +105,56 @@ export function createActions(bridge: Bridge, store: Store): Actions {
     return drafts
   }
 
+  async function checkPullRequest(note: InboxNote): Promise<void> {
+    const key = pullRequestKey(note)
+    if (key && get().checkedPullRequestKey === key) return
+    const missing: PullRequestTarget =
+      note.approval === 'pr' ? { state: 'unavailable', message: 'the note does not link to exactly one pull request' } : { state: 'none' }
+    set({ checkedPullRequestKey: key, pullRequest: key ? null : missing })
+    if (!key) return
+    let pullRequest: PullRequestTarget
+    try {
+      pullRequest = (await bridge.request('inbox.pullRequest', { id: note.id })) as PullRequestTarget
+    } catch (err) {
+      pullRequest = { state: 'unavailable', message: message(err) }
+    }
+    if (get().replyNoteId === note.id && get().checkedPullRequestKey === key) set({ pullRequest })
+  }
+
+  function sendableTarget(note: InboxNote): ReplyTarget | null {
+    const { replyBusy, replyNoteId, replyTarget } = get()
+    return !replyBusy && replyNoteId === note.id && replyTarget?.ok && replyTarget.terminalId ? replyTarget : null
+  }
+
   async function sendText(note: InboxNote, text: string): Promise<void> {
-    const state = get()
-    const target = state.replyTarget
-    if (!text || state.replyBusy || state.replyNoteId !== note.id || !target?.ok || !target.terminalId) return
+    const target = sendableTarget(note)
+    if (!text || !target) return
     set({ replyBusy: true })
+    try {
+      await deliver(note, text, target)
+    } finally {
+      set({ replyBusy: false })
+    }
+  }
+
+  async function approveOnGitHub(note: InboxNote, head: string): Promise<void> {
+    const target = sendableTarget(note)
+    if (!target) return
+    set({ replyBusy: true, feedback: null })
+    const key = get().checkedPullRequestKey
+    try {
+      const res = (await bridge.request('inbox.approvePullRequest', { id: note.id, head })) as ApprovePullRequestResult
+      if (get().replyNoteId === note.id && get().checkedPullRequestKey === key) set({ pullRequest: res.target })
+      if (res.ok) await deliver(note, APPROVAL, target, 'The pull request is approved on GitHub, but the agent was not told. ')
+      else set({ feedback: res.message })
+    } catch (err) {
+      set({ feedback: message(err) })
+    } finally {
+      set({ replyBusy: false })
+    }
+  }
+
+  async function deliver(note: InboxNote, text: string, target: ReplyTarget, onFailure = ''): Promise<void> {
     try {
       const res = (await bridge.request('inbox.reply', {
         id: note.id,
@@ -134,13 +179,11 @@ export function createActions(bridge: Bridge, store: Store): Actions {
           feedback: res.warning ?? null
         })
       } else {
-        set({ feedback: res.message })
+        set({ feedback: onFailure + res.message })
         await refreshReplyTarget(note)
       }
     } catch (err) {
-      set({ feedback: message(err) })
-    } finally {
-      set({ replyBusy: false })
+      set({ feedback: onFailure + message(err) })
     }
   }
 
@@ -157,6 +200,8 @@ export function createActions(bridge: Bridge, store: Store): Actions {
     },
     received(snapshot) {
       set({ snapshot, loading: false })
+      const note = snapshot.notes.find((n) => n.id === get().replyNoteId)
+      if (note) void checkPullRequest(note)
     },
     async sync() {
       if (get().syncing) return
@@ -243,7 +288,8 @@ export function createActions(bridge: Bridge, store: Store): Actions {
     },
     async openReply(note) {
       const savedDrafts = putAwayDraft()
-      set({ feedback: null, replyNoteId: note.id, replyTarget: null, replyDraft: savedDrafts[note.id] ?? '', savedDrafts })
+      set({ feedback: null, replyNoteId: note.id, replyTarget: null, checkedPullRequestKey: null, pullRequest: { state: 'none' }, replyDraft: savedDrafts[note.id] ?? '', savedDrafts })
+      const checked = checkPullRequest(note)
       try {
         const target = (await bridge.request('inbox.replyTarget', { id: note.id })) as PanelState['replyTarget']
         // The person may have opened another note's reply meanwhile.
@@ -251,6 +297,7 @@ export function createActions(bridge: Bridge, store: Store): Actions {
       } catch (err) {
         if (get().replyNoteId === note.id) set({ replyTarget: { ok: false, message: message(err) } })
       }
+      await checked
     },
     setReplyDraft(replyDraft) {
       set({ replyDraft })
@@ -282,7 +329,11 @@ export function createActions(bridge: Bridge, store: Store): Actions {
     sendReply: (note) => sendText(note, get().replyDraft.trim()),
     async approve(note) {
       const current = get().snapshot.notes.find((n) => n.id === note.id)
-      if (current && offersApprove(get(), current) && !isApproved(current)) await sendText(note, APPROVAL)
+      const { pullRequest } = get()
+      if (!current || !offersApprove(get(), current) || isApproved(current)) return
+      if (!pullRequest || pullRequest.state === 'stale') return
+      if (pullRequest.state === 'ready') await approveOnGitHub(note, pullRequest.head)
+      else await sendText(note, APPROVAL)
     },
     async copy(note, field) {
       try {

@@ -188,6 +188,13 @@
         "default": true
       },
       {
+        "key": "approvePullRequests",
+        "title": "Approve Pull Requests on GitHub",
+        "description": "When a note links to exactly one GitHub pull request, Approve also approves it on GitHub, as the account the GitHub CLI (gh) on this machine is signed in as.",
+        "type": "boolean",
+        "default": true
+      },
+      {
         "key": "replyAuthorLabel",
         "title": "Reply Author Label",
         "description": "Name recorded as the sender of replies sent from this Orca Desktop (shown under each note and synced to peers). Leave empty for \"Orca Desktop\".",

@@ -4,6 +4,7 @@ import {
   STORAGE_KEY_DELETED,
   STORAGE_KEY_GONE,
   STORAGE_KEY_NOTES,
+  type ApprovePullRequestResult,
   type CopyResult,
   type InboxNote,
   type InboxSnapshot,
@@ -14,6 +15,7 @@ import {
   type NewReplyInput,
   type NoteReply,
   type PluginSettings,
+  type PullRequestTarget,
   type ReplyIngestResult,
   type ReplyResult,
   type ReplyTarget,
@@ -73,6 +75,8 @@ import {
   type ReplyRoute,
   type TerminalCandidate
 } from './core/reply.ts'
+import { findPullRequest, lastSaidAt } from './core/pull-request.ts'
+import { approvePullRequest, lookUpPullRequest } from './ingestors/github-cli.ts'
 import { writeClipboard } from './ingestors/clipboard.ts'
 import { writeStateSnapshot } from './ingestors/state-snapshot.ts'
 import { parseSyncPeers, syncWithPeer } from './ingestors/peer-sync.ts'
@@ -149,6 +153,8 @@ function coerceSettings(raw: Record<string, unknown> | undefined): PluginSetting
         : DEFAULT_SETTINGS.scanTerminalMarkers,
     replyEnabled:
       typeof s.replyEnabled === 'boolean' ? s.replyEnabled : DEFAULT_SETTINGS.replyEnabled,
+    approvePullRequests:
+      typeof s.approvePullRequests === 'boolean' ? s.approvePullRequests : DEFAULT_SETTINGS.approvePullRequests,
     replyAuthorLabel:
       typeof s.replyAuthorLabel === 'string'
         ? s.replyAuthorLabel.slice(0, 60)
@@ -1330,6 +1336,36 @@ export default function activate(orca: OrcaWorkerApi): void {
       repliesInFlight.delete(note.id)
     }
   }
+
+  async function pullRequestOf(id: string): Promise<{ target: PullRequestTarget; id?: string }> {
+    const note = notes.find((n) => n.id === id)
+    const ref = note && settings.approvePullRequests && settings.replyEnabled ? findPullRequest(note) : null
+    if (!note || !ref) return { target: { state: 'none' } }
+    return lookUpPullRequest(ref, lastSaidAt(note))
+  }
+
+  orca.panels.handle('inbox.pullRequest', async (input): Promise<PullRequestTarget> => {
+    await readyPromise
+    return (await pullRequestOf((input as { id: string }).id)).target
+  })
+
+  orca.panels.handle('inbox.approvePullRequest', async (input): Promise<ApprovePullRequestResult> => {
+    await readyPromise
+    const { id, head } = input as { id: string; head: string }
+    const { target, id: pullRequestId } = await pullRequestOf(id)
+    if (target.state === 'approved' && target.head === head) return { ok: true, message: `${target.label} is approved.`, target }
+    if (target.state !== 'ready' || target.head !== head || !pullRequestId) {
+      return { ok: false, message: 'Nothing was approved or sent: the pull request changed since you opened this note.', target }
+    }
+    try {
+      await approvePullRequest(pullRequestId, head)
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err)
+      orca.log(`Approving ${target.label} failed: ${detail}`)
+      return { ok: false, message: `Could not confirm the approval of ${target.label}, and nothing was sent to the agent: ${detail}`, target }
+    }
+    return { ok: true, message: `${target.label} is approved.`, target: { ...target, state: 'approved' } }
+  })
 
   orca.panels.handle('inbox.copy', async (input): Promise<CopyResult> => {
     await readyPromise

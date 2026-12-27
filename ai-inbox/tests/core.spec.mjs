@@ -23,6 +23,7 @@ import {
   upsertNote
 } from '../src/core/store.ts'
 import { isSeen } from '../src/protocol.ts'
+import { findPullRequest, judgePullRequest, lastSaidAt } from '../src/core/pull-request.ts'
 import {
   extractTerminalMarkers,
   extractTerminalRecords,
@@ -3189,4 +3190,98 @@ test('notes waiting for an answer never crowd out one that just arrived', () => 
   assert.equal(notes.length, 20)
   assert.ok(notes.some((n) => n.title === 'New blocker'))
   assert.ok(notes.some((n) => n.id === 'w19'))
+})
+
+test('pull request: only a single one linked by the sender is found', { timeout: 10_000 }, () => {
+  const find = (body, replies = []) => findPullRequest({ title: 'Merge?', body, replies })
+  const seven = { owner: 'acme', repo: 'app.web', number: 7 }
+  assert.deepEqual(find('See [#7](https://github.com/acme/app.web/pull/7/files) and https://github.com/Acme/App.web/pull/7'), { ...seven, owner: 'Acme', repo: 'App.web' })
+  assert.deepEqual(findPullRequest({ title: 'github.com/acme/app.web/pull/7', body: '' }), seven)
+  assert.equal(find('https://github.com/acme/app/pull/7 https://github.com/acme/app/pull/8'), null)
+  assert.equal(find('https://github.com/acme/app/issues/7 https://notgithub.com/acme/app/pull/7 #7'), null)
+  const reply = (from) => [{ id: 'r', from, at: 1, text: 'https://github.com/acme/app.web/pull/7' }]
+  assert.deepEqual(find('', reply('ai')), seven)
+  assert.equal(find('', reply('user')), null)
+  assert.equal(find('https://github.com/acme/app/pull/8', reply('ai')), null)
+})
+
+test('pull request: ready, stale, approved or not approvable, by what GitHub says', { timeout: 10_000 }, () => {
+  const saidAt = Date.parse('2026-01-01T12:00:00Z')
+  const ref = { owner: 'acme', repo: 'app', number: 7 }
+  const judge = ({ committed = '2026-01-01T11:00:00Z', suites = [], ...pr } = {}) =>
+    judgePullRequest(
+      {
+        data: {
+          viewer: { login: 'dev' },
+          repository: {
+            pullRequest: {
+              id: 'PR_1', title: 'Add login', state: 'OPEN', viewerDidAuthor: false, headRefOid: 'abc', viewerLatestReview: null,
+              commits: { nodes: [{ commit: { oid: 'abc', committedDate: committed, checkSuites: { nodes: suites.map((createdAt) => ({ createdAt })) } } }] },
+              ...pr
+            }
+          }
+        }
+      },
+      ref,
+      saidAt
+    )
+  const about = { label: 'acme/app#7', title: 'Add login', head: 'abc', login: 'dev' }
+  assert.deepEqual(judge(), { target: { state: 'ready', ...about }, id: 'PR_1' })
+  assert.deepEqual(judge({ committed: '2026-01-01T12:00:01Z' }), { target: { state: 'stale', ...about } })
+  assert.equal(judge({ suites: ['2026-01-01T13:00:00Z', '2026-01-01T12:05:00Z'] }).target.state, 'stale', 'pushed after the note')
+  assert.equal(judge({ suites: ['2026-01-01T13:00:00Z', '2026-01-01T12:00:30Z'] }).target.state, 'ready', 'pushed just before the note, or checked again later')
+  assert.equal(judge({ committed: 'not a date' }).target.state, 'stale')
+  const approvedAt = (oid) => judge({ viewerLatestReview: { state: 'APPROVED', commit: { oid } } }).target.state
+  assert.deepEqual([approvedAt('abc'), approvedAt('old')], ['approved', 'ready'])
+  for (const [pr, why] of [[{ state: 'MERGED' }, /is merged/], [{ viewerDidAuthor: true }, /your own/], [{ commits: { nodes: [] } }, /did not say when/]]) {
+    const { target, id } = judge(pr)
+    assert.equal(target.state, 'unavailable')
+    assert.match(target.message, why)
+    assert.equal(id, undefined)
+  }
+  assert.equal(judgePullRequest({ data: { repository: null } }, ref, saidAt).target.state, 'unavailable')
+})
+
+test('pull request: the sender last wrote when it sent, updated, or answered; what the person does does not count', { timeout: 10_000 }, () => {
+  const send = (notes, over, now) => upsertNote(notes, { dedupeKey: 'k', title: 'Merge?', body: 'one', source: 'http', createdAt: now, ...over }, 50, now).notes
+  const first = send([], {}, 1000)
+  assert.equal(lastSaidAt(first[0]), 1000)
+  assert.equal(lastSaidAt(send(first, {}, 2000)[0]), 1000, 'the same note sent again')
+  const updated = send(first, { body: 'two' }, 3000)
+  assert.equal(lastSaidAt(updated[0]), 3000)
+  assert.equal(lastSaidAt(deserializeNotes(JSON.parse(JSON.stringify(updated)))[0]), 3000)
+  assert.equal(lastSaidAt(setNoteField(updated, updated[0].id, { pinned: true }, 9000)[0]), 3000)
+  const line = send([], { source: 'file' }, 1000)
+  assert.equal(lastSaidAt(upsertNote(line, { dedupeKey: 'k', title: 'Merge?', body: 'two', source: 'file', createdAt: 2000 }, 50, 8000).notes[0]), 2000, 'a line read late counts from when it was sent')
+  assert.equal(lastSaidAt({ ...first[0], replies: [{ id: 'a', from: 'ai', at: 5000, text: 'x' }, { id: 'b', from: 'user', at: 6000, text: 'y' }] }), 5000)
+})
+
+test('approval: the sender says what Approve is for, and an old line never changes it back', { timeout: 10_000 }, () => {
+  const parse = (approval) => parseRawNoteObject({ title: 'T', approval }, { source: 'http' }).approval
+  assert.deepEqual(['pr', 'content', 'none', 'maybe', 1].map(parse), ['pr', 'content', 'none', undefined, undefined])
+
+  const body = 'https://github.com/acme/app/pull/7'
+  const send = (notes, over, now) => upsertNote(notes, { dedupeKey: 'k', title: 'T', body, source: 'http', ...over }, 50, now).notes
+  const asked = send([], { approval: 'content' }, 1000)
+  assert.equal(findPullRequest(asked[0]), null)
+  assert.equal(findPullRequest({ ...asked[0], approval: 'none' }), null)
+  assert.equal(findPullRequest({ ...asked[0], approval: 'pr' }).number, 7)
+  assert.equal(deserializeNotes(JSON.parse(JSON.stringify(asked)))[0].approval, 'content')
+  assert.equal(send(asked, { body: 'new text' }, 2000)[0].approval, 'content')
+  assert.equal(send(asked, { approval: 'pr' }, 2000)[0].approval, 'pr')
+  assert.equal(send(setNoteField(asked, asked[0].id, { read: true }, 1500), { approval: 'pr' }, 2000)[0].approval, 'pr', 'on a closed note too')
+
+  const line = send([], { source: 'file', createdAt: 100, approval: 'pr' }, 1000)
+  const newer = send(line, { source: 'file', createdAt: 200, approval: 'none' }, 2000)
+  assert.equal(newer[0].approval, 'none')
+  assert.equal(send(newer, { source: 'file', createdAt: 100, approval: 'pr' }, 3000)[0].approval, 'none')
+})
+
+test('orca-inbox-send passes --approval on, and refuses a kind it does not know', { timeout: 20_000 }, async () => {
+  const cliPath = fileURLToPath(new URL('../bin/orca-inbox-send', import.meta.url))
+  const env = { ...process.env, ORCA_INBOX_URL: '', ORCA_TERMINAL_HANDLE: '' }
+  const run = (...args) => promisify(execFile)(process.execPath, [cliPath, '--marker', '--title', 'T', ...args], { env })
+  assert.match((await run('--approval', 'content')).stdout, /"approval":"content"/)
+  assert.doesNotMatch((await run()).stdout, /approval/)
+  await assert.rejects(run('--approval', 'yes'), /--approval must be pr, content or none/)
 })

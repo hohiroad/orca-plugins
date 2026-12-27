@@ -6,7 +6,7 @@ import path from 'node:path'
 import { mock } from 'node:test'
 import { afterEach, assert, mockHost, mountWorker, test, type TestWorker } from 'orca/testing'
 import * as main from './worker.ts'
-import { isSeen, STORAGE_KEY_NOTES, type InboxSnapshot, type JumpResult, type ReplyResult, type ReplyTarget } from './protocol.ts'
+import { isSeen, STORAGE_KEY_NOTES, type ApprovePullRequestResult, type InboxSnapshot, type JumpResult, type PullRequestTarget, type ReplyResult, type ReplyTarget } from './protocol.ts'
 
 let worker: TestWorker | undefined
 afterEach(async () => {
@@ -2277,4 +2277,95 @@ test('opening marks only the shown version seen; a reply marks its note seen, bu
   duringSend = 'late'
   await reply()
   assert.deepEqual(await state(), [false, 'reply'])
+})
+
+const FAKE_GH = `#!/usr/bin/env node
+const fs = require('node:fs')
+const dir = process.env.FAKE_GH_DIR
+const args = process.argv.slice(2)
+fs.appendFileSync(dir + '/calls.jsonl', JSON.stringify(args) + '\\n')
+const isMutation = args.some((a) => a.startsWith('query=mutation'))
+const answer = JSON.parse(fs.readFileSync(dir + '/answer.json', 'utf8'))
+if (answer.exit || (isMutation && answer.refuse)) {
+  process.stderr.write('gh: ' + (answer.refuse || 'To get started, run gh auth login') + '\\n')
+  process.exit(answer.exit || 1)
+}
+process.stdout.write(JSON.stringify(isMutation ? { data: {} } : answer))
+`
+
+test('approves the linked pull request through gh, only at the commit shown and while nothing newer was pushed', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-inbox-fake-gh-'))
+  const saved = { GH_PATH: process.env.GH_PATH, FAKE_GH_DIR: process.env.FAKE_GH_DIR }
+  process.env.GH_PATH = path.join(dir, 'gh')
+  process.env.FAKE_GH_DIR = dir
+  try {
+    await fs.writeFile(process.env.GH_PATH, FAKE_GH, { mode: 0o755 })
+    const calls = () => readCalls(path.join(dir, 'calls.jsonl'))
+    const mutations = async () => (await calls()).filter((a) => a.some((x) => x.startsWith('query=mutation')))
+    const github = (head: string, committedAt: number, extra = {}) =>
+      fs.writeFile(
+        path.join(dir, 'answer.json'),
+        JSON.stringify({
+          ...extra,
+          data: {
+            viewer: { login: 'dev' },
+            repository: {
+              pullRequest: {
+                id: 'PR_1', title: 'Add login', state: 'OPEN', viewerDidAuthor: false, headRefOid: head, viewerLatestReview: null,
+                commits: { nodes: [{ commit: { oid: head, committedDate: new Date(committedAt).toISOString(), checkSuites: { nodes: [] } } }] }
+              }
+            }
+          }
+        })
+      )
+    const results = { 'workspace.list': { workspaces: [], truncated: false }, 'statusBar.update': { ok: true } }
+    worker = await mountWorker(main, { host: mockHost({ settings: { ...REPLY_SETTINGS }, results }) })
+    const add = async (body: string) =>
+      ((await worker!.request('inbox.add', { title: `Merge? ${body}`, body })) as InboxSnapshot).notes.find((n) => n.body === body)!.id
+    const id = await add('https://github.com/acme/app/pull/7')
+    const look = async (noteId = id) => (await worker!.request('inbox.pullRequest', { id: noteId })) as PullRequestTarget
+    const approve = async (head: string) => (await worker!.request('inbox.approvePullRequest', { id, head })) as ApprovePullRequestResult
+    const old = Date.now() - 3_600_000
+
+    assert.deepEqual(await look(await add('no link')), { state: 'none' })
+    await assert.rejects(calls(), 'gh is not run without a link')
+
+    await github('abc', old)
+    assert.deepEqual(await look(), { state: 'ready', label: 'acme/app#7', title: 'Add login', head: 'abc', login: 'dev' })
+    const [query] = await calls()
+    assert.deepEqual(query.slice(0, 4), ['api', 'graphql', '--hostname', 'github.com'])
+    assert.deepEqual(query.slice(-6), ['-f', 'owner=acme', '-f', 'name=app', '-F', 'number=7'])
+
+    await github('def', old)
+    assert.equal((await approve('abc')).ok, false, 'another commit than the one shown')
+    await github('abc', Date.now() + 60_000)
+    const stale = await approve('abc')
+    assert.deepEqual([stale.ok, stale.target.state], [false, 'stale'])
+    assert.deepEqual(await mutations(), [])
+
+    await github('abc', old, { refuse: 'Resource not accessible' })
+    const refused = await approve('abc')
+    assert.equal(refused.ok, false)
+    assert.match(refused.message, /nothing was sent to the agent: Resource not accessible/)
+
+    await github('abc', old)
+    const done = await approve('abc')
+    assert.deepEqual([done.ok, done.target.state], [true, 'approved'])
+    assert.deepEqual((await mutations()).at(-1)?.slice(-4), ['-f', 'id=PR_1', '-f', 'head=abc'])
+
+    await fs.writeFile(path.join(dir, 'answer.json'), JSON.stringify({ exit: 4 }))
+    assert.deepEqual(await look(), { state: 'unavailable', message: 'gh is not signed in (run gh auth login)' })
+
+    await worker.deactivate()
+    worker = await mountWorker(main, { host: mockHost({ settings: { ...REPLY_SETTINGS, approvePullRequests: false }, results }) })
+    const before = (await calls()).length
+    assert.deepEqual(await look(await add('https://github.com/acme/app/pull/7')), { state: 'none' })
+    assert.equal((await calls()).length, before, 'turned off in settings')
+  } finally {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+    await fs.rm(dir, { recursive: true, force: true })
+  }
 })

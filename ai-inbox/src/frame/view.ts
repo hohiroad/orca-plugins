@@ -2,7 +2,7 @@
  * The panel as a tree (`vdom.ts`), drawn from the state. Handlers only call actions; what a key
  * does comes from `keys.ts`. No DOM access here beyond reading the event that a handler gets.
  */
-import { isSeen, MAX_REPLY_LENGTH, shortNoteId, type InboxNote, type NoteLevel, type NoteReply, type ReplyTarget } from '../protocol.ts'
+import { isSeen, MAX_REPLY_LENGTH, shortNoteId, type InboxNote, type NoteLevel, type NoteReply, type PullRequestTarget, type ReplyTarget } from '../protocol.ts'
 import type { Actions } from './actions.ts'
 import { replyKeyAction, titleKeyAction } from './keys.ts'
 import { foldBody, markdownLine, oneLine, renderMarkdownCached } from './markdown.ts'
@@ -165,6 +165,32 @@ function destination(target: ReplyTarget): string {
   return [target.workspaceName, terminal, target.environment].filter(Boolean).join(' · ')
 }
 
+function renderPullRequest(pr: PullRequestTarget | null): VElement | null {
+  if (pr?.state === 'none') return null
+  const line = (text: string, kind = 'muted') => h('div', { key: 'pull-request', class: ['small', kind], attrs: { role: 'status' } }, text)
+  if (!pr) return line('Checking the pull request…')
+  if (pr.state === 'unavailable') return line(`Approve only tells the agent: ${pr.message}.`)
+  if (pr.state === 'approved') return line(`You approved ${pr.label} on GitHub.`)
+  if (pr.state === 'stale') return line(`${pr.label} has commits newer than this note (${pr.head.slice(0, 7)}). Ask the agent about them before you approve.`, 'warn-text')
+  return line(`Approves ${pr.label} (${pr.head.slice(0, 7)}) on GitHub as ${pr.login}: ${pr.title}`)
+}
+
+function approveButton(note: InboxNote, state: PanelState, actions: Actions): VElement {
+  const pr = state.pullRequest
+  const onGitHub = pr?.state === 'ready' || pr?.state === 'stale'
+  const offered = offersApprove(state, note)
+  const approved = isApproved(note)
+  const does = onGitHub ? `Approves ${pr.label} on GitHub, then sends "approved"` : 'Sends "approved" right away'
+  return button(onGitHub ? 'PRをApprove' : note.approval === 'content' ? '内容をApprove' : 'Approve', (e) => {
+    if (!endsDoubleClick(e)) void actions.approve(note)
+  }, {
+    key: 'approve',
+    class: offered ? 'small' : 'small keeps-place',
+    disabled: state.replyBusy || !state.replyTarget || !pr || pr.state === 'stale' || approved || !offered,
+    title: approved ? 'Already approved' : does
+  })
+}
+
 function renderReplyForm(note: InboxNote, state: PanelState, actions: Actions): VElement {
   // Keyed by note, so one note's box never becomes another's.
   const key = `reply-${note.id}`
@@ -218,6 +244,7 @@ function renderReplyForm(note: InboxNote, state: PanelState, actions: Actions): 
     note.source === 'agent-event'
       ? h('div', { key: 'prompt-warning', class: 'small warn-text' }, 'This agent may be waiting at an approval prompt; the reply and its Enter would answer that prompt.')
       : null,
+    takesApproval(note) && !isApproved(note) ? renderPullRequest(state.pullRequest) : null,
     h('textarea', {
       key: 'reply-text',
       class: 'field',
@@ -263,14 +290,7 @@ function renderReplyForm(note: InboxNote, state: PanelState, actions: Actions): 
         { key: 'reply-buttons', class: 'row wrap end reply-buttons' },
         jumpButton(note, actions),
         takesApproval(note)
-          ? button('Approve', (e) => {
-              if (!endsDoubleClick(e)) void actions.approve(note)
-            }, {
-              key: 'approve',
-              class: offersApprove(state, note) ? 'small' : 'small keeps-place',
-              disabled: busy || !target || isApproved(note) || !offersApprove(state, note),
-              title: isApproved(note) ? 'Already approved' : 'Sends "approved" right away'
-            })
+          ? approveButton(note, state, actions)
           : null,
         button(busy ? 'Sending…' : 'Send', () => void actions.sendReply(note), {
           key: 'send',

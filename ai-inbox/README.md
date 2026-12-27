@@ -17,7 +17,7 @@ See [docs/architecture-diagram.html](./docs/architecture-diagram.html) for an in
    - The list shows each note as one row: state, workspace, title, and the newest reply (or the start of the body) on one line. Click a row to open the note in place; one note is open at a time. Opening a note marks it seen, and it stays in the Open tab, in its place. An answer that arrives while you have the note open counts as unread until you fold the note or reply; if a tab or filter hid the note, it stays unread. **✓** and **✕** appear on a folded row when you point at it or reach it with the keyboard.
    - The **Open** tab lists every note until you close it: **✓** closes it and leaves it in All, **✕** moves it to the archive, and either button pressed again puts it back in Open. An agent's answer also reopens a closed note. A note that needs no action (`done` or `--read`) is not listed in Open, unless it was sent with `--reopen`; find it in All, where a hollow dot marks it until you have looked at it. The note you are reading stays in the list until you fold it or open another, even when its sender closes it meanwhile.
    - What you have not seen is bold. A filled dot is an unread note; **↩ 返信あり** is an unread note with an agent's answer you have not seen; a hollow dot is a note that arrived read (`done` or `--read`) and was never opened. Hollow dots are not counted in the unread badge. **Mark all read** clears all three. Open notes stay open.
-   - An open note that carries a terminal id has a reply box, which stays at the bottom of the panel while the note is on screen. A reply types your answer into that terminal (local via `terminal.sendText`, paired environments via `orca terminal send --environment`) and presses Enter. In the reply box, Enter sends and Shift+Enter inserts a line break; the Enter that confirms Japanese (or any IME) input never sends, and an empty or whitespace-only reply is not sent. **Send** sends too. **Approve** sends `approved` in one click; it is hidden (its place stays empty) while the box holds text, and absent on agent alerts, whose agent may be waiting at a terminal prompt, and it stays off after your approval until the agent answers in the thread. The destination workspace and terminal are shown on one line under the box before you send (point at it for the full text and the terminal id), and each sent reply is added to the note's thread (the sender name comes from **Reply Author Label**). Turn it off with **Settings → Plugins → AI Inbox → Enable Replies to Agent Terminals**.
+   - An open note that carries a terminal id has a reply box, which stays at the bottom of the panel while the note is on screen. A reply types your answer into that terminal (local via `terminal.sendText`, paired environments via `orca terminal send --environment`) and presses Enter. In the reply box, Enter sends and Shift+Enter inserts a line break; the Enter that confirms Japanese (or any IME) input never sends, and an empty or whitespace-only reply is not sent. **Send** sends too. **Approve** sends `approved` in one click; it is hidden (its place stays empty) while the box holds text, and absent on agent alerts, whose agent may be waiting at a terminal prompt, and it stays off after your approval until the agent answers in the thread. The sender chooses whether it approves a pull request on GitHub too, only what the note says, or is not shown; see [Asking for Approval](#asking-for-approval). The destination workspace and terminal are shown on one line under the box before you send (point at it for the full text and the terminal id), and each sent reply is added to the note's thread (the sender name comes from **Reply Author Label**). Turn it off with **Settings → Plugins → AI Inbox → Enable Replies to Agent Terminals**.
    - Each note has a thread under its body: your replies and the agent's answers, oldest first. The newest two always show; with four or more, the others fold behind **N earlier replies**. A long body above a thread folds its middle behind **Show more**: whole blocks only, and the last question (or the last block) stays in sight. Without a thread the body shows in full. Agents answer with `orca-inbox-reply` or `POST /replies`; see [Threads: Answering in the Inbox](#threads-answering-in-the-inbox).
    - Reply types into whatever runs in that terminal, and anyone who can post a note chooses its terminal, so check the destination shown before sending.
    - When the note's terminal has closed (Orca recreated it under a new id, for example after an agent update restarted it), nothing is sent until you pick where the reply goes. The panel lists the terminals open in the note's workspace (on its machine, or on the paired environment), names that workspace and machine, and puts one first marked **suggested**: the only terminal with the title the note's terminal had (`orca-inbox-send` records it as `terminalTitle`), or, for a note without a title or when no terminal has it, the only agent terminal there. Press a terminal to choose it, then send; the worker checks again on send that the terminal you chose is still open there. With no other terminal open it says so and sends nothing; a terminal that cannot be checked (the paired machine does not answer) is never replaced. A note with no terminal says so when opened. After a reply, the note points at the terminal you chose, and a JSONL, SSH or marker line read again does not move it back. Such a line moves a note to another terminal only when it carries a send time (`createdAt`, which `orca-inbox-send` always writes) newer than the last one seen; a line without one is read again on every poll and cannot be ordered, so it never moves a note that already has a terminal.
@@ -95,6 +95,35 @@ orca-inbox-list --json
 ```bash
 orca-inbox-send --marker --level info --title "Tests green" --body "All 42 specs passed."
 ```
+
+### Asking for Approval
+
+`--approval` (or `"approval"` in the HTTP/JSONL body) says what the note's Approve button is for:
+
+| Value | Button | Pressing it |
+| --- | --- | --- |
+| `pr` | **PRをApprove** | approves the linked pull request on GitHub, then sends `approved` |
+| `content` | **内容をApprove** | sends `approved`; GitHub is not touched, whatever the note links to |
+| `none` | no button | |
+| not given | as `pr` when the note links to exactly one pull request, else a plain **Approve** | |
+
+```bash
+orca-inbox-send --approval pr --level warn --title "Merge the login fix?" --body "https://github.com/example/app/pull/7"
+orca-inbox-send --approval content --level warn --title "Is this design OK?" --body-stdin < design.md
+orca-inbox-send --approval none --level warn --title "Which region should we use?"
+```
+
+A note sent again with another value takes it; without one it keeps the one it had.
+
+### Approving a Pull Request
+
+When a note asks to approve a pull request, and its title, body and the agent's answers link to exactly one, opening the note asks GitHub about it, through the GitHub CLI (`gh`) on this machine. If you can approve it, the button reads **PRをApprove**, and a line above the reply text names the pull request, its commit and the account that approves. Pressing it approves that commit on GitHub, and then sends `approved` to the agent.
+
+- Nothing is sent to the agent when GitHub does not take the approval; the panel says why.
+- The approval is for what the sender told you about. If the pull request got a commit after the sender last wrote (the note, an update of it, or an answer in the thread), the button is off and the panel says so, until the sender writes again. A push is dated by its commit and by the commit's first check suite, less a minute for GitHub to notice it. A commit made before the note and pushed after it is therefore missed when the push started no checks.
+- The button falls back to a plain **Approve**, which only sends `approved`, and the panel says why, when the pull request is closed, already approved by you at this commit, or your own (GitHub refuses that), when `gh` is missing, not signed in, or gets no answer, and when a note sent with `--approval pr` does not link to exactly one.
+- Anyone who can post a note chooses the link, so check the pull request named before pressing.
+- To keep Approve from touching GitHub, turn off **Settings → Plugins → AI Inbox → Approve Pull Requests on GitHub**. `GH_PATH` names another `gh` to run.
 
 ### Notes That Need No Action
 

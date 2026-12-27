@@ -52,6 +52,8 @@ function notesEqual(a: InboxNote, b: InboxNote): boolean {
     a.title === b.title &&
     a.body === b.body &&
     a.level === b.level &&
+    a.approval === b.approval &&
+    a.saidAt === b.saidAt &&
     a.workspaceId === b.workspaceId &&
     a.terminalId === b.terminalId &&
     a.terminalTitle === b.terminalTitle &&

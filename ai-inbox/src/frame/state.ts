@@ -1,5 +1,6 @@
 /** The panel's state, and what is worked out from it. No DOM and no Orca: tested in Node. */
-import type { InboxNote, InboxSnapshot, NoteLevel, NoteReply, ReplyTarget } from '../protocol.ts'
+import { findPullRequest, lastSaidAt, pullRequestLabel } from '../core/pull-request.ts'
+import type { InboxNote, InboxSnapshot, NoteLevel, NoteReply, PullRequestTarget, ReplyTarget } from '../protocol.ts'
 
 export type Tab = 'open' | 'all' | 'pinned' | 'archived'
 export const TABS: readonly Tab[] = ['open', 'all', 'pinned', 'archived']
@@ -25,6 +26,8 @@ export interface PanelState {
   detailsOpen: boolean
   replyNoteId: string | null
   replyTarget: ReplyTarget | null
+  pullRequest: PullRequestTarget | null
+  checkedPullRequestKey: string | null
   replyDraft: string
   /** Unsent reply text of notes that are not open, by note id. */
   savedDrafts: Readonly<Record<string, string>>
@@ -74,6 +77,8 @@ export function initialState(now: number): PanelState {
     detailsOpen: false,
     replyNoteId: null,
     replyTarget: null,
+    pullRequest: { state: 'none' },
+    checkedPullRequestKey: null,
     replyDraft: '',
     savedDrafts: {},
     replyBusy: false,
@@ -234,13 +239,18 @@ export function relativeTime(at: number, now: number): string {
 
 export const APPROVAL = 'approved'
 
-/** Not for an agent alert: its agent may be at a terminal prompt, which the text and Enter would answer. */
+/** Not when the sender asks for none, and not for an agent alert: its agent may be at a terminal prompt, which the text and Enter would answer. */
 export function takesApproval(note: InboxNote): boolean {
-  return note.source !== 'agent-event'
+  return note.source !== 'agent-event' && note.approval !== 'none'
 }
 
 export function offersApprove(state: PanelState, note: InboxNote): boolean {
   return takesApproval(note) && !state.replyDraft.trim()
+}
+
+export function pullRequestKey(note: InboxNote): string | null {
+  const ref = takesApproval(note) ? findPullRequest(note) : null
+  return ref && `${pullRequestLabel(ref)} ${lastSaidAt(note)}`
 }
 
 export function isApproved(note: InboxNote): boolean {

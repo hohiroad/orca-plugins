@@ -1,0 +1,86 @@
+import type { InboxNote, PullRequestTarget } from '../protocol.ts'
+
+export interface PullRequestRef {
+  owner: string
+  repo: string
+  number: number
+}
+
+const PULL_REQUEST_LINK = /(?<![\w.-])(?:www\.)?github\.com\/([a-z\d][a-z\d-]*)\/([\w.-]+)\/pull\/(\d{1,9})(?!\d)/gi
+/** GitHub notices a push a few seconds after it, when the note may already have been sent. */
+const PUSH_NOTICE_MS = 60_000
+
+export function findPullRequest(note: Pick<InboxNote, 'title' | 'body' | 'replies' | 'approval'>): PullRequestRef | null {
+  if (note.approval === 'content' || note.approval === 'none') return null
+  const texts = [note.title, note.body, ...(note.replies ?? []).filter((r) => r.from === 'ai').map((r) => r.text)]
+  const found = new Map<string, PullRequestRef>()
+  for (const match of texts.join('\n').matchAll(PULL_REQUEST_LINK)) {
+    const ref = { owner: match[1], repo: match[2], number: Number(match[3]) }
+    found.set(pullRequestLabel(ref).toLowerCase(), ref)
+  }
+  return found.size === 1 ? [...found.values()][0] : null
+}
+
+export function pullRequestLabel(ref: PullRequestRef): string {
+  return `${ref.owner}/${ref.repo}#${ref.number}`
+}
+
+export function lastSaidAt(note: InboxNote): number {
+  const answers = (note.replies ?? []).filter((r) => r.from === 'ai').map((r) => r.at)
+  return Math.max(note.createdAt, note.lastSentAt ?? 0, note.saidAt ?? 0, ...answers)
+}
+
+export const PULL_REQUEST_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+  viewer { login }
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      id title state viewerDidAuthor headRefOid
+      viewerLatestReview { state commit { oid } }
+      commits(last: 1) { nodes { commit { oid committedDate checkSuites(first: 20) { nodes { createdAt } } } } }
+    }
+  }
+}`
+
+export const APPROVE_MUTATION = `mutation($id: ID!, $head: GitObjectID!) {
+  addPullRequestReview(input: { pullRequestId: $id, commitOID: $head, event: APPROVE }) { pullRequestReview { state } }
+}`
+
+interface PullRequestAnswer {
+  data?: {
+    viewer?: { login?: string }
+    repository?: {
+      pullRequest?: {
+        id: string
+        title: string
+        state: string
+        viewerDidAuthor: boolean
+        headRefOid: string
+        viewerLatestReview: { state: string; commit: { oid: string } | null } | null
+        commits: { nodes: { commit: { oid: string; committedDate: string; checkSuites: { nodes: { createdAt: string }[] } | null } }[] }
+      } | null
+    } | null
+  }
+}
+
+export function judgePullRequest(answer: unknown, ref: PullRequestRef, saidAt: number): { target: PullRequestTarget; id?: string } {
+  const label = pullRequestLabel(ref)
+  const data = (answer as PullRequestAnswer | null)?.data
+  const pr = data?.repository?.pullRequest
+  const unavailable = (message: string) => ({ target: { state: 'unavailable' as const, message } })
+  if (!pr) return unavailable(`GitHub did not return ${label}`)
+  if (pr.state !== 'OPEN') return unavailable(`${label} is ${pr.state.toLowerCase()}`)
+  if (pr.viewerDidAuthor) return unavailable(`${label} is your own, and GitHub does not let you approve it`)
+
+  const about = { label, title: pr.title, head: pr.headRefOid, login: data?.viewer?.login ?? 'you' }
+  if (pr.viewerLatestReview?.state === 'APPROVED' && pr.viewerLatestReview.commit?.oid === pr.headRefOid) {
+    return { target: { state: 'approved', ...about } }
+  }
+  const commit = pr.commits.nodes[0]?.commit
+  if (!commit || commit.oid !== pr.headRefOid) return unavailable(`GitHub did not say when ${label} last changed`)
+  // A commit can be pushed long after it was made; its first check suite dates the push.
+  const suites = (commit.checkSuites?.nodes ?? []).map((s) => Date.parse(s.createdAt))
+  const pushedAt = suites.length > 0 ? Math.min(...suites) - PUSH_NOTICE_MS : 0
+  const changedAt = Math.max(Date.parse(commit.committedDate), pushedAt)
+  if (!(changedAt <= saidAt)) return { target: { state: 'stale', ...about } }
+  return { target: { state: 'ready', ...about }, id: pr.id }
+}
