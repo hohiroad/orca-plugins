@@ -1503,25 +1503,25 @@ test('open: opening a note marks it seen once and leaves it in Open, in place; â
   assert.deepEqual([isSeen(current('n2')), isSeen(current('n3'))], [true, true], 'reopening does not make a note unread')
 })
 
-test('open: a note that needs no action waits in Open until it was looked at', { timeout: 10_000 }, async () => {
-  const done = note({ id: 'done', level: 'done', read: true, unseen: 'note' })
+test('open: a note that needs no action is listed in All, not in Open, unless its sender reopened it', { timeout: 10_000 }, async () => {
   const other = note({ id: 'other' })
-  const v = viewWith({ snapshot: snapshot([other, done]) })
-  const { store, actions } = setup({ snapshot: snapshot([other, done]) })
+  const done = note({ id: 'done', level: 'done', read: true, unseen: 'note' })
+  const readOnArrival = note({ id: 'read', read: true, unseen: 'note' })
+  const pleaseLook = note({ id: 'look', level: 'done' })
+  const { store, actions } = setup({ snapshot: snapshot([other, pleaseLook, done, readOnArrival]) })
   const ids = () => visibleNotes(store.get()).map((n) => n.id)
-  const tabText = (state) => textOf(find(viewWith(state).tree(), (x) => x.attrs.role === 'tab'))
-  assert.equal(textOf(find(v.tree(), (x) => x.attrs.role === 'tab')), 'Open (2)')
-  await actions.toggleNote(done)
-  assert.deepEqual(ids(), ['other', 'done'], 'not taken away while it is read')
-  assert.equal(tabText(store.get()), 'Open (2)')
-  assert.ok(find(viewWith(store.get()).tree(), (x) => x.tag === 'article' && x.attrs['data-note'] === 'done' && find(x, byLabel('Close note'))))
-  await actions.toggleNote(other)
-  assert.deepEqual(ids(), ['other'])
+  const tabText = () => textOf(find(viewWith(store.get()).tree(), (x) => x.attrs.role === 'tab'))
+  assert.deepEqual(ids(), ['other', 'look'])
+  assert.equal(tabText(), 'Open (2)')
 
-  const checked = setup({ snapshot: snapshot([other, done]) })
-  await checked.actions.toggleNote(done)
-  await checked.actions.setRead(checked.store.get().snapshot.notes[1], true)
-  assert.deepEqual(visibleNotes(checked.store.get()).map((n) => n.id), ['other'], 'âœ“ closes it while it is open')
+  store.set({ tab: 'all' })
+  assert.deepEqual(ids(), ['other', 'look', 'done', 'read'])
+  await actions.toggleNote(done)
+  store.set({ tab: 'open' })
+  assert.deepEqual(ids(), ['other', 'look'], 'reading it in All does not open it')
+
+  await actions.setRead(store.get().snapshot.notes.find((n) => n.id === 'done'), false)
+  assert.deepEqual(ids(), ['other', 'look', 'done'], 'the user can still reopen it')
 })
 
 test('open: the note being read stays in Open when its sender closes it, until it is folded or closed', { timeout: 10_000 }, async () => {
@@ -1585,7 +1585,7 @@ test('view: unread, a new answer and a never opened done note each look differen
   }
   assert.deepEqual(marks({}), [true, 'dot', true])
   assert.deepEqual(marks({ unseen: 'reply' }), [true, 'new-reply', true])
-  assert.deepEqual(marks({ level: 'done', read: true, unseen: 'note' }), [true, 'dot hollow', true])
+  assert.deepEqual(marks({ level: 'done', read: true, unseen: 'note' }), [true, 'dot hollow', false])
   assert.deepEqual(marks({ read: true }), [false, undefined, false])
   const archived = find(viewWith({ snapshot: snapshot([note({ archived: true, read: true, unseen: 'note' })]), tab: 'archived' }).tree(), (x) => x.tag === 'article')
   assert.equal(find(archived, (x) => /^dot/.test(x.attrs.class ?? '')), null)

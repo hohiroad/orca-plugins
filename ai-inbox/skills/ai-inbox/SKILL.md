@@ -39,7 +39,7 @@ Environment variables supported by `orca-inbox-list`:
 
 - **Blocker (`--level blocker`)**: Blocked on a human decision, missing credential, or destructive approval.
 - **Review / Question (`--level warn`)**: Ready for review, or a non-trivial trade-off needs inspection.
-- **Done (`--level done`)**: Long-running task finished. A done note arrives **already read** (a closed item: it is listed until the user has looked at it, but it is not counted as unread and raises no notification). Add `--reopen` if the user should still look at the summary or file.
+- **Done (`--level done`)**: Long-running task finished. A done note arrives **already read** (a closed item: it is not in the user's Open list, is not counted as unread and raises no notification). Add `--reopen` if the user should still look at the summary or file.
 - **Info (`--level info`)**: Useful context or follow-up reminder.
 
 - **No action needed (`--read`)**: Any level; the note arrives already read, or marks the matching `--key` note read. It never makes a note unread, and `--reopen` wins over it. A note whose latest answer the user has not seen stays unread.
