@@ -18,7 +18,7 @@ Before reminding the user about a blocker, review item, or follow-up (either in 
 1. Run `orca-inbox-list --json` (defaults to the current workspace/branch, or pass `--all-workspaces`).
 2. Respect the existing state:
    - **`UNREAD` / `PINNED`**: Already visible in the sidebar. Do **not** repeat the same reminder. If there is genuinely new progress, update it in place using the same `--key`.
-   - **`READ`**: The user has already seen it (it may still be open: `"read": false` in `--json`), or it needed no action (`"unseen": "note"`: never opened). Do **not** re-notify unless new facts require action (pass `--reopen` only if the user truly needs to look again).
+   - **`READ`**: The user has already seen it (it may still be open: `"read": false` in `--json`), or it needed no action (`"unseen": "note"`: never opened), or it was closed with your answer not opened yet (`"unseen": "reply"`). Do **not** re-notify unless new facts require action (pass `--reopen` only if the user truly needs to look again).
    - **`ARCHIVED`**: The user dismissed it. Do **not** bring it up again unless the user explicitly asks.
 
 ## Reading Existing Notes

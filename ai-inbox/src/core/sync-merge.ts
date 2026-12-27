@@ -84,7 +84,7 @@ function mergeNote(a: InboxNote, b: InboxNote): InboxNote {
     if (older.title === newer.title && older.body === newer.body) merged.saidAt = Math.max(older.saidAt, newer.saidAt ?? 0)
     else merged.saidAt ??= Math.min(older.saidAt, newer.createdAt)
   }
-  if (older.unseen === 'reply' && newer.unseen !== 'reply') {
+  if (older.unseen === 'reply' && (newer.read || newer.unseen !== 'reply')) {
     const known = new Set([...(newer.replies ?? []), ...(newer.droppedReplies ?? [])].map((r) => r.id))
     if (older.replies?.some((r) => r.from === 'ai' && !known.has(r.id))) {
       return { ...merged, read: false, archived: false, unseen: 'reply' }
@@ -179,7 +179,7 @@ export function mergePeerState(
 
   // A new note already notifies on its own; only answers added to a note this side had count here.
   const addedReplies: { note: InboxNote; reply: NoteReply }[] = []
-  const readOnPeer = new Set(remoteNotes.flatMap((n) => (n.read || isSeen(n) ? (n.replies ?? []).map((r) => r.id) : [])))
+  const readOnPeer = new Set(remoteNotes.flatMap((n) => (isSeen(n) || (n.read && n.unseen !== 'reply') ? (n.replies ?? []).map((r) => r.id) : [])))
   for (const mn of mergedNotes) {
     const prev = localMap.get(mn.id)
     if (!prev || mn.read || mn.archived) continue

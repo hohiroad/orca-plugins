@@ -354,7 +354,12 @@ export function createActions(bridge: Bridge, store: Store): Actions {
     setArchived: (note, archived) => run('inbox.setArchived', { id: note.id, archived }),
     remove: (note) => run('inbox.delete', { id: note.id }),
     markAllRead: () => run('inbox.markAllRead', {}),
-    closeDone: () => run('inbox.closeDone', { ids: openDoneNotes(get()).map((n) => n.id) }),
+    closeDone() {
+      const ids = openDoneNotes(get()).map((n) => n.id)
+      const { openNoteId } = get()
+      if (openNoteId && ids.includes(openNoteId)) set({ keptWhileReadingId: openNoteId })
+      return run('inbox.closeDone', { ids })
+    },
     clearArchived: () => run('inbox.clearArchived', {}),
     toggleStatus() {
       set({ statusOpen: !get().statusOpen })

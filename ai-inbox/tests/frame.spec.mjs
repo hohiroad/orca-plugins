@@ -1713,7 +1713,7 @@ test('open: an answer that comes while a tab or a search hides the open note sta
 test('close done: closes the done notes the Open list shows, and is offered only there', { timeout: 10_000 }, async () => {
   const notes = [
     note({ id: 'a', level: 'done', unseen: 'reply' }),
-    note({ id: 'b', level: 'done', hostLabel: 'other' }),
+    note({ id: 'b', level: 'done', hostLabel: 'other', title: 'Nightly build' }),
     note({ id: 'c', level: 'warn' }),
     note({ id: 'd', level: 'done', read: true })
   ]
@@ -1723,6 +1723,7 @@ test('close done: closes the done notes the Open list shows, and is offered only
   }
   assert.equal(label({}), 'Done を閉じる（2）')
   assert.equal(label({ hostFilter: 'other' }), 'Done を閉じる（1）')
+  assert.equal(label({ search: 'nightly' }), 'Done を閉じる（1）')
   assert.equal(label({ keptWhileReadingId: 'd' }), 'Done を閉じる（2）', 'one closed already, still being read')
   assert.equal(label({ snapshot: snapshot([notes[2], notes[3]]) }), null)
   for (const tab of ['all', 'pinned', 'archived']) assert.equal(label({ tab }), null, tab)
@@ -1734,6 +1735,13 @@ test('close done: closes the done notes the Open list shows, and is offered only
   const { actions, bridge } = setup({ snapshot: snapshot(notes), tab: 'open' }, { 'inbox.closeDone': snapshot([]) })
   await actions.closeDone()
   assert.deepEqual(bridge.calls, [['inbox.closeDone', { ids: ['a', 'b'] }]])
+  const reading = setup({ snapshot: snapshot(notes), tab: 'open', openNoteId: 'a', replyNoteId: 'a', replyDraft: 'half' }, { 'inbox.closeDone': snapshot(notes.map((n) => (n.level === 'done' ? { ...n, read: true } : n))) })
+  await reading.actions.closeDone()
+  assert.deepEqual(visibleNotes(reading.store.get()).map((n) => n.id), ['a', 'c'], 'the one being read stays')
+  assert.equal(reading.store.get().replyDraft, 'half')
+  const searched = setup({ snapshot: snapshot(notes), tab: 'open', search: 'nightly' }, { 'inbox.closeDone': snapshot([]) })
+  await searched.actions.closeDone()
+  assert.deepEqual(searched.bridge.calls, [['inbox.closeDone', { ids: ['b'] }]])
 })
 
 test('view: unread, a new answer and a never opened done note each look different; a seen note has no mark', { timeout: 10_000 }, () => {

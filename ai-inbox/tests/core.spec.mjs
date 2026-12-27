@@ -3362,6 +3362,12 @@ test('close done: closing many at once does not count as looking at them', { tim
 
   const merge = (local, remote) => mergePeerState({ notes: [local], deleted: {} }, { notes: [remote], deleted: {} }, 50, 7000).notes[0]
   for (const n of [merge(answered, closed), merge(closed, answered)]) assert.deepEqual([n.read, n.unseen], [true, 'reply'])
+  const answeredAgain = applyAiReply([answered], { id: 'r3', noteId: 'answered', text: 'C', at: 4000 }, 4000).notes[0]
+  for (const n of [merge(answeredAgain, closed), merge(closed, answeredAgain)]) {
+    assert.deepEqual([n.read, n.unseen, n.replies.length], [false, 'reply', 2], 'closed on one machine before it had the answer the other got')
+  }
+  const heard = (remote) => mergePeerState({ notes: [{ ...before[0], replies: [], read: false, unseen: undefined, updatedAt: 6000 }], deleted: {} }, { notes: [remote], deleted: {} }, 50, 7000)
+  assert.deepEqual([heard(closed).notes[0].read, heard(closed).addedReplies.length], [false, 1], 'an answer nobody has seen is still announced')
   const { unseen: _lost, ...fromOldPeer } = closed
   assert.equal(merge(fromOldPeer, closed).unseen, 'reply')
 
