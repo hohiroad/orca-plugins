@@ -123,7 +123,7 @@ export function hostOptions(notes: readonly InboxNote[]): { value: string; label
 type ListState = Pick<PanelState, 'snapshot' | 'tab' | 'hostFilter' | 'search'> & Partial<Pick<PanelState, 'keptWhileReadingId'>>
 
 export function isOpen(state: Partial<Pick<PanelState, 'keptWhileReadingId'>>, note: InboxNote): boolean {
-  return !note.archived && (!note.read || note.unseen !== undefined || state.keptWhileReadingId === note.id)
+  return !note.archived && (!note.read || state.keptWhileReadingId === note.id)
 }
 
 /** The notes the current tab, host and search show, in the order the worker sent them. */
