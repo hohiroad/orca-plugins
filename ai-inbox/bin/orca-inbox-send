@@ -21,6 +21,11 @@ Options:
   --read                No action needed: create the note already read, or mark a matching
                         note read (never un-reads; --reopen wins)
   --reopen              Mark an existing read/archived matching note as unread again
+  --approval <kind>     What the Approve button of the note is for:
+                          pr       the pull request the note links to (approved on GitHub too)
+                          content  what the note says, such as a design or a plan
+                          none     nothing: no Approve button
+                        (default: pr if the note links to exactly one pull request)
   --host <label>        Host label override (default: current hostname)
   --workspace <name>    Workspace name override (default: basename of cwd)
   --cwd <path>          Workspace path override (default: process.cwd())
@@ -72,6 +77,7 @@ function parseArgs(argv) {
     pinned: false,
     read: false,
     reopen: false,
+    approval: undefined,
     host: '',
     workspace: '',
     cwd: process.cwd(),
@@ -110,6 +116,10 @@ function parseArgs(argv) {
     } else if (arg === '--pin') opts.pinned = true
     else if (arg === '--read') opts.read = true
     else if (arg === '--reopen') opts.reopen = true
+    else if (arg === '--approval') {
+      opts.approval = next()
+      if (!['pr', 'content', 'none'].includes(opts.approval)) throw new Error(`--approval must be pr, content or none, not "${opts.approval}"`)
+    }
     else if (arg === '--host') opts.host = next()
     else if (arg === '--workspace') opts.workspace = next()
     else if (arg === '--cwd') opts.cwd = next()
@@ -221,6 +231,7 @@ async function main() {
     pinned: opts.pinned || undefined,
     read: opts.read || undefined,
     reopen: opts.reopen || undefined,
+    approval: opts.approval,
     dedupeKey: opts.dedupeKey || undefined,
     createdAt: Date.now()
   }

@@ -696,6 +696,139 @@ test('approve: sends "approved" once, and never over a draft or to an agent aler
   }
 })
 
+test('approve: a pull request is approved on GitHub first, and the agent hears only if that worked', { timeout: 10_000 }, async () => {
+  const n = note({ body: 'https://github.com/acme/app/pull/7' })
+  const about = { label: 'acme/app#7', title: 'Add login', head: 'abcdef123', login: 'dev' }
+  const ready = { state: 'ready', ...about }
+  const target = { ok: true, terminalId: 'term_7', message: 'm' }
+  const answers = {
+    'inbox.replyTarget': target,
+    'inbox.pullRequest': ready,
+    'inbox.approvePullRequest': { ok: true, message: 'ok', target: { ...ready, state: 'approved' } },
+    'inbox.reply': { ok: true, message: 'Sent' }
+  }
+  const open = async (over = {}) => {
+    const v = viewWith({ snapshot: snapshot([n]), openNoteId: n.id }, { ...answers, ...over })
+    await v.actions.openReply(n)
+    v.bridge.calls.length = 0
+    return v
+  }
+  const approveButton = (v) => find(v.tree(), (x) => x.key === 'approve')
+  const line = (v) => textOf(find(v.tree(), (x) => x.key === 'pull-request') ?? '')
+
+  const v = await open()
+  assert.equal(textOf(approveButton(v)), 'PRをApprove')
+  assert.equal(approveButton(v).attrs.disabled, false)
+  assert.equal(line(v), 'Approves acme/app#7 (abcdef1) on GitHub as dev: Add login')
+  await v.actions.approve(n)
+  assert.deepEqual(v.bridge.calls, [
+    ['inbox.approvePullRequest', { id: n.id, label: 'acme/app#7', head: 'abcdef123' }],
+    ['inbox.reply', { id: n.id, text: 'approved', terminalId: 'term_7' }]
+  ])
+  assert.deepEqual([v.store.get().replyBusy, v.store.get().feedback, textOf(approveButton(v))], [false, null, 'Approve'])
+
+  const stale = { state: 'stale', ...about }
+  const refused = await open({ 'inbox.approvePullRequest': { ok: false, message: 'It changed.', target: stale } })
+  await Promise.all([refused.actions.approve(n), refused.actions.approve(n)])
+  assert.deepEqual(refused.bridge.calls.map(([name]) => name), ['inbox.approvePullRequest'], 'asked once, nothing sent')
+  assert.deepEqual([refused.store.get().feedback, refused.store.get().replyBusy], ['It changed.', false])
+  assert.deepEqual([textOf(approveButton(refused)), approveButton(refused).attrs.disabled], ['PRをApprove', true])
+  assert.match(line(refused), /commits newer than this note/)
+  await refused.actions.approve(n)
+  assert.equal(refused.bridge.calls.length, 1, 'a stale pull request is not approved')
+
+  const untold = await open({ 'inbox.reply': { ok: false, message: 'Terminal closed' } })
+  await untold.actions.approve(n)
+  assert.equal(untold.store.get().feedback, 'The pull request is approved on GitHub, but the agent was not told. Terminal closed')
+
+  const offline = await open({ 'inbox.approvePullRequest': { ok: false, message: 'No answer.', target: { state: 'unavailable', message: 'x', unanswered: true } } })
+  await offline.actions.approve(n)
+  await offline.actions.approve(n)
+  assert.deepEqual(offline.bridge.calls.map(([name]) => name), ['inbox.approvePullRequest', 'inbox.approvePullRequest'], 'pressing again tries GitHub again')
+
+  const merged = await open({ 'inbox.approvePullRequest': { ok: false, message: 'It is merged.', target: { state: 'unavailable', message: 'acme/app#7 is merged' } } })
+  await merged.actions.approve(n)
+  assert.deepEqual([textOf(approveButton(merged)), line(merged)], ['Approve', 'Approve only tells the agent: acme/app#7 is merged.'])
+
+  const alone = await open({ 'inbox.pullRequest': { state: 'unavailable', message: 'gh is not signed in' } })
+  assert.equal(textOf(approveButton(alone)), 'Approve')
+  assert.equal(line(alone), 'Approve only tells the agent: gh is not signed in.')
+  await alone.actions.approve(n)
+  assert.deepEqual(alone.bridge.calls.map(([name]) => name), ['inbox.reply'])
+
+  const checking = viewWith({ snapshot: snapshot([n]), openNoteId: n.id, replyNoteId: n.id, replyTarget: target, pullRequest: null }, answers)
+  assert.equal(approveButton(checking).attrs.disabled, true)
+  await checking.actions.approve(n)
+  assert.deepEqual(checking.bridge.calls, [])
+})
+
+test('approve: an answer about a note that is no longer open does not change the open one', { timeout: 10_000 }, async () => {
+  const a = note({ id: 'a', body: 'https://github.com/acme/app/pull/1' })
+  const b = note({ id: 'b', body: 'https://github.com/acme/app/pull/2' })
+  const pr = (label, state = 'ready') => ({ state, label, title: 't', head: 'abc', login: 'dev' })
+  let release
+  const slow = new Promise((resolve) => (release = resolve))
+  const answers = {
+    'inbox.replyTarget': { ok: true, terminalId: 'term_7', message: 'm' },
+    'inbox.reply': { ok: true, message: 'Sent' }
+  }
+  const looked = setup({ snapshot: snapshot([a, b]) }, { ...answers, 'inbox.pullRequest': ({ id }) => (id === 'a' ? slow.then(() => pr('acme/app#1')) : pr('acme/app#2')) })
+  const first = looked.actions.openReply(a)
+  await looked.actions.openReply(b)
+  release()
+  await first
+  assert.equal(looked.store.get().pullRequest.label, 'acme/app#2')
+
+  let approved
+  const slowApproval = new Promise((resolve) => (approved = resolve))
+  const pressed = setup(
+    { snapshot: snapshot([a, b]) },
+    { ...answers, 'inbox.pullRequest': ({ id }) => pr(id === 'a' ? 'acme/app#1' : 'acme/app#2'), 'inbox.approvePullRequest': () => slowApproval }
+  )
+  await pressed.actions.openReply(a)
+  const pressing = pressed.actions.approve(a)
+  await pressed.actions.openReply(b)
+  approved({ ok: true, message: 'ok', target: pr('acme/app#1', 'approved') })
+  await pressing
+  assert.deepEqual(pressed.store.get().pullRequest, pr('acme/app#2'))
+  assert.deepEqual(pressed.bridge.calls.at(-1), ['inbox.reply', { id: 'a', text: 'approved', terminalId: 'term_7' }], 'its own agent still hears')
+})
+
+test('approve: the sender chooses between the pull request, the content, and no button', { timeout: 10_000 }, async () => {
+  const link = 'https://github.com/acme/app/pull/7'
+  const target = { ok: true, terminalId: 'term_7', message: 'm' }
+  const open = async (over) => {
+    const n = note({ body: link, ...over })
+    const v = viewWith({ snapshot: snapshot([n]), openNoteId: n.id }, { 'inbox.replyTarget': target, 'inbox.reply': { ok: true, message: 'Sent' } })
+    await v.actions.openReply(n)
+    const asked = v.bridge.calls.some(([name]) => name === 'inbox.pullRequest')
+    v.bridge.calls.length = 0
+    await v.actions.approve(n)
+    const button = find(v.tree(), (x) => x.key === 'approve')
+    return { asked, label: button && textOf(button), sent: v.bridge.calls.map(([name]) => name), line: textOf(find(v.tree(), (x) => x.key === 'pull-request') ?? '') }
+  }
+  assert.deepEqual(await open({ approval: 'content' }), { asked: false, label: '内容をApprove', sent: ['inbox.reply'], line: '' })
+  assert.deepEqual(await open({ approval: 'none' }), { asked: false, label: null, sent: [], line: '' })
+  assert.deepEqual(await open({ approval: 'pr', body: 'no link' }), {
+    asked: false, label: 'Approve', sent: ['inbox.reply'], line: 'Approve only tells the agent: the note does not link to exactly one pull request.'
+  })
+})
+
+test('approve: the pull request is checked again when the sender writes, not on every update', { timeout: 10_000 }, async () => {
+  const n = note({ body: 'https://github.com/acme/app/pull/7' })
+  const { store, bridge, actions } = setup(
+    { snapshot: snapshot([n]) },
+    { 'inbox.replyTarget': { ok: true, terminalId: 'term_7', message: 'm' }, 'inbox.pullRequest': { state: 'none' } }
+  )
+  const asked = () => bridge.calls.filter(([name]) => name === 'inbox.pullRequest').length
+  await actions.openReply(n)
+  actions.received(snapshot([{ ...n, pinned: true, updatedAt: NOW }]))
+  assert.equal(asked(), 1)
+  actions.received(snapshot([{ ...n, replies: [{ id: 'r1', from: 'ai', at: NOW, text: 'Fixed' }] }]))
+  assert.equal(asked(), 2)
+  assert.equal(store.get().pullRequest, null, 'the old answer no longer holds')
+})
+
 test('bridge: replies are not sent empty, twice, to a stale note, or without a verified destination', { timeout: 10_000 }, async () => {
   const n = note()
   const target = { ok: true, terminalId: 'term_7', message: 'api · term_7 · local' }

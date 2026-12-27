@@ -1,4 +1,5 @@
 import type { NewNoteInput, NewReplyInput, NoteLevel, NoteSource } from '../protocol.ts'
+import { isApprovalKind } from '../protocol.ts'
 import { normalizeLevel } from './store.ts'
 
 export const NOTE_MARKER_PREFIX = '[[ORCA_NOTE:'
@@ -42,6 +43,7 @@ export function parseRawNoteObject(
     : undefined
 
   const levelRaw = toStringOrUndefined(obj.level) ?? toStringOrUndefined(obj.severity) ?? defaults.level
+  const approval = toStringOrUndefined(obj.approval)?.toLowerCase()
   const reopen = typeof obj.reopen === 'boolean' ? obj.reopen : defaults.reopen
   // A sender that reports a note as done is closing it, so it needs no action from the user.
   const read =
@@ -72,6 +74,7 @@ export function parseRawNoteObject(
     pinned: typeof obj.pinned === 'boolean' ? obj.pinned : defaults.pinned,
     read: read || undefined,
     reopen,
+    approval: isApprovalKind(approval) ? approval : defaults.approval,
     createdAt: toNumberOrUndefined(obj.createdAt) ?? toNumberOrUndefined(obj.ts) ?? defaults.createdAt
   }
 }

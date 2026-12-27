@@ -7,7 +7,7 @@ import type {
   NoteSource,
   NotifyThreshold
 } from '../protocol.ts'
-import { isSeen } from '../protocol.ts'
+import { isApprovalKind, isSeen, MAX_TITLE_LENGTH, UNKNOWN_TIME } from '../protocol.ts'
 import { normalizePathVariants } from './workspace-match.ts'
 import { awaitsAnswer, normalizeDroppedReplies, normalizeReplies } from './reply.ts'
 
@@ -16,7 +16,6 @@ const VALID_LEVELS = new Set<NoteLevel>(['info', 'warn', 'blocker', 'done'])
 export const REPLAYED_SOURCES = new Set<NoteSource>(['file', 'ssh', 'marker'])
 const VALID_SOURCES = new Set<NoteSource>(['http', 'file', 'ssh', 'marker', 'agent-event', 'manual'])
 
-const MAX_TITLE_LEN = 200
 const MAX_BODY_LEN = 4000
 const MAX_TAGS = 8
 const MAX_TAG_LEN = 32
@@ -112,11 +111,11 @@ export function createNoteId(now: number): string {
 }
 
 export function createNoteFromInput(input: NewNoteInput, now = Date.now()): InboxNote | null {
-  const title = cleanString(input.title, MAX_TITLE_LEN)
+  const title = cleanString(input.title, MAX_TITLE_LENGTH)
   const body = cleanString(input.body ?? '', MAX_BODY_LEN) ?? ''
   if (!title && !body) return null
 
-  const effectiveTitle = title ?? body.split('\n')[0].slice(0, MAX_TITLE_LEN)
+  const effectiveTitle = title ?? body.split('\n')[0].slice(0, MAX_TITLE_LENGTH)
   const createdAt =
     typeof input.createdAt === 'number' && Number.isFinite(input.createdAt) && input.createdAt > 0
       ? Math.floor(input.createdAt)
@@ -160,6 +159,7 @@ export function createNoteFromInput(input: NewNoteInput, now = Date.now()): Inbo
   if (filePath !== undefined) note.filePath = filePath
   const agent = cleanString(input.agent, 64)
   if (agent !== undefined) note.agent = agent
+  if (isApprovalKind(input.approval)) note.approval = input.approval
 
   return note
 }
@@ -190,6 +190,7 @@ export function deserializeNotes(raw: unknown): InboxNote[] {
         agent: typeof obj.agent === 'string' ? obj.agent : undefined,
         tags: Array.isArray(obj.tags) ? (obj.tags as string[]) : [],
         pinned: Boolean(obj.pinned),
+        approval: isApprovalKind(obj.approval) ? obj.approval : undefined,
         createdAt: typeof obj.createdAt === 'number' ? obj.createdAt : undefined
       },
       typeof obj.updatedAt === 'number' ? obj.updatedAt : Date.now()
@@ -202,6 +203,7 @@ export function deserializeNotes(raw: unknown): InboxNote[] {
     if (typeof obj.lastSentAt === 'number' && Number.isFinite(obj.lastSentAt) && obj.lastSentAt > 0) {
       created.lastSentAt = Math.floor(obj.lastSentAt)
     }
+    if (typeof obj.saidAt === 'number' && Number.isFinite(obj.saidAt) && obj.saidAt > 0) created.saidAt = obj.saidAt
     const replies = normalizeReplies(obj.replies)
     if (replies.length > 0) created.replies = replies
     const dropped = normalizeDroppedReplies(obj.droppedReplies, obj.droppedReplyIds)
@@ -308,6 +310,8 @@ export function upsertNote(
     polled && typeof input.createdAt === 'number' && Number.isFinite(input.createdAt) && input.createdAt > 0
       ? Math.floor(input.createdAt)
       : undefined
+  if (polled && sentAt === undefined) candidate.saidAt = UNKNOWN_TIME
+  else if (candidate.createdAt > now) candidate.saidAt = now
   const senderRead = input.read === true && !reopenRequested
   if (senderRead) {
     candidate.read = true
@@ -360,8 +364,10 @@ export function upsertNote(
       !unordered &&
       (candidate.terminalId === undefined ? prev.terminalId === undefined : newTerminal || candidate.terminalId === prev.terminalId)
     const placeChanged = takesPlace && PLACE_FIELDS.some((key) => candidate[key] !== undefined && candidate[key] !== prev[key])
+    const approvalChanged =
+      candidate.approval !== undefined && candidate.approval !== prev.approval && !replayed && (!polled || sentAt !== undefined || !sameText)
     const withDestination = (note: InboxNote): InboxNote => {
-      const next = { ...note }
+      const next = { ...note, ...(approvalChanged ? { approval: candidate.approval } : {}) }
       if (takesPlace) {
         for (const key of PLACE_FIELDS) {
           if (candidate[key] !== undefined) next[key] = candidate[key]
@@ -383,6 +389,7 @@ export function upsertNote(
       !sameText ||
       prev.level !== candidate.level ||
       placeChanged ||
+      approvalChanged ||
       newTerminal ||
       (candidate.filePath !== undefined && prev.filePath !== candidate.filePath)
 
@@ -400,7 +407,7 @@ export function upsertNote(
     // If the user already read this note and only metadata/minor text arrived without reopen, keep it
     // read; a reply still goes to the terminal (and its place) the sender's line now names.
     if (prev.read && sameText && !reopen) {
-      if (!newTerminal && !placeChanged) return unchanged('suppressed_read')
+      if (!newTerminal && !placeChanged && !approvalChanged) return unchanged('suppressed_read')
       const next = replaceAt(existing, matchIdx, withDestination({ ...prev, ...(lastSentAt !== undefined ? { lastSentAt } : {}), updatedAt: now }))
       return { notes: next, added: null, updated: true, outcome: 'suppressed_read', existingId: prev.id }
     }
@@ -425,6 +432,7 @@ export function upsertNote(
     if (applySenderRead && !prev.read && (saysMore || !isSeen(prev))) merged.unseen = 'note'
     else if (!merged.read && merged.unseen === 'note') delete merged.unseen
     if (lastSentAt !== undefined) merged.lastSentAt = lastSentAt
+    if ((saysMore || reopen) && !readAgain) merged.saidAt = Math.min(candidate.createdAt, now)
     if (candidate.dedupeKey !== undefined) merged.dedupeKey = candidate.dedupeKey
     if (candidate.filePath !== undefined) merged.filePath = candidate.filePath
     if (candidate.agent !== undefined) merged.agent = candidate.agent
