@@ -94,7 +94,7 @@ function mergeNote(a: InboxNote, b: InboxNote): InboxNote {
   const openedAt = Math.max(older.openedAt ?? 0, newer.openedAt ?? 0)
   if (openedAt > 0) merged.openedAt = openedAt
   // The same version, neither opened nor marked: an older version of the plugin lost the mark.
-  if (openedAt <= newer.updatedAt && older.unseen === (newer.read ? 'note' : 'reply')) merged.unseen = older.unseen
+  if (openedAt <= newer.updatedAt && older.unseen && older.read === newer.read) merged.unseen = older.unseen
   return merged
 }
 

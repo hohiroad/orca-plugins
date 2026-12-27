@@ -10,6 +10,7 @@ import { promisify } from 'node:util'
 
 import {
   clearArchivedNotes,
+  closeDoneNotes,
   computeCounts,
   deleteNote,
   deserializeNotes,
@@ -3336,4 +3337,36 @@ test('sync: an older version of the plugin on a peer does not drop what the send
   assert.deepEqual([changed({}), changed({ saidAt: 1500 })], [false, true])
   const { approval: _none, ...unsaid } = note
   assert.equal(mergePeerState({ notes: [unsaid], deleted: {} }, { notes: [note], deleted: {} }, 50, 3000).changed, true)
+})
+
+test('close done: closing many at once does not count as looking at them', { timeout: 10_000 }, () => {
+  const done = (id, over) => plainNote({ id, title: id, level: 'done', ...over })
+  const answered = applyAiReply([done('answered')], { id: 'r', noteId: 'answered', text: 'A', at: 1000 }, 1000).notes[0]
+  const before = [answered, done('new'), done('seen', { openedAt: 2000 }), done('left'), done('archived', { archived: true }), plainNote({ id: 'warn', title: 'warn' })]
+  const after = closeDoneNotes(before, ['answered', 'new', 'seen', 'archived', 'warn'], 5000)
+  const state = Object.fromEntries(after.map((n) => [n.id, [n.read, n.unseen, isSeen(n)]]))
+  assert.deepEqual(state, {
+    answered: [true, 'reply', false],
+    new: [true, 'note', false],
+    seen: [true, undefined, true],
+    left: [false, undefined, false],
+    archived: [false, undefined, false],
+    warn: [false, undefined, false]
+  })
+  assert.equal(computeCounts(after).unreadCount, computeCounts(before).unreadCount - 2)
+
+  const closed = after.find((n) => n.id === 'answered')
+  assert.equal(deserializeNotes(JSON.parse(JSON.stringify([closed])))[0].unseen, 'reply', 'kept after a restart')
+  const [opened] = markNoteOpened([closed], { id: 'answered', seenUpdatedAt: closed.updatedAt, seenAnswerIds: ['r'] }, 6000)
+  assert.deepEqual([opened.read, opened.unseen, isSeen(opened)], [true, undefined, true])
+
+  const merge = (local, remote) => mergePeerState({ notes: [local], deleted: {} }, { notes: [remote], deleted: {} }, 50, 7000).notes[0]
+  for (const n of [merge(answered, closed), merge(closed, answered)]) assert.deepEqual([n.read, n.unseen], [true, 'reply'])
+  const { unseen: _lost, ...fromOldPeer } = closed
+  assert.equal(merge(fromOldPeer, closed).unseen, 'reply')
+
+  const sent = upsertNote([closed], { source: 'http', id: 'answered', title: 'answered', body: closed.body, level: 'done', read: true }, 50, 8000).notes[0]
+  assert.deepEqual([sent.read, sent.unseen], [true, 'reply'], 'its sender closing it again')
+  const again = applyAiReply([closed], { id: 'r2', noteId: 'answered', text: 'B', at: 9000 }, 9000).notes[0]
+  assert.deepEqual([again.read, again.unseen], [false, 'reply'], 'another answer opens it')
 })

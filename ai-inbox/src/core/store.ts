@@ -198,7 +198,7 @@ export function deserializeNotes(raw: unknown): InboxNote[] {
     if (!created) continue
     created.read = Boolean(obj.read)
     created.archived = Boolean(obj.archived)
-    if (obj.unseen === (created.read ? 'note' : 'reply')) created.unseen = obj.unseen as InboxNote['unseen']
+    if (obj.unseen === 'reply' || (obj.unseen === 'note' && created.read)) created.unseen = obj.unseen
     if (typeof obj.openedAt === 'number' && Number.isFinite(obj.openedAt) && obj.openedAt > 0) created.openedAt = obj.openedAt
     if (typeof obj.lastSentAt === 'number' && Number.isFinite(obj.lastSentAt) && obj.lastSentAt > 0) {
       created.lastSentAt = Math.floor(obj.lastSentAt)
@@ -581,6 +581,16 @@ export function markAllNotesSeen(
       if (n.archived || isSeen(n)) return n
       if (hostId && n.hostId !== hostId) return n
       return asOpened(n, now)
+    })
+  )
+}
+
+export function closeDoneNotes(notes: readonly InboxNote[], ids: readonly string[], now = Date.now()): InboxNote[] {
+  return sortNotes(
+    notes.map((n) => {
+      if (!ids.includes(n.id) || n.level !== 'done' || n.read || n.archived) return n
+      const closed = { ...n, read: true, updatedAt: now }
+      return isSeen(n) ? asOpened(closed, now) : { ...closed, unseen: n.unseen ?? 'note' }
     })
   )
 }

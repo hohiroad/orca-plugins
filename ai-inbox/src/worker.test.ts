@@ -134,6 +134,10 @@ test('adds manual note, marks read, and archives cleanly', async () => {
   assert.equal(afterArchive.notes[0].archived, true)
   const [restored] = ((await worker.request('inbox.setArchived', { id, archived: false })) as InboxSnapshot).notes
   assert.deepEqual([restored.archived, restored.read], [false, false], 'back in Open')
+
+  const added = (await worker.request('inbox.add', { title: 'Deployed', level: 'done', reopen: true })) as InboxSnapshot
+  const { notes: closed } = (await worker.request('inbox.closeDone', { ids: added.notes.map((n) => n.id) })) as InboxSnapshot
+  assert.deepEqual(closed.map((n) => [n.title, n.read, n.unseen]), [['Remember to rotate token', false, undefined], ['Deployed', true, 'note']])
   assert.deepEqual(worker.refusals, [])
 })
 

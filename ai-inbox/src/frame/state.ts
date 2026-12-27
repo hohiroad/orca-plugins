@@ -131,6 +131,10 @@ export function isOpen(state: Partial<Pick<PanelState, 'keptWhileReadingId'>>, n
   return !note.archived && (!note.read || state.keptWhileReadingId === note.id)
 }
 
+export function openDoneNotes(state: ListState): InboxNote[] {
+  return state.tab === 'open' ? visibleNotes(state).filter((n) => n.level === 'done' && !n.read) : []
+}
+
 /** The notes the current tab, host and search show, in the order the worker sent them. */
 export function visibleNotes(state: ListState): InboxNote[] {
   const q = state.search.trim().toLowerCase()

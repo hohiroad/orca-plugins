@@ -24,6 +24,7 @@ import {
 import { isSeen } from './protocol.ts'
 import {
   clearArchivedNotes,
+  closeDoneNotes,
   computeCounts,
   deleteNote,
   deserializeNotes,
@@ -961,6 +962,13 @@ export default function activate(orca: OrcaWorkerApi): void {
     await readyPromise
     const hostId = (input as { hostId?: string } | undefined)?.hostId
     notes = markAllNotesSeen(notes, hostId)
+    return persistAndBroadcast()
+  })
+
+  orca.panels.handle('inbox.closeDone', async (input) => {
+    await readyPromise
+    const { ids } = input as { ids: string[] }
+    notes = closeDoneNotes(notes, ids)
     return persistAndBroadcast()
   })
 

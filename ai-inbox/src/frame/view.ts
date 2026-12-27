@@ -10,6 +10,7 @@ import {
   canReply,
   isApproved,
   isOpen,
+  openDoneNotes,
   offersApprove,
   takesApproval,
   emptyText,
@@ -533,6 +534,7 @@ function renderStatus(state: PanelState, actions: Actions): VElement {
 export function view(state: PanelState, actions: Actions): VElement {
   const snap = state.snapshot
   const notes = visibleNotes(state)
+  const done = openDoneNotes(state)
   const empty = emptyText(state.tab)
   const syncIssue = snap.status.httpError ?? snap.status.lastError
 
@@ -620,6 +622,16 @@ export function view(state: PanelState, actions: Actions): VElement {
             { class: ['list', notes.some((n) => n.id === state.openNoteId) && 'has-open'], attrs: { role: 'tabpanel' } },
             state.tab === 'archived' && notes.length > 0
               ? h('div', { class: 'row end' }, button('Clear Archived', () => void actions.clearArchived(), { class: 'danger small' }))
+              : null,
+            done.length > 0
+              ? h(
+                  'div',
+                  { key: 'close-done', class: 'row end' },
+                  button(`Done を閉じる（${done.length}）`, () => void actions.closeDone(), {
+                    class: 'small',
+                    title: 'Close the Done notes in this list; those you have not looked at stay marked in All'
+                  })
+                )
               : null,
             notes.length === 0
               ? h('div', { key: 'empty', class: 'empty' }, h('strong', null, empty.title), h('div', { class: 'muted small' }, empty.description))

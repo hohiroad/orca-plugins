@@ -86,7 +86,8 @@ export interface InboxNote {
   read: boolean
   /**
    * `note`: closed only because its sender said so (done, or sent with `read`), not by the person.
-   * `reply`: open, with an agent's answer the person has not seen. Absent otherwise.
+   * `reply`: an agent's answer the person has not seen, on an open note or one closed with **Done を閉じる**.
+   * Absent otherwise.
    */
   unseen?: 'note' | 'reply'
   /**
@@ -332,6 +333,7 @@ declare module 'orca' {
     'inbox.setArchived': { input: { id: string; archived: boolean }; output: InboxSnapshot }
     'inbox.delete': { input: { id: string }; output: InboxSnapshot }
     'inbox.markAllRead': { input?: { hostId?: string }; output: InboxSnapshot }
+    'inbox.closeDone': { input: { ids: string[] }; output: InboxSnapshot }
     'inbox.clearArchived': { input?: {}; output: InboxSnapshot }
     'inbox.jump': {
       input: { id: string; openFile?: boolean }
