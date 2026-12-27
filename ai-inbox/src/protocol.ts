@@ -14,6 +14,7 @@ export function isApprovalKind(value: unknown): value is ApprovalKind {
 
 export type NotifyThreshold = 'none' | 'blocker' | 'warn' | 'all'
 
+export const UNKNOWN_TIME = 1
 export const MAX_TITLE_LENGTH = 200
 export const MAX_REPLY_LENGTH = 2000
 /** AI replies carry Markdown like a note body, so they share the body's limit. */
@@ -101,7 +102,7 @@ export interface InboxNote {
   lastSentAt?: number
   /**
    * When the sender last wrote something new here, by its clock but not later than this machine
-   * received it. Absent until that differs from `createdAt`.
+   * received it; `UNKNOWN_TIME` when a line read from a file does not say. Absent while `createdAt` holds.
    */
   saidAt?: number
   approval?: ApprovalKind

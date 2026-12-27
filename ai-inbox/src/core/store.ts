@@ -7,7 +7,7 @@ import type {
   NoteSource,
   NotifyThreshold
 } from '../protocol.ts'
-import { isApprovalKind, isSeen, MAX_TITLE_LENGTH } from '../protocol.ts'
+import { isApprovalKind, isSeen, MAX_TITLE_LENGTH, UNKNOWN_TIME } from '../protocol.ts'
 import { normalizePathVariants } from './workspace-match.ts'
 import { awaitsAnswer, normalizeDroppedReplies, normalizeReplies } from './reply.ts'
 
@@ -301,7 +301,6 @@ export function upsertNote(
     return { notes: [...existing], added: null, updated: false, outcome: 'invalid' }
   }
 
-  if (candidate.createdAt > now) candidate.saidAt = now
   const reopenRequested = Boolean(input.reopen)
   // File, SSH and marker sources read the same lines again on every poll; only their send times are
   // recorded and compared (sender clock against sender clock, never this machine's clock). HTTP
@@ -311,6 +310,8 @@ export function upsertNote(
     polled && typeof input.createdAt === 'number' && Number.isFinite(input.createdAt) && input.createdAt > 0
       ? Math.floor(input.createdAt)
       : undefined
+  if (polled && sentAt === undefined) candidate.saidAt = UNKNOWN_TIME
+  else if (candidate.createdAt > now) candidate.saidAt = now
   const senderRead = input.read === true && !reopenRequested
   if (senderRead) {
     candidate.read = true

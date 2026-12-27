@@ -3200,7 +3200,8 @@ test('pull request: only a single one linked by the sender is found', { timeout:
   assert.equal(find('https://github.com/acme/app/pull/7 https://github.com/acme/app/pull/8'), null)
   assert.equal(find('https://github.com/acme/app/issues/7 https://notgithub.com/acme/app/pull/7 #7'), null)
   assert.equal(find('https://example.com/github.com/acme/app/pull/7 https://example.com/?u=https://github.com/acme/app/pull/7'), null)
-  assert.deepEqual(find('PR:https://github.com/acme/app.web/pull/7。'), seven)
+  assert.equal(find('https://example.com/#github.com/acme/app/pull/7 example.com/github.com/acme/app/pull/7'), null)
+  for (const before of ['PR:', 'PR=', '(', '見て', 'https://example.com/a、']) assert.deepEqual(find(`${before}https://github.com/acme/app.web/pull/7。`), seven, before)
   const reply = (from) => [{ id: 'r', from, at: 1, text: 'https://github.com/acme/app.web/pull/7' }]
   assert.deepEqual(find('', reply('ai')), seven)
   assert.equal(find('', reply('user')), null)
@@ -3217,7 +3218,8 @@ test('pull request: a text cut to fit never names another one, nor hides a secon
   const long = `${link} ${'x'.repeat(4000)} https://github.com/acme/app/pull/8`
   assert.equal(findOnlyPullRequest(kept({ body: long })), null)
   assert.equal(findOnlyPullRequest(kept({ body: long, approval: 'pr' })).number, 1234)
-  const line = `Please look at this: ${'x'.repeat(65)} ${link}`
+  const line = `${'x'.repeat(120 - link.length + 1)} ${link}`
+  assert.match(line.slice(0, 120), /pull\/12$/)
   assert.equal(findOnlyPullRequest(kept({ title: line.slice(0, 120), body: line })).number, 1234, 'a title cut from the body')
 })
 
@@ -3249,7 +3251,7 @@ test('pull request: ready, stale, approved or not approvable, by what GitHub say
   assert.equal(judge({ committed: 'not a date' }).target.state, 'stale')
   const approvedAt = (oid) => judge({ viewerLatestReview: { state: 'APPROVED', commit: { oid } } }).target.state
   assert.deepEqual([approvedAt('abc'), approvedAt('old')], ['approved', 'ready'])
-  for (const [pr, why] of [[{ state: 'MERGED' }, /is merged/], [{ viewerDidAuthor: true }, /your own/], [{ commits: { nodes: [] } }, /did not say when/]]) {
+  for (const [pr, why] of [[{ state: 'MERGED' }, /is merged/], [{ viewerDidAuthor: true }, /your own/], [{ commits: { nodes: [] } }, /did not say when/], [{ headRefOid: 'newer' }, /did not say when/]]) {
     const { target, id } = judge(pr)
     assert.equal(target.state, 'unavailable')
     assert.match(target.message, why)
@@ -3277,6 +3279,11 @@ test('pull request: the sender last wrote when it sent, updated, or answered; wh
   assert.equal(senderLastSaidAt(answer({ source: 'file' }, 9000)), 3000, 'a line without a time does not say when it was written')
 
   assert.equal(senderLastSaidAt(send([], { createdAt: 5000 }, 1000)[0]), 1000, 'a sender whose clock runs fast')
+  assert.equal(senderLastSaidAt(send(first, { reopen: true }, 4000)[0]), 4000, 'sent again to be looked at again')
+  const untimed = send([], { source: 'file', createdAt: undefined }, 5000)
+  assert.equal(senderLastSaidAt(untimed[0]) < 5000, true, 'a line without a time may be older than when it was read')
+  assert.equal(senderLastSaidAt(send(line, { source: 'file', createdAt: undefined, body: 'two' }, 8000)[0]), 1000)
+  assert.equal(senderLastSaidAt(send(updated, { source: 'file', createdAt: undefined, body: 'three' }, 8000)[0]), 3000)
   assert.equal(senderLastSaidAt(send([], { source: 'file', createdAt: 5000 }, 1000)[0]), 1000)
   assert.equal(senderLastSaidAt(send(first, { body: 'two', createdAt: 9000 }, 3000)[0]), 3000)
   assert.equal(senderLastSaidAt(answer({ source: 'http', at: 6000 }, 5000)), 5000)
@@ -3284,7 +3291,7 @@ test('pull request: the sender last wrote when it sent, updated, or answered; wh
 
 test('approval: the sender says what Approve is for, and an old line never changes it back', { timeout: 10_000 }, () => {
   const parse = (approval) => parseRawNoteObject({ title: 'T', approval }, { source: 'http' }).approval
-  assert.deepEqual(['pr', 'content', 'none', 'maybe', 1].map(parse), ['pr', 'content', 'none', undefined, undefined])
+  assert.deepEqual(['pr', 'content', 'None', 'maybe', 1].map(parse), ['pr', 'content', 'none', undefined, undefined])
 
   const body = 'https://github.com/acme/app/pull/7'
   const send = (notes, over, now) => upsertNote(notes, { dedupeKey: 'k', title: 'T', body, source: 'http', ...over }, 50, now).notes
@@ -3319,5 +3326,9 @@ test('sync: an older version of the plugin on a peer does not drop what the send
   const merged = merge(note, fromOldPeer)
   assert.deepEqual([merged.pinned, merged.approval, merged.saidAt], [true, 'none', 1000])
   assert.equal(merge(note, { ...note, approval: 'pr', updatedAt: 2000 }).approval, 'pr')
-  assert.equal(merge(note, { ...fromOldPeer, body: 'other' }).saidAt, undefined, 'not the time of another text')
+  assert.equal(merge(note, { ...fromOldPeer, body: 'other' }).saidAt, 1000, 'not later than what is known')
+  const changed = (over) => mergePeerState({ notes: [note], deleted: {} }, { notes: [{ ...note, ...over }], deleted: {} }, 50, 3000).changed
+  assert.deepEqual([changed({}), changed({ saidAt: 1500 })], [false, true])
+  const { approval: _none, ...unsaid } = note
+  assert.equal(mergePeerState({ notes: [unsaid], deleted: {} }, { notes: [note], deleted: {} }, 50, 3000).changed, true)
 })

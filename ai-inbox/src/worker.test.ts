@@ -2358,17 +2358,25 @@ test('approves the linked pull request through gh, only at the commit shown and 
     const sent = (await mutations()).length
     await github('abc', old, {}, { viewerLatestReview: { state: 'APPROVED', commit: { oid: 'abc' } } })
     assert.equal((await approve('abc')).ok, true)
+    assert.equal((await approve('old')).ok, false, 'approved at another commit than the one shown')
+    assert.equal((await approve('abc', 'acme/app#8')).ok, false)
     assert.equal((await mutations()).length, sent, 'already approved')
 
     await fs.writeFile(path.join(dir, 'answer.json'), JSON.stringify({ exit: 4 }))
     assert.equal((await approve('abc')).message, 'Nothing was approved or sent: gh is not signed in (run gh auth login).')
     assert.deepEqual(await look(), { state: 'unavailable', message: 'gh is not signed in (run gh auth login)' })
 
-    await worker.deactivate()
-    worker = await mountWorker(main, { host: mockHost({ settings: { ...REPLY_SETTINGS, approvePullRequests: false }, results }) })
-    const before = (await calls()).length
-    assert.deepEqual(await look(await add('https://github.com/acme/app/pull/7')), { state: 'none' })
-    assert.equal((await calls()).length, before, 'turned off in settings')
+    await github('abc', old)
+    for (const off of [{ approvePullRequests: false }, { replyEnabled: false }]) {
+      await worker.deactivate()
+      worker = await mountWorker(main, { host: mockHost({ settings: { ...REPLY_SETTINGS, ...off }, results }) })
+      const before = (await calls()).length
+      const noteId = await add('https://github.com/acme/app/pull/7')
+      assert.deepEqual(await look(noteId), { state: 'none' })
+      const res = (await worker.request('inbox.approvePullRequest', { id: noteId, label: 'acme/app#7', head: 'abc' })) as ApprovePullRequestResult
+      assert.equal(res.ok, false)
+      assert.equal((await calls()).length, before, `turned off: ${Object.keys(off)}`)
+    }
   } finally {
     for (const [name, value] of Object.entries(saved)) {
       if (value === undefined) delete process.env[name]

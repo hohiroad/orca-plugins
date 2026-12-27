@@ -6,7 +6,8 @@ export interface PullRequestRef {
   number: number
 }
 
-const PULL_REQUEST_LINK = /(?<![\w.\-/=?&%@+])(?:https?:\/\/)?(?:www\.)?github\.com\/([a-z\d][a-z\d-]*)\/([\w.-]+)\/pull\/(\d{1,9})(?![\d…])/gi
+const OTHER_SITE_LINK = /https?:\/\/(?!(?:www\.)?github\.com\/)[^\s<>()[\]"'、。）」]+/gi
+const PULL_REQUEST_LINK = /(?<![\w.\-/@])(?:https?:\/\/)?(?:www\.)?github\.com\/([a-z\d][a-z\d-]*)\/([\w.-]+)\/pull\/(\d{1,9})(?![\d…])/gi
 /** GitHub notices a push a few seconds after it, when the note may already have been sent. */
 const PUSH_NOTICE_MS = 60_000
 
@@ -18,7 +19,7 @@ export function findOnlyPullRequest(note: Pick<InboxNote, 'title' | 'body' | 're
   const mayHaveLostLinks = [note.title.length >= MAX_TITLE_LENGTH && note.title, ...texts.filter((t) => t.length >= MAX_AI_REPLY_LENGTH)].some((t) => t && t.endsWith('…'))
   if (mayHaveLostLinks && note.approval !== 'pr') return null
   const found = new Map<string, PullRequestRef>()
-  for (const match of texts.join('\n').matchAll(PULL_REQUEST_LINK)) {
+  for (const match of texts.join('\n').replace(OTHER_SITE_LINK, ' ').matchAll(PULL_REQUEST_LINK)) {
     const ref = { owner: match[1], repo: match[2], number: Number(match[3]) }
     found.set(pullRequestLabel(ref).toLowerCase(), ref)
   }
