@@ -5,7 +5,7 @@
  */
 import { isSeen, type InboxNote, type ApprovePullRequestResult, type InboxSnapshot, type NoteLevel, type PullRequestTarget, type ReplyChoice, type ReplyTarget } from '../protocol.ts'
 import { isSafeHref } from './vdom.ts'
-import { APPROVAL, canReply, isApproved, isOpen, offersApprove, pullRequestKey, visibleNotes, type PanelState, type Store, type Tab } from './state.ts'
+import { APPROVAL, canReply, isApproved, isOpen, offersApprove, openDoneNotes, pullRequestKey, visibleNotes, type PanelState, type Store, type Tab } from './state.ts'
 
 export interface Bridge {
   request(name: string, input?: unknown): Promise<unknown>
@@ -47,6 +47,7 @@ export interface Actions {
   setArchived(note: InboxNote, archived: boolean): Promise<void>
   remove(note: InboxNote): Promise<void>
   markAllRead(): Promise<void>
+  closeDone(): Promise<void>
   clearArchived(): Promise<void>
   toggleStatus(): void
   openLink(url: string): Promise<void>
@@ -353,6 +354,12 @@ export function createActions(bridge: Bridge, store: Store): Actions {
     setArchived: (note, archived) => run('inbox.setArchived', { id: note.id, archived }),
     remove: (note) => run('inbox.delete', { id: note.id }),
     markAllRead: () => run('inbox.markAllRead', {}),
+    closeDone() {
+      const ids = openDoneNotes(get()).map((n) => n.id)
+      const { openNoteId } = get()
+      if (openNoteId && ids.includes(openNoteId)) set({ keptWhileReadingId: openNoteId })
+      return run('inbox.closeDone', { ids })
+    },
     clearArchived: () => run('inbox.clearArchived', {}),
     toggleStatus() {
       set({ statusOpen: !get().statusOpen })

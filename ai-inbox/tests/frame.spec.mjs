@@ -574,6 +574,7 @@ test('bridge: each action sends the request and payload the worker handles', { t
     'inbox.setArchived': snap,
     'inbox.delete': snap,
     'inbox.markAllRead': snap,
+    'inbox.closeDone': snap,
     'inbox.clearArchived': snap,
     'inbox.jump': { ok: true, message: 'ok' },
     'inbox.copy': { ok: true, message: 'Copied' },
@@ -1709,6 +1710,40 @@ test('open: an answer that comes while a tab or a search hides the open note sta
   }
 })
 
+test('close done: closes the done notes the Open list shows, and is offered only there', { timeout: 10_000 }, async () => {
+  const notes = [
+    note({ id: 'a', level: 'done', unseen: 'reply' }),
+    note({ id: 'b', level: 'done', hostLabel: 'other', title: 'Nightly build' }),
+    note({ id: 'c', level: 'warn' }),
+    note({ id: 'd', level: 'done', read: true })
+  ]
+  const label = (over) => {
+    const b = find(viewWith({ snapshot: snapshot(notes), tab: 'open', ...over }).tree(), (x) => x.tag === 'button' && /^Done を閉じる/.test(textOf(x)))
+    return b && textOf(b)
+  }
+  assert.equal(label({}), 'Done を閉じる（2）')
+  assert.equal(label({ hostFilter: 'other' }), 'Done を閉じる（1）')
+  assert.equal(label({ search: 'nightly' }), 'Done を閉じる（1）')
+  assert.equal(label({ keptWhileReadingId: 'd' }), 'Done を閉じる（2）', 'one closed already, still being read')
+  assert.equal(label({ snapshot: snapshot([notes[2], notes[3]]) }), null)
+  for (const tab of ['all', 'pinned', 'archived']) assert.equal(label({ tab }), null, tab)
+
+  const v = viewWith({ snapshot: snapshot(notes), tab: 'open' })
+  find(v.tree(), byText('Done を閉じる（2）')).on.click()
+  assert.deepEqual(v.calls, [['closeDone']])
+
+  const { actions, bridge } = setup({ snapshot: snapshot(notes), tab: 'open' }, { 'inbox.closeDone': snapshot([]) })
+  await actions.closeDone()
+  assert.deepEqual(bridge.calls, [['inbox.closeDone', { ids: ['a', 'b'] }]])
+  const reading = setup({ snapshot: snapshot(notes), tab: 'open', openNoteId: 'a', replyNoteId: 'a', replyDraft: 'half' }, { 'inbox.closeDone': snapshot(notes.map((n) => (n.level === 'done' ? { ...n, read: true } : n))) })
+  await reading.actions.closeDone()
+  assert.deepEqual(visibleNotes(reading.store.get()).map((n) => n.id), ['a', 'c'], 'the one being read stays')
+  assert.equal(reading.store.get().replyDraft, 'half')
+  const searched = setup({ snapshot: snapshot(notes), tab: 'open', search: 'nightly' }, { 'inbox.closeDone': snapshot([]) })
+  await searched.actions.closeDone()
+  assert.deepEqual(searched.bridge.calls, [['inbox.closeDone', { ids: ['b'] }]])
+})
+
 test('view: unread, a new answer and a never opened done note each look different; a seen note has no mark', { timeout: 10_000 }, () => {
   const row = (over) => find(viewWith({ snapshot: snapshot([note(over)]), tab: 'all' }).tree(), (x) => x.tag === 'article')
   const marks = (over) => {
@@ -1719,6 +1754,7 @@ test('view: unread, a new answer and a never opened done note each look differen
   assert.deepEqual(marks({}), [true, 'dot', true])
   assert.deepEqual(marks({ unseen: 'reply' }), [true, 'new-reply', true])
   assert.deepEqual(marks({ level: 'done', read: true, unseen: 'note' }), [true, 'dot hollow', false])
+  assert.deepEqual(marks({ level: 'done', read: true, unseen: 'reply' }), [true, 'new-reply', false])
   assert.deepEqual(marks({ read: true }), [false, undefined, false])
   const archived = find(viewWith({ snapshot: snapshot([note({ archived: true, read: true, unseen: 'note' })]), tab: 'archived' }).tree(), (x) => x.tag === 'article')
   assert.equal(find(archived, (x) => /^dot/.test(x.attrs.class ?? '')), null)
