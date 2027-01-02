@@ -69,9 +69,15 @@ const LABELS_PER_QUERY = 50
 
 export async function lookUpLabels(refs: readonly PullRequestRef[]): Promise<Map<string, string[]>> {
   const found = new Map<string, string[]>()
+  let failure: unknown
   for (let i = 0; i < refs.length; i += LABELS_PER_QUERY) {
     const some = refs.slice(i, i + LABELS_PER_QUERY)
-    for (const [key, names] of readLabelsAnswer(await graphql(labelsQuery(some), [], { partial: true }), some)) found.set(key, names)
+    try {
+      for (const [key, names] of readLabelsAnswer(await graphql(labelsQuery(some), [], { partial: true }), some)) found.set(key, names)
+    } catch (err) {
+      failure = err
+    }
   }
+  if (failure && found.size === 0) throw failure
   return found
 }

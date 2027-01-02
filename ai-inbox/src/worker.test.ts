@@ -6,7 +6,7 @@ import path from 'node:path'
 import { mock } from 'node:test'
 import { afterEach, assert, mockHost, mountWorker, test, type TestWorker } from 'orca/testing'
 import * as main from './worker.ts'
-import { lookUpLabels } from './ingestors/github-cli.ts'
+import { approvePullRequest, lookUpLabels } from './ingestors/github-cli.ts'
 import { isSeen, STORAGE_KEY_NOTES, type ApprovePullRequestResult, type InboxSnapshot, type JumpResult, type PullRequestTarget, type ReplyResult, type ReplyTarget } from './protocol.ts'
 
 let worker: TestWorker | undefined
@@ -2451,35 +2451,35 @@ test('labels: read from GitHub once per pull request, again for an open note lat
     assert.deepEqual(await askedAfter(() => add(8)), [8], 'not asked again while fresh')
 
     let later = 6 * 60_000
-    Date.now = () => realNow() + later
     await github({ data: { p0: null, p1: null } })
+    Date.now = () => realNow() + later
     await until(async () => (await sync(), await calls()) === 3, 'asked again')
     await new Promise((r) => setTimeout(r, 100))
     assert.deepEqual((await shown())[id], ['UI'], 'kept when GitHub leaves it out')
 
-    later *= 2
     await github({ ...labelled('backend', 'web'), exit: 1 })
+    later *= 2
     await until(async () => (await sync(), await calls()) === 4, 'asked again')
     await new Promise((r) => setTimeout(r, 100))
     assert.deepEqual((await shown())[id], ['UI'], 'kept')
 
-    later *= 2
     await github(labelled('backend', 'web'))
+    later *= 2
     await until(async () => (await sync(), await shown())[id]?.join() === 'UI,API', 'the new label')
 
-    later *= 2
-    assert.deepEqual(await askedAfter(() => worker!.request('inbox.setRead', { id, read: true })), [8], 'a closed note is not asked about again')
+    await worker!.request('inbox.setRead', { id, read: true })
+    assert.deepEqual(await askedAfter(async () => ((later *= 2), await sync())), [8], 'a closed note is not asked about again')
 
     await worker!.request('inbox.setArchived', { id, archived: true })
     await worker!.request('inbox.setRead', { id, read: false })
-    later *= 2
     await github({ data: { p0: null, p1: null } })
+    assert.deepEqual(await askedAfter(async () => ((later *= 2), await sync())), [8], 'nor an archived one')
     let unanswered = ''
-    assert.deepEqual(await askedAfter(async () => (unanswered = await add(9))), [9, 8], 'nor an archived one')
+    assert.deepEqual(await askedAfter(async () => (unanswered = await add(9))), [9])
     await worker!.request('inbox.setRead', { id: unanswered, read: true })
     await new Promise((r) => setTimeout(r, 200))
-    later *= 2
     await github(labelled('web'))
+    later *= 2
     await until(async () => (await sync(), await shown())[unanswered]?.join() === 'UI', 'a closed note without an answer yet is asked about again')
   } finally {
     Date.now = realNow
@@ -2500,22 +2500,30 @@ test('labels: notes from before the worker started get theirs too, closed and ar
     await fs.writeFile(process.env.GH_PATH, FAKE_GH, { mode: 0o755 })
     const labelled = { pullRequest: { labels: { nodes: [{ name: 'web' }] } } }
     await fs.writeFile(path.join(dir, 'answer.json'), JSON.stringify({ data: { p0: labelled, p1: labelled, p2: labelled } }))
+    const inboxFile = path.join(dir, 'inbox.jsonl')
+    await fs.writeFile(inboxFile, `${JSON.stringify({ id: 'from-file', title: 'No link' })}\n`)
     const stored = (id: string, pr: number, over: object) => ({
       id, title: id, body: `https://github.com/acme/app/pull/${pr}`, level: 'review', read: false, archived: false, pinned: false, source: 'http', createdAt: 1_000, ...over
     })
-    worker = await mountWorker(main, {
-      host: mockHost({
-        settings: { ...REPLY_SETTINGS, pullRequestLabels: 'web=UI' },
-        storage: { [STORAGE_KEY_NOTES]: [stored('open', 1, {}), stored('closed', 2, { read: true }), stored('archived', 3, { read: true, archived: true })] },
-        results: { 'workspace.list': { workspaces: [], truncated: false }, 'statusBar.update': { ok: true } }
-      })
+    const host = mockHost({
+      settings: { ...REPLY_SETTINGS, localInboxFile: inboxFile, pullRequestLabels: 'web=UI' },
+      storage: { [STORAGE_KEY_NOTES]: [stored('open', 1, {}), stored('closed', 2, { read: true }), stored('archived', 3, { read: true, archived: true })] },
+      results: { 'workspace.list': { workspaces: [], truncated: false }, 'statusBar.update': { ok: true } }
     })
+    worker = await mountWorker(main, { host })
     let byNote: Record<string, string[]> = {}
     for (let i = 0; i < 200 && Object.keys(byNote).length < 3; i++) {
       await new Promise((r) => setTimeout(r, 25))
       byNote = ((await worker.request('inbox.snapshot')) as InboxSnapshot).labels.byNote
     }
     assert.deepEqual(byNote, { open: ['UI'], closed: ['UI'], archived: ['UI'] })
+
+    const onPanel = () => (worker!.posts.at(-1)?.payload as InboxSnapshot).labels
+    for (const [setting, names] of [['web=Web', ['Web']], ['', []]] as const) {
+      await host.worker.call('settings.set', { key: 'pullRequestLabels', value: setting })
+      for (let i = 0; i < 100 && onPanel().names.join() !== names.join(); i++) await new Promise((r) => setTimeout(r, 25))
+      assert.deepEqual(onPanel(), { names, byNote: setting ? { open: ['Web'], closed: ['Web'], archived: ['Web'] } : {} }, `the panel is told when the setting becomes "${setting}"`)
+    }
   } finally {
     for (const [name, value] of Object.entries(saved)) {
       if (value === undefined) delete process.env[name]
@@ -2534,12 +2542,17 @@ test('labels: a pull request GitHub does not show leaves the labels of the other
     await fs.writeFile(process.env.GH_PATH, `#!/usr/bin/env node\nprocess.stdout.write(${JSON.stringify(partial)}, () => process.exit(1))\n`, { mode: 0o755 })
     const found = await lookUpLabels([{ owner: 'acme', repo: 'hidden', number: 1 }, { owner: 'acme', repo: 'app', number: 2 }])
     assert.deepEqual([...found], [['acme/app#2', ['web']]])
+    await assert.rejects(approvePullRequest('PR_1', 'abc'), 'an approval that failed in part did not go through')
 
     const answerAll = `const n = process.argv.join(' ').match(/p\\d+:/g).length
 process.stdout.write(JSON.stringify({ data: Object.fromEntries(Array.from({ length: n }, (_, i) => ['p' + i, { pullRequest: { labels: { nodes: [{ name: 'of ' + n }] } } }])) }))`
     await fs.writeFile(process.env.GH_PATH, `#!/usr/bin/env node\n${answerAll}\n`, { mode: 0o755 })
     const many = await lookUpLabels(Array.from({ length: 51 }, (_, i) => ({ owner: 'acme', repo: 'app', number: i + 1 })))
     assert.deepEqual([many.size, many.get('acme/app#50'), many.get('acme/app#51')], [51, ['of 50'], ['of 1']])
+
+    await fs.writeFile(process.env.GH_PATH, `#!/usr/bin/env node\nif (process.argv.join(' ').includes('p1:')) process.exit(1)\n${answerAll}\n`, { mode: 0o755 })
+    const rest = await lookUpLabels(Array.from({ length: 51 }, (_, i) => ({ owner: 'acme', repo: 'app', number: i + 1 })))
+    assert.deepEqual([...rest], [['acme/app#51', ['of 1']]], 'one failed question leaves the answers to the others')
 
     await fs.writeFile(process.env.GH_PATH, `#!/usr/bin/env node\nprocess.stderr.write('gh: Bad credentials (HTTP 401)\\n')\nprocess.stdout.write('{"message":"Bad credentials"}', () => process.exit(1))\n`, { mode: 0o755 })
     await assert.rejects(lookUpLabels([{ owner: 'acme', repo: 'app', number: 1 }]), /Bad credentials/)

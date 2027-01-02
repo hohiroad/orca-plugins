@@ -1466,6 +1466,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     settings = coerceSettings(all)
     await configureIngestors()
     await syncAll()
+    if (!disposed) orca.panels.post('inbox.updated', buildSnapshot())
   })
 
   const storageSub = orca.storage.onDidChange(async ({ key }) => {

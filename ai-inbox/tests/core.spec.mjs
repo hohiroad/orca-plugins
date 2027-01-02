@@ -24,7 +24,7 @@ import {
   upsertNote
 } from '../src/core/store.ts'
 import { DEFAULT_SETTINGS, isSeen } from '../src/protocol.ts'
-import { labelNotes, labelsQuery, parseLabelGroups, readLabelsAnswer } from '../src/core/pull-request-labels.ts'
+import { labelNotes, labelsQuery, linkedPullRequest, parseLabelGroups, readLabelsAnswer } from '../src/core/pull-request-labels.ts'
 import { findOnlyPullRequest, judgePullRequest, senderLastSaidAt } from '../src/core/pull-request.ts'
 import {
   extractTerminalMarkers,
@@ -3226,6 +3226,8 @@ test('labels: the settings choose, name, group and order what is shown, for any 
   const onGitHub = { 'acme/app#1': ['Backend', 'size:L', 'web', 'mobile'], 'acme/app#2': ['mobile'], 'acme/app#3': ['size:L'] }
   const shown = labelNotes(notes, groups, (key) => onGitHub[key])
   assert.deepEqual(shown, { names: ['UI', 'API', 'AB', 'docs'], byNote: { both: ['UI', 'API'], grouped: ['UI'], case: ['UI', 'API'] } })
+  const asked = (owner, repo) => linkedPullRequest(n('x', `https://github.com/${owner}/${repo}/pull/1`)) !== null
+  assert.deepEqual([asked('o'.repeat(39), 'r'.repeat(100)), asked('o'.repeat(40), 'r'), asked('o', 'r'.repeat(101))], [true, false, false], 'GitHub has no longer names')
   assert.deepEqual(Object.entries(labelNotes([n('__proto__', link(2))], groups, (key) => onGitHub[key]).byNote), [['__proto__', ['UI']]])
   assert.deepEqual(labelNotes(notes, [], (key) => onGitHub[key]), { names: [], byNote: {} })
 })

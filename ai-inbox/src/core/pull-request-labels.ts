@@ -17,11 +17,16 @@ export function parseLabelGroups(setting: string): LabelGroup[] {
 
 const linked = new WeakMap<InboxNote, PullRequestRef | null>()
 
+/** GitHub allows no longer names, and can answer nothing at all to a query that has one. */
+const MAX_OWNER_LENGTH = 39
+const MAX_REPO_LENGTH = 100
+
 export function linkedPullRequest(note: InboxNote): PullRequestRef | null {
   let ref = linked.get(note)
   if (ref === undefined) {
     const asksForNoApproval = note.approval === 'content' || note.approval === 'none'
     ref = findOnlyPullRequest(asksForNoApproval ? { ...note, approval: undefined } : note)
+    if (ref && (ref.owner.length > MAX_OWNER_LENGTH || ref.repo.length > MAX_REPO_LENGTH)) ref = null
     linked.set(note, ref)
   }
   return ref
