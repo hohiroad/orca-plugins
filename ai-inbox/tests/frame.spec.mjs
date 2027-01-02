@@ -1744,6 +1744,18 @@ test('close done: closes the done notes the Open list shows, and is offered only
   assert.deepEqual(searched.bridge.calls, [['inbox.closeDone', { ids: ['b'] }]])
 })
 
+test('labels: a note whose id is also the name of something every object has is listed like any other', { timeout: 10_000 }, async () => {
+  const notes = ['constructor', 'toString', '__proto__'].map((id) => note({ id }))
+  const labels = { names: ['UI'], byNote: JSON.parse('{"__proto__":["UI"]}') }
+  const state = { snapshot: snapshot(notes, { labels }), tab: 'open' }
+  const rows = findAll(viewWith(state).tree(), (x) => x.tag === 'article').map((a) => [...toHtml(a).matchAll(/class="label /g)].length)
+  assert.deepEqual(rows, [0, 0, 1])
+  const { actions, store } = setup(state, { 'inbox.opened': state.snapshot })
+  await actions.toggleNote(notes[0])
+  actions.toggleLabelFilter('UI')
+  assert.deepEqual(visibleNotes(store.get()).map((n) => n.id), ['__proto__'])
+})
+
 test('labels: shown on their notes, and a press shows only the notes with that label until the next press', { timeout: 10_000 }, async () => {
   const notes = [note({ id: 'a' }), note({ id: 'b', level: 'done' }), note({ id: 'c', level: 'done' }), note({ id: 'd', read: true }), note({ id: 'e', hostLabel: 'other' })]
   const labels = { names: ['UI', 'API', 'Infra'], byNote: { a: ['UI', 'API'], b: ['UI'], d: ['Infra'], e: ['API'] } }

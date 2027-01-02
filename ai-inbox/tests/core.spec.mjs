@@ -3216,16 +3216,17 @@ test('pull request: only a single one linked by the sender is found', { timeout:
 })
 
 test('labels: the settings choose, name, group and order what is shown, for any note about one pull request', { timeout: 10_000 }, () => {
-  const groups = parseLabelGroups(' web = UI \nbackend=API\n\nmobile=UI\n=x\ny=\na=b=AB\ndocs')
+  const groups = parseLabelGroups(' web = UI \nbackend=API\n\nMobile=UI\n=x\ny=\na=b=AB\ndocs')
   assert.deepEqual(groups, [
-    { github: 'web', shown: 'UI' }, { github: 'backend', shown: 'API' }, { github: 'mobile', shown: 'UI' }, { github: 'a=b', shown: 'AB' }, { github: 'docs', shown: 'docs' }
+    { github: 'web', shown: 'UI' }, { github: 'backend', shown: 'API' }, { github: 'Mobile', shown: 'UI' }, { github: 'a=b', shown: 'AB' }, { github: 'docs', shown: 'docs' }
   ])
   const n = (id, body, over = {}) => ({ id, title: 'T', body, ...over })
   const link = (x) => `https://github.com/acme/app/pull/${x}`
   const notes = [n('both', link(1)), n('grouped', link(2), { approval: 'none' }), n('other', link(3)), n('two', `${link(1)} ${link(2)}`), n('unknown', link(4)), n('plain', 'x'), n('case', 'https://github.com/Acme/App/pull/1'), n('cut', `${link(1)} ${'x'.repeat(4000)}`.slice(0, 3999) + '…', { approval: 'none' })]
-  const onGitHub = { 'acme/app#1': ['Backend', 'size:L', 'web'], 'acme/app#2': ['web', 'mobile'], 'acme/app#3': ['size:L'] }
+  const onGitHub = { 'acme/app#1': ['Backend', 'size:L', 'web', 'mobile'], 'acme/app#2': ['mobile'], 'acme/app#3': ['size:L'] }
   const shown = labelNotes(notes, groups, (key) => onGitHub[key])
   assert.deepEqual(shown, { names: ['UI', 'API', 'AB', 'docs'], byNote: { both: ['UI', 'API'], grouped: ['UI'], case: ['UI', 'API'] } })
+  assert.deepEqual(Object.entries(labelNotes([n('__proto__', link(2))], groups, (key) => onGitHub[key]).byNote), [['__proto__', ['UI']]])
   assert.deepEqual(labelNotes(notes, [], (key) => onGitHub[key]), { names: [], byNote: {} })
 })
 

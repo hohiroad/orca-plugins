@@ -5,7 +5,7 @@
  */
 import { isSeen, type InboxNote, type ApprovePullRequestResult, type InboxSnapshot, type NoteLevel, type PullRequestTarget, type ReplyChoice, type ReplyTarget } from '../protocol.ts'
 import { isSafeHref } from './vdom.ts'
-import { APPROVAL, canReply, isApproved, isOpen, offersApprove, openDoneNotes, pullRequestKey, visibleNotes, type PanelState, type Store, type Tab } from './state.ts'
+import { APPROVAL, canReply, isApproved, isOpen, labelsOf, offersApprove, openDoneNotes, pullRequestKey, visibleNotes, type PanelState, type Store, type Tab } from './state.ts'
 
 export interface Bridge {
   request(name: string, input?: unknown): Promise<unknown>
@@ -226,8 +226,8 @@ export function createActions(bridge: Bridge, store: Store): Actions {
       set({ hostFilter })
     },
     toggleLabelFilter(label) {
-      const { labelFilter, openNoteId, snapshot } = get()
-      const shown = openNoteId !== null && snapshot.labels.byNote[openNoteId]?.includes(label)
+      const { labelFilter, openNoteId } = get()
+      const shown = openNoteId !== null && labelsOf(get(), openNoteId).includes(label)
       set({ labelFilter: labelFilter === label ? null : label, keptInLabelId: shown ? openNoteId : null })
     },
     toggleCompose() {

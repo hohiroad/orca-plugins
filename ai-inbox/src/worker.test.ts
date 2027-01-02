@@ -2491,6 +2491,40 @@ test('labels: read from GitHub once per pull request, again for an open note lat
   }
 })
 
+test('labels: notes from before the worker started get theirs too, closed and archived ones included', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-inbox-fake-gh-'))
+  const saved = { GH_PATH: process.env.GH_PATH, FAKE_GH_DIR: process.env.FAKE_GH_DIR }
+  process.env.GH_PATH = path.join(dir, 'gh')
+  process.env.FAKE_GH_DIR = dir
+  try {
+    await fs.writeFile(process.env.GH_PATH, FAKE_GH, { mode: 0o755 })
+    const labelled = { pullRequest: { labels: { nodes: [{ name: 'web' }] } } }
+    await fs.writeFile(path.join(dir, 'answer.json'), JSON.stringify({ data: { p0: labelled, p1: labelled, p2: labelled } }))
+    const stored = (id: string, pr: number, over: object) => ({
+      id, title: id, body: `https://github.com/acme/app/pull/${pr}`, level: 'review', read: false, archived: false, pinned: false, source: 'http', createdAt: 1_000, ...over
+    })
+    worker = await mountWorker(main, {
+      host: mockHost({
+        settings: { ...REPLY_SETTINGS, pullRequestLabels: 'web=UI' },
+        storage: { [STORAGE_KEY_NOTES]: [stored('open', 1, {}), stored('closed', 2, { read: true }), stored('archived', 3, { read: true, archived: true })] },
+        results: { 'workspace.list': { workspaces: [], truncated: false }, 'statusBar.update': { ok: true } }
+      })
+    })
+    let byNote: Record<string, string[]> = {}
+    for (let i = 0; i < 200 && Object.keys(byNote).length < 3; i++) {
+      await new Promise((r) => setTimeout(r, 25))
+      byNote = ((await worker.request('inbox.snapshot')) as InboxSnapshot).labels.byNote
+    }
+    assert.deepEqual(byNote, { open: ['UI'], closed: ['UI'], archived: ['UI'] })
+  } finally {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('labels: a pull request GitHub does not show leaves the labels of the others', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-inbox-fake-gh-'))
   const before = process.env.GH_PATH

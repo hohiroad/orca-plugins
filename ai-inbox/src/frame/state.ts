@@ -144,11 +144,17 @@ function pickedLabel(state: ListState): string | null {
   return state.labelFilter && state.snapshot.labels.names.includes(state.labelFilter) ? state.labelFilter : null
 }
 
+/** A sender chooses the id, so it can be `constructor`, which every object has. */
+export function labelsOf(state: Pick<PanelState, 'snapshot'>, noteId: string): readonly string[] {
+  const { byNote } = state.snapshot.labels
+  return Object.hasOwn(byNote, noteId) ? byNote[noteId] : []
+}
+
 export function labelOptions(state: ListState): { name: string; count: number; picked: boolean }[] {
-  const { names, byNote } = state.snapshot.labels
+  const { names } = state.snapshot.labels
   const notes = visibleNotes({ ...state, labelFilter: null })
   return names
-    .map((name) => ({ name, count: notes.filter((n) => byNote[n.id]?.includes(name)).length, picked: name === pickedLabel(state) }))
+    .map((name) => ({ name, count: notes.filter((n) => labelsOf(state, n.id).includes(name)).length, picked: name === pickedLabel(state) }))
     .filter((o) => o.count > 0 || o.picked)
 }
 
@@ -165,7 +171,7 @@ export function visibleNotes(state: ListState): InboxNote[] {
       if (state.tab === 'pinned' && !n.pinned) return false
     }
     if (state.hostFilter !== 'all' && noteHost(n) !== state.hostFilter) return false
-    if (label && state.keptInLabelId !== n.id && !state.snapshot.labels.byNote[n.id]?.includes(label)) return false
+    if (label && state.keptInLabelId !== n.id && !labelsOf(state, n.id).includes(label)) return false
     if (q) {
       const haystack = [
         n.title,

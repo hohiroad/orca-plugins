@@ -32,16 +32,16 @@ export function labelNotes(
   groups: readonly LabelGroup[],
   labelsOf: (key: string) => readonly string[] | undefined
 ): SnapshotLabels {
-  const byNote: Record<string, string[]> = {}
   const names = [...new Set(groups.map((g) => g.shown))]
-  if (names.length === 0) return { names, byNote }
+  if (names.length === 0) return { names, byNote: {} }
+  const byNote = new Map<string, string[]>()
   for (const note of notes) {
     const ref = linkedPullRequest(note)
     const onGitHub = new Set((ref && labelsOf(refKey(ref)))?.map((l) => l.toLowerCase()))
     const shown = names.filter((name) => groups.some((g) => g.shown === name && onGitHub.has(g.github.toLowerCase())))
-    if (shown.length > 0) byNote[note.id] = shown
+    if (shown.length > 0) byNote.set(note.id, shown)
   }
-  return { names, byNote }
+  return { names, byNote: Object.fromEntries(byNote) }
 }
 
 export function labelsQuery(refs: readonly PullRequestRef[]): string {

@@ -17,6 +17,7 @@ import {
   foldThread,
   hostOptions,
   labelOptions,
+  labelsOf,
   levelLabel,
   levelTone,
   noteHost,
@@ -421,7 +422,7 @@ function renderNote(note: InboxNote, state: PanelState, actions: Actions): VElem
         { class: 'note-line' },
         renderUnseen(note),
         note.level === 'info' ? null : h('span', { class: 'level', attrs: { 'data-tone': tone } }, levelLabel(note.level)),
-        (state.snapshot.labels.byNote[note.id] ?? []).map((name) => h('span', { key: `label-${name}`, class: `label label-${state.snapshot.labels.names.indexOf(name)}` }, name)),
+        labelsOf(state, note.id).map((name) => h('span', { key: `label-${name}`, class: `label label-${state.snapshot.labels.names.indexOf(name)}` }, name)),
         note.pinned ? h('span', { class: 'pin', attrs: { title: 'Pinned' } }, '★') : null,
         h('span', { class: 'where' }, where.filter(Boolean).join(' · ')),
         // The time the list is sorted by; a reply's own time is in the preview.
