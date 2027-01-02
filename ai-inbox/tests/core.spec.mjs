@@ -23,7 +23,7 @@ import {
   shouldNotify,
   upsertNote
 } from '../src/core/store.ts'
-import { isSeen } from '../src/protocol.ts'
+import { DEFAULT_SETTINGS, isSeen } from '../src/protocol.ts'
 import { labelNotes, labelsQuery, parseLabelGroups, readLabelsAnswer } from '../src/core/pull-request-labels.ts'
 import { findOnlyPullRequest, judgePullRequest, senderLastSaidAt } from '../src/core/pull-request.ts'
 import {
@@ -3227,6 +3227,12 @@ test('labels: the settings choose, name, group and order what is shown, for any 
   const shown = labelNotes(notes, groups, (key) => onGitHub[key])
   assert.deepEqual(shown, { names: ['UI', 'API', 'AB', 'docs'], byNote: { both: ['UI', 'API'], grouped: ['UI'], case: ['UI', 'API'] } })
   assert.deepEqual(labelNotes(notes, [], (key) => onGitHub[key]), { names: [], byNote: {} })
+})
+
+test('settings: the defaults Orca shows are those the worker falls back to, and name the three kinds of change', { timeout: 10_000 }, async () => {
+  const manifest = JSON.parse(await fs.readFile(new URL('../orca-plugin.json', import.meta.url), 'utf8'))
+  assert.deepEqual(Object.fromEntries(manifest.contributes.settings.map((s) => [s.key, s.default])), DEFAULT_SETTINGS)
+  assert.deepEqual(parseLabelGroups(DEFAULT_SETTINGS.pullRequestLabels).map((g) => [g.github, g.shown]), [['frontend', 'UI'], ['backend', 'API'], ['infra', 'Infra']])
 })
 
 test('labels: one question covers many pull requests, and one GitHub does not answer about is left out', { timeout: 10_000 }, () => {
