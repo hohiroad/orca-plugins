@@ -127,7 +127,7 @@ backend=API
 infra=Infra
 ```
 
-The labels are read through the GitHub CLI (`gh`) on this machine, so a repository that its account cannot see shows none. They are read when a note arrives, and about every 5 minutes while it is open. Empty the setting to turn this off; nothing is then asked of GitHub.
+The labels are read through the GitHub CLI (`gh`) on this machine, so a repository that its account cannot see shows none. They are read when a note arrives, and about every 5 minutes while it is open or GitHub has not answered; until GitHub answers again, the last labels stay. A text too long to be kept whole may have lost a link, so such a note shows none, unless it was sent with `--approval pr`. The note you are reading stays in the list when its labels change. Empty the setting to turn this off; nothing is then asked of GitHub.
 
 ### Approving a Pull Request
 

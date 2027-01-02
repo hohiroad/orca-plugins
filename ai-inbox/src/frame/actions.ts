@@ -226,7 +226,9 @@ export function createActions(bridge: Bridge, store: Store): Actions {
       set({ hostFilter })
     },
     toggleLabelFilter(label) {
-      set({ labelFilter: get().labelFilter === label ? null : label })
+      const { labelFilter, openNoteId, snapshot } = get()
+      const shown = openNoteId !== null && snapshot.labels.byNote[openNoteId]?.includes(label)
+      set({ labelFilter: labelFilter === label ? null : label, keptInLabelId: shown ? openNoteId : null })
     },
     toggleCompose() {
       set({ composeOpen: !get().composeOpen })
@@ -272,6 +274,7 @@ export function createActions(bridge: Bridge, store: Store): Actions {
       const seen = [leftOnScreen, closing ? undefined : note].filter((n) => n !== undefined && !isSeen(n)) as InboxNote[]
       set({
         openNoteId: closing ? null : note.id,
+        keptInLabelId: closing ? null : note.id,
         keptWhileReadingId: !closing && isOpen(get(), note) ? note.id : null,
         earlierOpen: false,
         bodyOpen: false,

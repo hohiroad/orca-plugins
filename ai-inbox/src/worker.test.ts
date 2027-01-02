@@ -2443,14 +2443,23 @@ test('labels: read from GitHub once per pull request, again for an open note lat
 
     await mount('web=UI\nbackend=API')
     const id = await add()
+    const meanwhile = await add(6)
     await until(async () => posted()?.[id]?.join() === 'UI', 'the panel is told')
     await github(labelled('web'))
+    await until(async () => posted()?.[meanwhile]?.join() === 'UI', 'one that arrived during the question is asked about right after it')
+    await worker!.request('inbox.setRead', { id: meanwhile, read: true })
     assert.deepEqual(await askedAfter(() => add(8)), [8], 'not asked again while fresh')
 
     let later = 6 * 60_000
     Date.now = () => realNow() + later
-    await github({ ...labelled('backend', 'web'), exit: 1 })
+    await github({ data: { p0: null, p1: null } })
     await until(async () => (await sync(), await calls()) === 3, 'asked again')
+    await new Promise((r) => setTimeout(r, 100))
+    assert.deepEqual((await shown())[id], ['UI'], 'kept when GitHub leaves it out')
+
+    later *= 2
+    await github({ ...labelled('backend', 'web'), exit: 1 })
+    await until(async () => (await sync(), await calls()) === 4, 'asked again')
     await new Promise((r) => setTimeout(r, 100))
     assert.deepEqual((await shown())[id], ['UI'], 'kept')
 
@@ -2460,6 +2469,18 @@ test('labels: read from GitHub once per pull request, again for an open note lat
 
     later *= 2
     assert.deepEqual(await askedAfter(() => worker!.request('inbox.setRead', { id, read: true })), [8], 'a closed note is not asked about again')
+
+    await worker!.request('inbox.setArchived', { id, archived: true })
+    await worker!.request('inbox.setRead', { id, read: false })
+    later *= 2
+    await github({ data: { p0: null, p1: null } })
+    let unanswered = ''
+    assert.deepEqual(await askedAfter(async () => (unanswered = await add(9))), [9, 8], 'nor an archived one')
+    await worker!.request('inbox.setRead', { id: unanswered, read: true })
+    await new Promise((r) => setTimeout(r, 200))
+    later *= 2
+    await github(labelled('web'))
+    await until(async () => (await sync(), await shown())[unanswered]?.join() === 'UI', 'a closed note without an answer yet is asked about again')
   } finally {
     Date.now = realNow
     for (const [name, value] of Object.entries(saved)) {
@@ -2478,7 +2499,16 @@ test('labels: a pull request GitHub does not show leaves the labels of the other
     const partial = JSON.stringify({ data: { p0: null, p1: { pullRequest: { labels: { nodes: [{ name: 'web' }] } } } }, errors: [{ type: 'NOT_FOUND' }] })
     await fs.writeFile(process.env.GH_PATH, `#!/usr/bin/env node\nprocess.stdout.write(${JSON.stringify(partial)}, () => process.exit(1))\n`, { mode: 0o755 })
     const found = await lookUpLabels([{ owner: 'acme', repo: 'hidden', number: 1 }, { owner: 'acme', repo: 'app', number: 2 }])
-    assert.deepEqual([...found], [['acme/hidden#1', []], ['acme/app#2', ['web']]])
+    assert.deepEqual([...found], [['acme/app#2', ['web']]])
+
+    const answerAll = `const n = process.argv.join(' ').match(/p\\d+:/g).length
+process.stdout.write(JSON.stringify({ data: Object.fromEntries(Array.from({ length: n }, (_, i) => ['p' + i, { pullRequest: { labels: { nodes: [{ name: 'of ' + n }] } } }])) }))`
+    await fs.writeFile(process.env.GH_PATH, `#!/usr/bin/env node\n${answerAll}\n`, { mode: 0o755 })
+    const many = await lookUpLabels(Array.from({ length: 51 }, (_, i) => ({ owner: 'acme', repo: 'app', number: i + 1 })))
+    assert.deepEqual([many.size, many.get('acme/app#50'), many.get('acme/app#51')], [51, ['of 50'], ['of 1']])
+
+    await fs.writeFile(process.env.GH_PATH, `#!/usr/bin/env node\nprocess.stderr.write('gh: Bad credentials (HTTP 401)\\n')\nprocess.stdout.write('{"message":"Bad credentials"}', () => process.exit(1))\n`, { mode: 0o755 })
+    await assert.rejects(lookUpLabels([{ owner: 'acme', repo: 'app', number: 1 }]), /Bad credentials/)
   } finally {
     if (before === undefined) delete process.env.GH_PATH
     else process.env.GH_PATH = before

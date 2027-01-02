@@ -269,9 +269,10 @@ export default function activate(orca: OrcaWorkerApi): void {
       const before = labelsOf.get(key)
       const names = found?.get(key) ?? before?.names ?? []
       if (names.join('\n') !== (before?.names ?? []).join('\n')) changed = true
-      labelsOf.set(key, { names, askedAt: now, answered: found !== null || before?.answered === true })
+      labelsOf.set(key, { names, askedAt: now, answered: found?.has(key) === true })
     }
     if (changed && !disposed) orca.panels.post('inbox.updated', buildSnapshot())
+    void refreshLabels()
   }
 
   async function updateStatusBar(): Promise<void> {

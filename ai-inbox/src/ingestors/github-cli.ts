@@ -29,7 +29,7 @@ async function graphql(query: string, fields: readonly string[], options: { part
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue
       // gh fails when any part of the answer does, and still prints the rest.
       const answer = options.partial ? parseJson((err as { stdout?: string }).stdout) : undefined
-      if (answer) return answer
+      if ((answer as { data?: unknown } | null | undefined)?.data) return answer
       throw new Error(describeFailure(err))
     }
   }

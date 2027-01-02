@@ -1,5 +1,5 @@
 import type { InboxNote, SnapshotLabels } from '../protocol.ts'
-import { findLinkedPullRequest, refKey, type PullRequestRef } from './pull-request.ts'
+import { findOnlyPullRequest, refKey, type PullRequestRef } from './pull-request.ts'
 
 export interface LabelGroup {
   github: string
@@ -19,7 +19,11 @@ const linked = new WeakMap<InboxNote, PullRequestRef | null>()
 
 export function linkedPullRequest(note: InboxNote): PullRequestRef | null {
   let ref = linked.get(note)
-  if (ref === undefined) linked.set(note, (ref = findLinkedPullRequest(note)))
+  if (ref === undefined) {
+    const asksForNoApproval = note.approval === 'content' || note.approval === 'none'
+    ref = findOnlyPullRequest(asksForNoApproval ? { ...note, approval: undefined } : note)
+    linked.set(note, ref)
+  }
   return ref
 }
 
@@ -51,5 +55,10 @@ export function labelsQuery(refs: readonly PullRequestRef[]): string {
 export function readLabelsAnswer(answer: unknown, refs: readonly PullRequestRef[]): Map<string, string[]> {
   const data = (answer as { data?: Record<string, { pullRequest?: { labels?: { nodes: { name: string }[] } } | null } | null> | null } | null)?.data
   if (!data) throw new Error('GitHub did not return the labels')
-  return new Map(refs.map((ref, i) => [refKey(ref), (data[`p${i}`]?.pullRequest?.labels?.nodes ?? []).map((n) => n.name)]))
+  return new Map(
+    refs.flatMap((ref, i) => {
+      const labels = data[`p${i}`]?.pullRequest?.labels
+      return labels ? [[refKey(ref), labels.nodes.map((n) => n.name)] as const] : []
+    })
+  )
 }

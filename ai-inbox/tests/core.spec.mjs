@@ -3222,18 +3222,18 @@ test('labels: the settings choose, name, group and order what is shown, for any 
   ])
   const n = (id, body, over = {}) => ({ id, title: 'T', body, ...over })
   const link = (x) => `https://github.com/acme/app/pull/${x}`
-  const notes = [n('both', link(1)), n('grouped', link(2), { approval: 'none' }), n('other', link(3)), n('two', `${link(1)} ${link(2)}`), n('unknown', link(4)), n('plain', 'x'), n('case', 'https://github.com/Acme/App/pull/1')]
+  const notes = [n('both', link(1)), n('grouped', link(2), { approval: 'none' }), n('other', link(3)), n('two', `${link(1)} ${link(2)}`), n('unknown', link(4)), n('plain', 'x'), n('case', 'https://github.com/Acme/App/pull/1'), n('cut', `${link(1)} ${'x'.repeat(4000)}`.slice(0, 3999) + '…', { approval: 'none' })]
   const onGitHub = { 'acme/app#1': ['Backend', 'size:L', 'web'], 'acme/app#2': ['web', 'mobile'], 'acme/app#3': ['size:L'] }
   const shown = labelNotes(notes, groups, (key) => onGitHub[key])
   assert.deepEqual(shown, { names: ['UI', 'API', 'AB', 'docs'], byNote: { both: ['UI', 'API'], grouped: ['UI'], case: ['UI', 'API'] } })
   assert.deepEqual(labelNotes(notes, [], (key) => onGitHub[key]), { names: [], byNote: {} })
 })
 
-test('labels: one question covers many pull requests, and one GitHub will not show has no labels', { timeout: 10_000 }, () => {
+test('labels: one question covers many pull requests, and one GitHub does not answer about is left out', { timeout: 10_000 }, () => {
   const refs = [{ owner: 'acme', repo: 'app', number: 1 }, { owner: 'Acme', repo: 'web.app', number: 2 }]
   assert.match(labelsQuery(refs), /p0: repository\(owner: "acme", name: "app"\) \{ pullRequest\(number: 1\).* p1: repository\(owner: "Acme", name: "web\.app"\) \{ pullRequest\(number: 2\)/)
   const answer = { data: { p0: { pullRequest: { labels: { nodes: [{ name: 'web' }] } } }, p1: null }, errors: [{ type: 'NOT_FOUND' }] }
-  assert.deepEqual([...readLabelsAnswer(answer, refs)], [['acme/app#1', ['web']], ['acme/web.app#2', []]])
+  assert.deepEqual([...readLabelsAnswer(answer, refs)], [['acme/app#1', ['web']]])
   for (const none of [null, {}, { data: null }]) assert.throws(() => readLabelsAnswer(none, refs), /did not return the labels/)
 })
 

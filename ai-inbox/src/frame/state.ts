@@ -13,6 +13,7 @@ export interface PanelState {
   tab: Tab
   hostFilter: string
   labelFilter: string | null
+  keptInLabelId: string | null
   search: string
   composeOpen: boolean
   draftTitle: string
@@ -68,6 +69,7 @@ export function initialState(now: number): PanelState {
     tab: 'open',
     hostFilter: 'all',
     labelFilter: null,
+    keptInLabelId: null,
     search: '',
     composeOpen: false,
     draftTitle: '',
@@ -128,7 +130,7 @@ export function hostOptions(notes: readonly InboxNote[]): { value: string; label
   return [{ value: 'all', label: 'All hosts' }, ...sorted.map((h) => ({ value: h, label: h }))]
 }
 
-type ListState = Pick<PanelState, 'snapshot' | 'tab' | 'hostFilter' | 'search'> & Partial<Pick<PanelState, 'keptWhileReadingId' | 'labelFilter'>>
+type ListState = Pick<PanelState, 'snapshot' | 'tab' | 'hostFilter' | 'search'> & Partial<Pick<PanelState, 'keptWhileReadingId' | 'labelFilter' | 'keptInLabelId'>>
 
 export function isOpen(state: Partial<Pick<PanelState, 'keptWhileReadingId'>>, note: InboxNote): boolean {
   return !note.archived && (!note.read || state.keptWhileReadingId === note.id)
@@ -163,7 +165,7 @@ export function visibleNotes(state: ListState): InboxNote[] {
       if (state.tab === 'pinned' && !n.pinned) return false
     }
     if (state.hostFilter !== 'all' && noteHost(n) !== state.hostFilter) return false
-    if (label && !state.snapshot.labels.byNote[n.id]?.includes(label)) return false
+    if (label && state.keptInLabelId !== n.id && !state.snapshot.labels.byNote[n.id]?.includes(label)) return false
     if (q) {
       const haystack = [
         n.title,
