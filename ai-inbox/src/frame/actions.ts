@@ -5,7 +5,7 @@
  */
 import { isSeen, type InboxNote, type ApprovePullRequestResult, type InboxSnapshot, type NoteLevel, type PullRequestTarget, type ReplyChoice, type ReplyTarget } from '../protocol.ts'
 import { isSafeHref } from './vdom.ts'
-import { APPROVAL, canReply, isApproved, isOpen, offersApprove, openDoneNotes, pullRequestKey, visibleNotes, type PanelState, type Store, type Tab } from './state.ts'
+import { APPROVAL, canReply, isApproved, isOpen, labelsOf, offersApprove, openDoneNotes, pullRequestKey, visibleNotes, type PanelState, type Store, type Tab } from './state.ts'
 
 export interface Bridge {
   request(name: string, input?: unknown): Promise<unknown>
@@ -24,6 +24,7 @@ export interface Actions {
   setTab(tab: Tab): void
   setSearch(value: string): void
   setHostFilter(value: string): void
+  toggleLabelFilter(label: string): void
   toggleCompose(): void
   closeCompose(): void
   setDraftTitle(value: string): void
@@ -224,6 +225,11 @@ export function createActions(bridge: Bridge, store: Store): Actions {
     setHostFilter(hostFilter) {
       set({ hostFilter })
     },
+    toggleLabelFilter(label) {
+      const { labelFilter, openNoteId } = get()
+      const shown = openNoteId !== null && labelsOf(get(), openNoteId).includes(label)
+      set({ labelFilter: labelFilter === label ? null : label, keptInLabelId: shown ? openNoteId : null })
+    },
     toggleCompose() {
       set({ composeOpen: !get().composeOpen })
     },
@@ -268,6 +274,7 @@ export function createActions(bridge: Bridge, store: Store): Actions {
       const seen = [leftOnScreen, closing ? undefined : note].filter((n) => n !== undefined && !isSeen(n)) as InboxNote[]
       set({
         openNoteId: closing ? null : note.id,
+        keptInLabelId: closing ? null : note.id,
         keptWhileReadingId: !closing && isOpen(get(), note) ? note.id : null,
         earlierOpen: false,
         bodyOpen: false,

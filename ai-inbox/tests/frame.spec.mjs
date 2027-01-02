@@ -1744,6 +1744,64 @@ test('close done: closes the done notes the Open list shows, and is offered only
   assert.deepEqual(searched.bridge.calls, [['inbox.closeDone', { ids: ['b'] }]])
 })
 
+test('labels: a note whose id is also the name of something every object has is listed like any other', { timeout: 10_000 }, async () => {
+  const notes = ['constructor', 'toString', '__proto__'].map((id) => note({ id }))
+  const labels = { names: ['UI'], byNote: JSON.parse('{"__proto__":["UI"]}') }
+  const state = { snapshot: snapshot(notes, { labels }), tab: 'open' }
+  const rows = findAll(viewWith(state).tree(), (x) => x.tag === 'article').map((a) => [...toHtml(a).matchAll(/class="label /g)].length)
+  assert.deepEqual(rows, [0, 0, 1])
+  const { actions, store } = setup(state, { 'inbox.opened': state.snapshot })
+  await actions.toggleNote(notes[0])
+  actions.toggleLabelFilter('UI')
+  assert.deepEqual(visibleNotes(store.get()).map((n) => n.id), ['__proto__'])
+})
+
+test('labels: shown on their notes, and a press shows only the notes with that label until the next press', { timeout: 10_000 }, async () => {
+  const notes = [note({ id: 'a' }), note({ id: 'b', level: 'done' }), note({ id: 'c', level: 'done' }), note({ id: 'd', read: true }), note({ id: 'e', hostLabel: 'other' })]
+  const labels = { names: ['UI', 'API', 'Infra'], byNote: { a: ['UI', 'API'], b: ['UI'], d: ['Infra'], e: ['API'] } }
+  const state = { snapshot: snapshot(notes, { labels }), tab: 'open' }
+  const filters = (over) => findAll(viewWith({ ...state, ...over }).tree(), (x) => /^Show (only|all)/.test(x.attrs.title ?? '')).map((x) => [textOf(x), x.attrs['aria-pressed']])
+  assert.deepEqual(filters({}), [['UI 2', 'false'], ['API 2', 'false']], 'no note in Open has Infra')
+  assert.deepEqual(filters({ tab: 'all' }).at(-1), ['Infra 1', 'false'])
+  assert.deepEqual(filters({ hostFilter: 'dev-box', labelFilter: 'API' }), [['UI 2', 'false'], ['API 1', 'true']])
+  assert.deepEqual(filters({ labelFilter: 'Infra' }).at(-1), ['Infra 0', 'true'], 'the way back stays')
+  const onNotes = findAll(viewWith(state).tree(), (x) => x.tag === 'article').map((a) => [...toHtml(a).matchAll(/class="label label-(\d)">(\w+)</g)].map((m) => [m[2], m[1]]))
+  assert.deepEqual(onNotes, [[['UI', '0'], ['API', '1']], [['UI', '0']], [], [['API', '1']]])
+
+  const v = viewWith(state)
+  find(v.tree(), byText('UI 2')).on.click()
+  assert.deepEqual(v.calls, [['toggleLabelFilter', 'UI']])
+  const { actions, bridge, store } = setup(state, { 'inbox.closeDone': state.snapshot, 'inbox.opened': state.snapshot })
+  const ids = () => visibleNotes(store.get()).map((n) => n.id)
+  actions.toggleLabelFilter('UI')
+  assert.deepEqual(ids(), ['a', 'b'])
+  await actions.closeDone()
+  assert.deepEqual(bridge.calls, [['inbox.closeDone', { ids: ['b'] }]])
+  actions.toggleLabelFilter('API')
+  assert.deepEqual(ids(), ['a', 'e'])
+  actions.toggleLabelFilter('API')
+  assert.deepEqual(ids(), ['a', 'b', 'c', 'e'])
+  const relabel = (byNote) => actions.received(snapshot(notes, { labels: { ...labels, byNote: { ...labels.byNote, ...byNote } } }))
+  await actions.toggleNote(notes[0])
+  actions.toggleLabelFilter('UI')
+  actions.setReplyDraft('half')
+  relabel({ a: [] })
+  assert.deepEqual(ids(), ['a', 'b'], 'the note being read stays when its labels change')
+  assert.equal(store.get().replyDraft, 'half')
+  await actions.toggleNote(notes[0])
+  relabel({ a: [] })
+  assert.deepEqual(ids(), ['b'], 'until it is folded')
+  relabel({})
+  await actions.toggleNote(notes[1])
+  relabel({ b: [] })
+  assert.deepEqual(ids(), ['a', 'b'], 'one opened in the filtered list stays too')
+  actions.toggleLabelFilter('API')
+  assert.deepEqual(ids(), ['a', 'e'], 'picking a label it does not have hides it')
+  actions.toggleLabelFilter('API')
+  store.set({ labelFilter: 'Gone' })
+  assert.deepEqual(ids(), ['a', 'b', 'c', 'e'], 'a label taken out of the settings hides nothing')
+})
+
 test('view: unread, a new answer and a never opened done note each look different; a seen note has no mark', { timeout: 10_000 }, () => {
   const row = (over) => find(viewWith({ snapshot: snapshot([note(over)]), tab: 'all' }).tree(), (x) => x.tag === 'article')
   const marks = (over) => {

@@ -12,6 +12,8 @@ export interface PanelState {
   feedback: string | null
   tab: Tab
   hostFilter: string
+  labelFilter: string | null
+  keptInLabelId: string | null
   search: string
   composeOpen: boolean
   draftTitle: string
@@ -44,6 +46,7 @@ export const EMPTY_SNAPSHOT: InboxSnapshot = {
   unreadCount: 0,
   blockerCount: 0,
   replyEnabled: false,
+  labels: { names: [], byNote: {} },
   status: {
     httpListening: false,
     httpUrl: null,
@@ -65,6 +68,8 @@ export function initialState(now: number): PanelState {
     feedback: null,
     tab: 'open',
     hostFilter: 'all',
+    labelFilter: null,
+    keptInLabelId: null,
     search: '',
     composeOpen: false,
     draftTitle: '',
@@ -125,7 +130,7 @@ export function hostOptions(notes: readonly InboxNote[]): { value: string; label
   return [{ value: 'all', label: 'All hosts' }, ...sorted.map((h) => ({ value: h, label: h }))]
 }
 
-type ListState = Pick<PanelState, 'snapshot' | 'tab' | 'hostFilter' | 'search'> & Partial<Pick<PanelState, 'keptWhileReadingId'>>
+type ListState = Pick<PanelState, 'snapshot' | 'tab' | 'hostFilter' | 'search'> & Partial<Pick<PanelState, 'keptWhileReadingId' | 'labelFilter' | 'keptInLabelId'>>
 
 export function isOpen(state: Partial<Pick<PanelState, 'keptWhileReadingId'>>, note: InboxNote): boolean {
   return !note.archived && (!note.read || state.keptWhileReadingId === note.id)
@@ -135,8 +140,27 @@ export function openDoneNotes(state: ListState): InboxNote[] {
   return state.tab === 'open' ? visibleNotes(state).filter((n) => n.level === 'done' && !n.read) : []
 }
 
-/** The notes the current tab, host and search show, in the order the worker sent them. */
+function pickedLabel(state: ListState): string | null {
+  return state.labelFilter && state.snapshot.labels.names.includes(state.labelFilter) ? state.labelFilter : null
+}
+
+/** A sender chooses the id, so it can be `constructor`, which every object has. */
+export function labelsOf(state: Pick<PanelState, 'snapshot'>, noteId: string): readonly string[] {
+  const { byNote } = state.snapshot.labels
+  return Object.hasOwn(byNote, noteId) ? byNote[noteId] : []
+}
+
+export function labelOptions(state: ListState): { name: string; count: number; picked: boolean }[] {
+  const { names } = state.snapshot.labels
+  const notes = visibleNotes({ ...state, labelFilter: null })
+  return names
+    .map((name) => ({ name, count: notes.filter((n) => labelsOf(state, n.id).includes(name)).length, picked: name === pickedLabel(state) }))
+    .filter((o) => o.count > 0 || o.picked)
+}
+
+/** The notes the current tab, host, label and search show, in the order the worker sent them. */
 export function visibleNotes(state: ListState): InboxNote[] {
+  const label = pickedLabel(state)
   const q = state.search.trim().toLowerCase()
   return state.snapshot.notes.filter((n) => {
     if (state.tab === 'archived') {
@@ -147,6 +171,7 @@ export function visibleNotes(state: ListState): InboxNote[] {
       if (state.tab === 'pinned' && !n.pinned) return false
     }
     if (state.hostFilter !== 'all' && noteHost(n) !== state.hostFilter) return false
+    if (label && state.keptInLabelId !== n.id && !labelsOf(state, n.id).includes(label)) return false
     if (q) {
       const haystack = [
         n.title,

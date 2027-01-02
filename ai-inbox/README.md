@@ -9,7 +9,7 @@ See [docs/architecture-diagram.html](./docs/architecture-diagram.html) for an in
 ## Features (Hybrid Architecture)
 
 1. **Right-Sidebar Panel (`AI Inbox`) + Status Bar Badge**
-   - Open / All / Pinned / Archived tabs, search, and host filter (`local`, `ssh:...`, `runtime:...`).
+   - Open / All / Pinned / Archived tabs, search, host filter (`local`, `ssh:...`, `runtime:...`), and [labels](#pull-request-labels) that show what each pull request is about.
    - The panel is an HTML page in Orca's isolated plugin frame, so it runs in the **Orca desktop app**. Orca opened in a web browser (`orca serve`) cannot load its script and shows a short notice instead. See [The Panel Frame](#the-panel-frame).
    - Clicking **Jump** opens the exact local or remote workspace (`workspace.open`) or focuses its terminal (`terminal.focus`).
    - Clicking **Open File** jumps straight to the referenced file (`editor.open`).
@@ -114,6 +114,20 @@ orca-inbox-send --approval none --level warn --title "Which region should we use
 ```
 
 A note sent again with another value takes it; without one it keeps the one it had.
+
+### Pull Request Labels
+
+A note whose title, body and the agent's answers link to exactly one GitHub pull request shows that pull request's labels in the list, whatever the note asks for. Above the list, each label has a button with its number of notes; press it to see only those, and again to see all. Senders do nothing for this, and notes already in the inbox get their labels too.
+
+**Settings → Plugins → AI Inbox → Pull Request Labels to Show** says which GitHub labels to show, under which name and in which order, one per line; the others are left out, and lines with the same name make one group:
+
+```
+frontend=UI
+backend=API
+infra=Infra
+```
+
+The labels are read through the GitHub CLI (`gh`) on this machine, so a repository that its account cannot see shows none. They are read when a note arrives, and about every 5 minutes while it is open or GitHub has not answered; until GitHub answers again, the last labels stay. A text too long to be kept whole may have lost a link, so such a note shows none, unless it was sent with `--approval pr`. The note you are reading stays in the list when its labels change. Empty the setting to turn this off; nothing is then asked of GitHub.
 
 ### Approving a Pull Request
 

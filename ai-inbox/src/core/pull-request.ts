@@ -21,9 +21,14 @@ export function findOnlyPullRequest(note: Pick<InboxNote, 'title' | 'body' | 're
   const found = new Map<string, PullRequestRef>()
   for (const match of texts.join('\n').replace(OTHER_SITE_LINK, ' ').matchAll(PULL_REQUEST_LINK)) {
     const ref = { owner: match[1], repo: match[2], number: Number(match[3]) }
-    found.set(pullRequestLabel(ref).toLowerCase(), ref)
+    found.set(refKey(ref), ref)
   }
   return found.size === 1 ? [...found.values()][0] : null
+}
+
+/** GitHub does not tell upper from lower case in these names. */
+export function refKey(ref: PullRequestRef): string {
+  return pullRequestLabel(ref).toLowerCase()
 }
 
 export function pullRequestLabel(ref: PullRequestRef): string {

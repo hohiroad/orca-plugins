@@ -16,6 +16,8 @@ import {
   emptyText,
   foldThread,
   hostOptions,
+  labelOptions,
+  labelsOf,
   levelLabel,
   levelTone,
   noteHost,
@@ -420,6 +422,7 @@ function renderNote(note: InboxNote, state: PanelState, actions: Actions): VElem
         { class: 'note-line' },
         renderUnseen(note),
         note.level === 'info' ? null : h('span', { class: 'level', attrs: { 'data-tone': tone } }, levelLabel(note.level)),
+        labelsOf(state, note.id).map((name) => h('span', { key: `label-${name}`, class: `label label-${state.snapshot.labels.names.indexOf(name)}` }, name)),
         note.pinned ? h('span', { class: 'pin', attrs: { title: 'Pinned' } }, '★') : null,
         h('span', { class: 'where' }, where.filter(Boolean).join(' · ')),
         // The time the list is sorted by; a reply's own time is in the preview.
@@ -535,6 +538,7 @@ export function view(state: PanelState, actions: Actions): VElement {
   const snap = state.snapshot
   const notes = visibleNotes(state)
   const done = openDoneNotes(state)
+  const labels = labelOptions(state)
   const empty = emptyText(state.tab)
   const syncIssue = snap.status.httpError ?? snap.status.lastError
 
@@ -623,14 +627,25 @@ export function view(state: PanelState, actions: Actions): VElement {
             state.tab === 'archived' && notes.length > 0
               ? h('div', { class: 'row end' }, button('Clear Archived', () => void actions.clearArchived(), { class: 'danger small' }))
               : null,
-            done.length > 0
+            labels.length > 0 || done.length > 0
               ? h(
                   'div',
-                  { key: 'close-done', class: 'row end' },
-                  button(`Done を閉じる（${done.length}）`, () => void actions.closeDone(), {
-                    class: 'small',
-                    title: 'Close the Done notes in this list; those you have not looked at stay marked in All'
-                  })
+                  { key: 'list-tools', class: 'row wrap' },
+                  labels.map((l) =>
+                    button(`${l.name} ${l.count}`, () => actions.toggleLabelFilter(l.name), {
+                      key: `filter-${l.name}`,
+                      class: 'small',
+                      pressed: l.picked,
+                      title: l.picked ? 'Show all again' : `Show only ${l.name}`
+                    })
+                  ),
+                  done.length > 0
+                    ? button(`Done を閉じる（${done.length}）`, () => void actions.closeDone(), {
+                        key: 'close-done',
+                        class: 'small to-end',
+                        title: 'Close the Done notes in this list; those you have not looked at stay marked in All'
+                      })
+                    : null
                 )
               : null,
             notes.length === 0
