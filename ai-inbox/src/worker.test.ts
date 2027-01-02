@@ -2403,11 +2403,12 @@ test('labels: read from GitHub once per pull request, again for an open note lat
     await fs.writeFile(process.env.GH_PATH, FAKE_GH, { mode: 0o755 })
     const queries = async () => (await readCalls(path.join(dir, 'calls.jsonl')).catch(() => [])).map((a) => a.find((x) => x.startsWith('query='))!)
     const calls = async () => (await queries()).length
-    const github = (answer: object) => fs.writeFile(path.join(dir, 'answer.json'), JSON.stringify(answer))
-    const labelled = (...names: string[]) => {
-      const answer = { pullRequest: { labels: { nodes: names.map((name) => ({ name })) } } }
-      return { data: { p0: answer, p1: answer } }
+    const github = async (answer: object) => {
+      await fs.writeFile(path.join(dir, 'next.json'), JSON.stringify(answer))
+      await fs.rename(path.join(dir, 'next.json'), path.join(dir, 'answer.json'))
     }
+    const withLabels = (...names: string[]) => ({ pullRequest: { labels: { nodes: names.map((name) => ({ name })) } } })
+    const labelled = (...names: string[]) => ({ data: { p0: withLabels(...names), p1: withLabels(...names), p2: withLabels(...names) } })
     const results = { 'workspace.list': { workspaces: [], truncated: false }, 'statusBar.update': { ok: true } }
     const mount = async (pullRequestLabels: string) => {
       await worker?.deactivate()
@@ -2448,19 +2449,19 @@ test('labels: read from GitHub once per pull request, again for an open note lat
     await github(labelled('web'))
     await until(async () => posted()?.[meanwhile]?.join() === 'UI', 'one that arrived during the question is asked about right after it')
     await worker!.request('inbox.setRead', { id: meanwhile, read: true })
-    assert.deepEqual(await askedAfter(() => add(8)), [8], 'not asked again while fresh')
+    let eight = ''
+    assert.deepEqual(await askedAfter(async () => (eight = await add(8))), [8], 'not asked again while fresh')
+    await until(async () => (await shown())[eight]?.join() === 'UI', 'the answer is in')
 
     let later = 6 * 60_000
-    await github({ data: { p0: null, p1: null } })
+    await github({ data: { p0: withLabels('backend'), p1: null } })
     Date.now = () => realNow() + later
-    await until(async () => (await sync(), await calls()) === 3, 'asked again')
-    await new Promise((r) => setTimeout(r, 100))
+    await until(async () => (await sync(), await shown())[eight]?.join() === 'API', 'asked again')
     assert.deepEqual((await shown())[id], ['UI'], 'kept when GitHub leaves it out')
 
     await github({ ...labelled('backend', 'web'), exit: 1 })
     later *= 2
-    await until(async () => (await sync(), await calls()) === 4, 'asked again')
-    await new Promise((r) => setTimeout(r, 100))
+    await until(async () => (await sync(), JSON.stringify(worker!.logs).includes('Could not read pull request labels')), 'asked again, in vain')
     assert.deepEqual((await shown())[id], ['UI'], 'kept')
 
     await github(labelled('backend', 'web'))
@@ -2477,7 +2478,7 @@ test('labels: read from GitHub once per pull request, again for an open note lat
     let unanswered = ''
     assert.deepEqual(await askedAfter(async () => (unanswered = await add(9))), [9])
     await worker!.request('inbox.setRead', { id: unanswered, read: true })
-    await new Promise((r) => setTimeout(r, 200))
+    assert.deepEqual(await askedAfter(() => add(10)), [10], 'which waits for the answer about 9')
     await github(labelled('web'))
     later *= 2
     await until(async () => (await sync(), await shown())[unanswered]?.join() === 'UI', 'a closed note without an answer yet is asked about again')
