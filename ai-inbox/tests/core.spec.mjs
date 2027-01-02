@@ -24,6 +24,7 @@ import {
   upsertNote
 } from '../src/core/store.ts'
 import { isSeen } from '../src/protocol.ts'
+import { labelNotes, labelsQuery, parseLabelGroups, readLabelsAnswer } from '../src/core/pull-request-labels.ts'
 import { findOnlyPullRequest, judgePullRequest, senderLastSaidAt } from '../src/core/pull-request.ts'
 import {
   extractTerminalMarkers,
@@ -3212,6 +3213,28 @@ test('pull request: only a single one linked by the sender is found', { timeout:
   assert.deepEqual(find('', reply('ai')), seven)
   assert.equal(find('', reply('user')), null)
   assert.equal(find('https://github.com/acme/app/pull/8', reply('ai')), null)
+})
+
+test('labels: the settings choose, name, group and order what is shown, for any note about one pull request', { timeout: 10_000 }, () => {
+  const groups = parseLabelGroups(' web = UI \nbackend=API\n\nmobile=UI\n=x\ny=\na=b=AB\ndocs')
+  assert.deepEqual(groups, [
+    { github: 'web', shown: 'UI' }, { github: 'backend', shown: 'API' }, { github: 'mobile', shown: 'UI' }, { github: 'a=b', shown: 'AB' }, { github: 'docs', shown: 'docs' }
+  ])
+  const n = (id, body, over = {}) => ({ id, title: 'T', body, ...over })
+  const link = (x) => `https://github.com/acme/app/pull/${x}`
+  const notes = [n('both', link(1)), n('grouped', link(2), { approval: 'none' }), n('other', link(3)), n('two', `${link(1)} ${link(2)}`), n('unknown', link(4)), n('plain', 'x'), n('case', 'https://github.com/Acme/App/pull/1')]
+  const onGitHub = { 'acme/app#1': ['Backend', 'size:L', 'web'], 'acme/app#2': ['web', 'mobile'], 'acme/app#3': ['size:L'] }
+  const shown = labelNotes(notes, groups, (key) => onGitHub[key])
+  assert.deepEqual(shown, { names: ['UI', 'API', 'AB', 'docs'], byNote: { both: ['UI', 'API'], grouped: ['UI'], case: ['UI', 'API'] } })
+  assert.deepEqual(labelNotes(notes, [], (key) => onGitHub[key]), { names: [], byNote: {} })
+})
+
+test('labels: one question covers many pull requests, and one GitHub will not show has no labels', { timeout: 10_000 }, () => {
+  const refs = [{ owner: 'acme', repo: 'app', number: 1 }, { owner: 'Acme', repo: 'web.app', number: 2 }]
+  assert.match(labelsQuery(refs), /p0: repository\(owner: "acme", name: "app"\) \{ pullRequest\(number: 1\).* p1: repository\(owner: "Acme", name: "web\.app"\) \{ pullRequest\(number: 2\)/)
+  const answer = { data: { p0: { pullRequest: { labels: { nodes: [{ name: 'web' }] } } }, p1: null }, errors: [{ type: 'NOT_FOUND' }] }
+  assert.deepEqual([...readLabelsAnswer(answer, refs)], [['acme/app#1', ['web']], ['acme/web.app#2', []]])
+  for (const none of [null, {}, { data: null }]) assert.throws(() => readLabelsAnswer(none, refs), /did not return the labels/)
 })
 
 test('pull request: a text cut to fit never names another one, nor hides a second one', { timeout: 10_000 }, () => {

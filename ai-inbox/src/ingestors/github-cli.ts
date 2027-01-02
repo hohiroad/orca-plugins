@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
 import os from 'node:os'
 import { promisify } from 'node:util'
+import { labelsQuery, readLabelsAnswer } from '../core/pull-request-labels.ts'
 import { APPROVE_MUTATION, judgePullRequest, PULL_REQUEST_QUERY, type PullRequestRef } from '../core/pull-request.ts'
 import type { PullRequestTarget } from '../protocol.ts'
 
@@ -14,7 +15,7 @@ function ghCandidates(): string[] {
   return explicit ? [explicit] : ['gh', '/opt/homebrew/bin/gh', '/usr/local/bin/gh']
 }
 
-async function graphql(query: string, fields: readonly string[]): Promise<unknown> {
+async function graphql(query: string, fields: readonly string[], options: { partial?: boolean } = {}): Promise<unknown> {
   for (const bin of ghCandidates()) {
     try {
       const { stdout } = await execFileAsync(bin, ['api', 'graphql', '--hostname', 'github.com', '-f', `query=${query}`, ...fields], {
@@ -26,10 +27,21 @@ async function graphql(query: string, fields: readonly string[]): Promise<unknow
       return JSON.parse(stdout)
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue
+      // gh fails when any part of the answer does, and still prints the rest.
+      const answer = options.partial ? parseJson((err as { stdout?: string }).stdout) : undefined
+      if (answer) return answer
       throw new Error(describeFailure(err))
     }
   }
   throw new Error('the GitHub CLI (gh) was not found')
+}
+
+function parseJson(text: string | undefined): unknown {
+  try {
+    return JSON.parse(text ?? '')
+  } catch {
+    return undefined
+  }
 }
 
 function describeFailure(err: unknown): string {
@@ -51,4 +63,15 @@ export async function lookUpPullRequest(ref: PullRequestRef, saidAt: number): Pr
 
 export async function approvePullRequest(id: string, head: string): Promise<void> {
   await graphql(APPROVE_MUTATION, ['-f', `id=${id}`, '-f', `head=${head}`])
+}
+
+const LABELS_PER_QUERY = 50
+
+export async function lookUpLabels(refs: readonly PullRequestRef[]): Promise<Map<string, string[]>> {
+  const found = new Map<string, string[]>()
+  for (let i = 0; i < refs.length; i += LABELS_PER_QUERY) {
+    const some = refs.slice(i, i + LABELS_PER_QUERY)
+    for (const [key, names] of readLabelsAnswer(await graphql(labelsQuery(some), [], { partial: true }), some)) found.set(key, names)
+  }
+  return found
 }

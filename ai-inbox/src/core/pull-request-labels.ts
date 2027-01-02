@@ -1,0 +1,55 @@
+import type { InboxNote, SnapshotLabels } from '../protocol.ts'
+import { findLinkedPullRequest, refKey, type PullRequestRef } from './pull-request.ts'
+
+export interface LabelGroup {
+  github: string
+  shown: string
+}
+
+export function parseLabelGroups(setting: string): LabelGroup[] {
+  return setting.split('\n').flatMap((line) => {
+    const at = line.lastIndexOf('=')
+    const github = (at < 0 ? line : line.slice(0, at)).trim()
+    const shown = at < 0 ? github : line.slice(at + 1).trim()
+    return github && shown ? [{ github, shown }] : []
+  })
+}
+
+const linked = new WeakMap<InboxNote, PullRequestRef | null>()
+
+export function linkedPullRequest(note: InboxNote): PullRequestRef | null {
+  let ref = linked.get(note)
+  if (ref === undefined) linked.set(note, (ref = findLinkedPullRequest(note)))
+  return ref
+}
+
+export function labelNotes(
+  notes: readonly InboxNote[],
+  groups: readonly LabelGroup[],
+  labelsOf: (key: string) => readonly string[] | undefined
+): SnapshotLabels {
+  const byNote: Record<string, string[]> = {}
+  const names = [...new Set(groups.map((g) => g.shown))]
+  if (names.length === 0) return { names, byNote }
+  for (const note of notes) {
+    const ref = linkedPullRequest(note)
+    const onGitHub = new Set((ref && labelsOf(refKey(ref)))?.map((l) => l.toLowerCase()))
+    const shown = names.filter((name) => groups.some((g) => g.shown === name && onGitHub.has(g.github.toLowerCase())))
+    if (shown.length > 0) byNote[note.id] = shown
+  }
+  return { names, byNote }
+}
+
+export function labelsQuery(refs: readonly PullRequestRef[]): string {
+  const asked = refs.map(
+    (r, i) =>
+      `p${i}: repository(owner: ${JSON.stringify(r.owner)}, name: ${JSON.stringify(r.repo)}) { pullRequest(number: ${r.number}) { labels(first: 50) { nodes { name } } } }`
+  )
+  return `query { ${asked.join(' ')} }`
+}
+
+export function readLabelsAnswer(answer: unknown, refs: readonly PullRequestRef[]): Map<string, string[]> {
+  const data = (answer as { data?: Record<string, { pullRequest?: { labels?: { nodes: { name: string }[] } } | null } | null> | null } | null)?.data
+  if (!data) throw new Error('GitHub did not return the labels')
+  return new Map(refs.map((ref, i) => [refKey(ref), (data[`p${i}`]?.pullRequest?.labels?.nodes ?? []).map((n) => n.name)]))
+}

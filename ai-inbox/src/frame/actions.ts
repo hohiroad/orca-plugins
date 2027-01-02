@@ -24,6 +24,7 @@ export interface Actions {
   setTab(tab: Tab): void
   setSearch(value: string): void
   setHostFilter(value: string): void
+  toggleLabelFilter(label: string): void
   toggleCompose(): void
   closeCompose(): void
   setDraftTitle(value: string): void
@@ -223,6 +224,9 @@ export function createActions(bridge: Bridge, store: Store): Actions {
     },
     setHostFilter(hostFilter) {
       set({ hostFilter })
+    },
+    toggleLabelFilter(label) {
+      set({ labelFilter: get().labelFilter === label ? null : label })
     },
     toggleCompose() {
       set({ composeOpen: !get().composeOpen })

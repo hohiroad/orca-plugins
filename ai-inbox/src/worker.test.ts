@@ -6,6 +6,7 @@ import path from 'node:path'
 import { mock } from 'node:test'
 import { afterEach, assert, mockHost, mountWorker, test, type TestWorker } from 'orca/testing'
 import * as main from './worker.ts'
+import { lookUpLabels } from './ingestors/github-cli.ts'
 import { isSeen, STORAGE_KEY_NOTES, type ApprovePullRequestResult, type InboxSnapshot, type JumpResult, type PullRequestTarget, type ReplyResult, type ReplyTarget } from './protocol.ts'
 
 let worker: TestWorker | undefined
@@ -259,7 +260,8 @@ const REPLY_SETTINGS = {
   localInboxFile: '',
   stateSnapshotFile: '',
   sshTargets: '',
-  discoverPairedEnvironments: false
+  discoverPairedEnvironments: false,
+  pullRequestLabels: ''
 }
 
 const REPLY_RESULTS = {
@@ -2290,6 +2292,7 @@ const args = process.argv.slice(2)
 fs.appendFileSync(dir + '/calls.jsonl', JSON.stringify(args) + '\\n')
 const isMutation = args.some((a) => a.startsWith('query=mutation'))
 const answer = JSON.parse(fs.readFileSync(dir + '/answer.json', 'utf8'))
+if (answer.wait) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, answer.wait)
 if (answer.exit || (isMutation && answer.refuse)) {
   process.stderr.write('gh: ' + (answer.refuse || 'To get started, run gh auth login') + '\\n')
   process.exit(answer.exit || 1)
@@ -2386,6 +2389,99 @@ test('approves the linked pull request through gh, only at the commit shown and 
       if (value === undefined) delete process.env[name]
       else process.env[name] = value
     }
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('labels: read from GitHub once per pull request, again for an open note later, and kept when GitHub does not answer', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-inbox-fake-gh-'))
+  const saved = { GH_PATH: process.env.GH_PATH, FAKE_GH_DIR: process.env.FAKE_GH_DIR }
+  process.env.GH_PATH = path.join(dir, 'gh')
+  process.env.FAKE_GH_DIR = dir
+  const realNow = Date.now
+  try {
+    await fs.writeFile(process.env.GH_PATH, FAKE_GH, { mode: 0o755 })
+    const queries = async () => (await readCalls(path.join(dir, 'calls.jsonl')).catch(() => [])).map((a) => a.find((x) => x.startsWith('query='))!)
+    const calls = async () => (await queries()).length
+    const github = (answer: object) => fs.writeFile(path.join(dir, 'answer.json'), JSON.stringify(answer))
+    const labelled = (...names: string[]) => {
+      const answer = { pullRequest: { labels: { nodes: names.map((name) => ({ name })) } } }
+      return { data: { p0: answer, p1: answer } }
+    }
+    const results = { 'workspace.list': { workspaces: [], truncated: false }, 'statusBar.update': { ok: true } }
+    const mount = async (pullRequestLabels: string) => {
+      await worker?.deactivate()
+      worker = await mountWorker(main, { host: mockHost({ settings: { ...REPLY_SETTINGS, pullRequestLabels }, results }) })
+    }
+    const posted = () => (worker!.posts.at(-1)?.payload as InboxSnapshot | undefined)?.labels.byNote
+    const shown = async () => ((await worker!.request('inbox.snapshot')) as InboxSnapshot).labels.byNote
+    const until = async (check: () => Promise<boolean>, what: string) => {
+      for (let i = 0; i < 200; i++) {
+        if (await check()) return
+        await new Promise((r) => setTimeout(r, 25))
+      }
+      assert.fail(what)
+    }
+    const add = async (pr = 7) => {
+      const body = `https://github.com/acme/app/pull/${pr}`
+      return ((await worker!.request('inbox.add', { title: `Merge ${pr}?`, body })) as InboxSnapshot).notes.find((n) => n.body === body)!.id
+    }
+    const sync = () => worker!.request('inbox.sync')
+    /** One query asks about everything that is due, so it also shows what was not. */
+    const askedAfter = async (act: () => Promise<unknown>) => {
+      const before = await calls()
+      await act()
+      await until(async () => (await calls()) > before, 'GitHub is asked')
+      return [...(await queries()).at(-1)!.matchAll(/number: (\d+)/g)].map((m) => Number(m[1]))
+    }
+
+    await github({ ...labelled('web'), wait: 500 })
+    await mount('')
+    await add()
+    await worker!.request('inbox.sync')
+    assert.equal(await calls(), 0, 'turned off')
+
+    await mount('web=UI\nbackend=API')
+    const id = await add()
+    await until(async () => posted()?.[id]?.join() === 'UI', 'the panel is told')
+    await github(labelled('web'))
+    assert.deepEqual(await askedAfter(() => add(8)), [8], 'not asked again while fresh')
+
+    let later = 6 * 60_000
+    Date.now = () => realNow() + later
+    await github({ ...labelled('backend', 'web'), exit: 1 })
+    await until(async () => (await sync(), await calls()) === 3, 'asked again')
+    await new Promise((r) => setTimeout(r, 100))
+    assert.deepEqual((await shown())[id], ['UI'], 'kept')
+
+    later *= 2
+    await github(labelled('backend', 'web'))
+    await until(async () => (await sync(), await shown())[id]?.join() === 'UI,API', 'the new label')
+
+    later *= 2
+    assert.deepEqual(await askedAfter(() => worker!.request('inbox.setRead', { id, read: true })), [8], 'a closed note is not asked about again')
+  } finally {
+    Date.now = realNow
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('labels: a pull request GitHub does not show leaves the labels of the others', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-inbox-fake-gh-'))
+  const before = process.env.GH_PATH
+  process.env.GH_PATH = path.join(dir, 'gh')
+  try {
+    const partial = JSON.stringify({ data: { p0: null, p1: { pullRequest: { labels: { nodes: [{ name: 'web' }] } } } }, errors: [{ type: 'NOT_FOUND' }] })
+    await fs.writeFile(process.env.GH_PATH, `#!/usr/bin/env node\nprocess.stdout.write(${JSON.stringify(partial)}, () => process.exit(1))\n`, { mode: 0o755 })
+    const found = await lookUpLabels([{ owner: 'acme', repo: 'hidden', number: 1 }, { owner: 'acme', repo: 'app', number: 2 }])
+    assert.deepEqual([...found], [['acme/hidden#1', []], ['acme/app#2', ['web']]])
+  } finally {
+    if (before === undefined) delete process.env.GH_PATH
+    else process.env.GH_PATH = before
     await fs.rm(dir, { recursive: true, force: true })
   }
 })

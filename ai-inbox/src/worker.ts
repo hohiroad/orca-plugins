@@ -76,8 +76,9 @@ import {
   type ReplyRoute,
   type TerminalCandidate
 } from './core/reply.ts'
-import { findOnlyPullRequest, senderLastSaidAt } from './core/pull-request.ts'
-import { approvePullRequest, lookUpPullRequest } from './ingestors/github-cli.ts'
+import { findOnlyPullRequest, refKey, senderLastSaidAt, type PullRequestRef } from './core/pull-request.ts'
+import { labelNotes, linkedPullRequest, parseLabelGroups } from './core/pull-request-labels.ts'
+import { approvePullRequest, lookUpLabels, lookUpPullRequest } from './ingestors/github-cli.ts'
 import { writeClipboard } from './ingestors/clipboard.ts'
 import { writeStateSnapshot } from './ingestors/state-snapshot.ts'
 import { parseSyncPeers, syncWithPeer } from './ingestors/peer-sync.ts'
@@ -156,6 +157,8 @@ function coerceSettings(raw: Record<string, unknown> | undefined): PluginSetting
       typeof s.replyEnabled === 'boolean' ? s.replyEnabled : DEFAULT_SETTINGS.replyEnabled,
     approvePullRequests:
       typeof s.approvePullRequests === 'boolean' ? s.approvePullRequests : DEFAULT_SETTINGS.approvePullRequests,
+    pullRequestLabels:
+      typeof s.pullRequestLabels === 'string' ? s.pullRequestLabels : DEFAULT_SETTINGS.pullRequestLabels,
     replyAuthorLabel:
       typeof s.replyAuthorLabel === 'string'
         ? s.replyAuthorLabel.slice(0, 60)
@@ -175,6 +178,7 @@ function coerceSettings(raw: Record<string, unknown> | undefined): PluginSetting
 const AGENT_RECHECK_MS = 45_000
 /** The same request seen again this soon is the state going back and forth, not a new request. */
 const AGENT_FLAP_MS = 2 * 60 * 1000
+const LABELS_FRESH_MS = 5 * 60 * 1000
 
 export default function activate(orca: OrcaWorkerApi): void {
   let notes: InboxNote[] = []
@@ -219,6 +223,9 @@ export default function activate(orca: OrcaWorkerApi): void {
   /** What the newest alert of each dedupeKey was asked about, where its words alone do not tell. */
   const agentAsked = new Map<string, string | undefined>()
   let lastPairedDiscoveryError: string | null = null
+  const labelsOf = new Map<string, { names: readonly string[]; askedAt: number; answered: boolean }>()
+  let askingLabels = false
+  let lastLabelsError: string | null = null
 
   function buildSnapshot(): InboxSnapshot {
     const { unreadCount, blockerCount } = computeCounts(notes)
@@ -227,8 +234,44 @@ export default function activate(orca: OrcaWorkerApi): void {
       unreadCount,
       blockerCount,
       replyEnabled: settings.replyEnabled,
+      labels: labelNotes(notes, parseLabelGroups(settings.pullRequestLabels), (key) => labelsOf.get(key)?.names),
       status: { ...syncStatus }
     }
+  }
+
+  async function refreshLabels(): Promise<void> {
+    if (disposed || askingLabels || parseLabelGroups(settings.pullRequestLabels).length === 0) return
+    const now = Date.now()
+    const wanted = new Map<string, PullRequestRef>()
+    for (const note of notes) {
+      const ref = linkedPullRequest(note)
+      if (!ref) continue
+      const known = labelsOf.get(refKey(ref))
+      const mayChange = !known?.answered || (!note.read && !note.archived)
+      if (!known || (mayChange && now - known.askedAt >= LABELS_FRESH_MS)) wanted.set(refKey(ref), ref)
+    }
+    if (wanted.size === 0) return
+
+    askingLabels = true
+    let found: Map<string, string[]> | null = null
+    try {
+      found = await lookUpLabels([...wanted.values()])
+      lastLabelsError = null
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err)
+      if (detail !== lastLabelsError) orca.log(`Could not read pull request labels: ${detail}`)
+      lastLabelsError = detail
+    } finally {
+      askingLabels = false
+    }
+    let changed = false
+    for (const key of wanted.keys()) {
+      const before = labelsOf.get(key)
+      const names = found?.get(key) ?? before?.names ?? []
+      if (names.join('\n') !== (before?.names ?? []).join('\n')) changed = true
+      labelsOf.set(key, { names, askedAt: now, answered: found !== null || before?.answered === true })
+    }
+    if (changed && !disposed) orca.panels.post('inbox.updated', buildSnapshot())
   }
 
   async function updateStatusBar(): Promise<void> {
@@ -311,6 +354,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     )
     await exportStateSnapshot()
     await updateStatusBar()
+    void refreshLabels()
     const snapshot = buildSnapshot()
     orca.panels.post('inbox.updated', snapshot)
 
@@ -619,6 +663,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     // Notes first, so a reply to a note that arrives in the same pass finds it.
     if (collected.length > 0) await ingestNotes(collected)
     if (collectedReplies.length > 0) await ingestReplies(collectedReplies)
+    void refreshLabels()
     if (collected.length === 0) {
       await updateStatusBar()
       orca.panels.post('inbox.updated', buildSnapshot())

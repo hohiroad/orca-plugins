@@ -195,6 +195,15 @@
         "default": true
       },
       {
+        "key": "pullRequestLabels",
+        "title": "Pull Request Labels to Show",
+        "description": "Show these GitHub labels of a note's pull request in the list, to tell notes apart and filter them. One per line, in order: <GitHub label>=<name to show>. Lines with the same name make one group. Read with the GitHub CLI (gh). Leave empty to turn off.",
+        "type": "string",
+        "default": "frontend=UI\nbackend=API\ninfra=Infra",
+        "multiline": true,
+        "placeholder": "frontend=UI"
+      },
+      {
         "key": "replyAuthorLabel",
         "title": "Reply Author Label",
         "description": "Name recorded as the sender of replies sent from this Orca Desktop (shown under each note and synced to peers). Leave empty for \"Orca Desktop\".",

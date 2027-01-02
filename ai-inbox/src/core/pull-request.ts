@@ -11,19 +11,34 @@ const PULL_REQUEST_LINK = /(?<![\w.\-/@])(?:https?:\/\/)?(?:www\.)?github\.com\/
 /** GitHub notices a push a few seconds after it, when the note may already have been sent. */
 const PUSH_NOTICE_MS = 60_000
 
-export function findOnlyPullRequest(note: Pick<InboxNote, 'title' | 'body' | 'replies' | 'approval'>): PullRequestRef | null {
-  if (note.approval === 'content' || note.approval === 'none') return null
+type SenderTexts = Pick<InboxNote, 'title' | 'body' | 'replies'>
+
+function textsOf(note: SenderTexts): string[] {
   // A title taken from the body's first line can end in the middle of a link.
   const texts = note.title && note.body.startsWith(note.title) ? [note.body] : [note.title, note.body]
   texts.push(...(note.replies ?? []).filter((r) => r.from === 'ai').map((r) => r.text))
-  const mayHaveLostLinks = [note.title.length >= MAX_TITLE_LENGTH && note.title, ...texts.filter((t) => t.length >= MAX_AI_REPLY_LENGTH)].some((t) => t && t.endsWith('…'))
+  return texts
+}
+
+export function findOnlyPullRequest(note: SenderTexts & Pick<InboxNote, 'approval'>): PullRequestRef | null {
+  if (note.approval === 'content' || note.approval === 'none') return null
+  const mayHaveLostLinks = [note.title.length >= MAX_TITLE_LENGTH && note.title, ...textsOf(note).filter((t) => t.length >= MAX_AI_REPLY_LENGTH)].some((t) => t && t.endsWith('…'))
   if (mayHaveLostLinks && note.approval !== 'pr') return null
+  return findLinkedPullRequest(note)
+}
+
+export function findLinkedPullRequest(note: SenderTexts): PullRequestRef | null {
   const found = new Map<string, PullRequestRef>()
-  for (const match of texts.join('\n').replace(OTHER_SITE_LINK, ' ').matchAll(PULL_REQUEST_LINK)) {
+  for (const match of textsOf(note).join('\n').replace(OTHER_SITE_LINK, ' ').matchAll(PULL_REQUEST_LINK)) {
     const ref = { owner: match[1], repo: match[2], number: Number(match[3]) }
-    found.set(pullRequestLabel(ref).toLowerCase(), ref)
+    found.set(refKey(ref), ref)
   }
   return found.size === 1 ? [...found.values()][0] : null
+}
+
+/** GitHub does not tell upper from lower case in these names. */
+export function refKey(ref: PullRequestRef): string {
+  return pullRequestLabel(ref).toLowerCase()
 }
 
 export function pullRequestLabel(ref: PullRequestRef): string {

@@ -204,7 +204,13 @@ export interface InboxSnapshot {
   unreadCount: number
   blockerCount: number
   replyEnabled: boolean
+  labels: SnapshotLabels
   status: SyncStatus
+}
+
+export interface SnapshotLabels {
+  names: string[]
+  byNote: Record<string, string[]>
 }
 
 export interface JumpResult {
@@ -291,6 +297,7 @@ export interface PluginSettings {
   scanTerminalMarkers: boolean
   replyEnabled: boolean
   approvePullRequests: boolean
+  pullRequestLabels: string
   replyAuthorLabel: string
   notifyOnPriority: NotifyThreshold
   maxItems: number
@@ -313,6 +320,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   scanTerminalMarkers: true,
   replyEnabled: true,
   approvePullRequests: true,
+  pullRequestLabels: 'frontend=UI\nbackend=API\ninfra=Infra',
   replyAuthorLabel: '',
   notifyOnPriority: 'warn',
   maxItems: 200
