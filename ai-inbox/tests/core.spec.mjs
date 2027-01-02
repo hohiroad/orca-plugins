@@ -3222,10 +3222,10 @@ test('labels: the settings choose, name, group and order what is shown, for any 
   ])
   const n = (id, body, over = {}) => ({ id, title: 'T', body, ...over })
   const link = (x) => `https://github.com/acme/app/pull/${x}`
-  const notes = [n('both', link(1)), n('grouped', link(2), { approval: 'none' }), n('other', link(3)), n('two', `${link(1)} ${link(2)}`), n('unknown', link(4)), n('plain', 'x'), n('case', 'https://github.com/Acme/App/pull/1'), n('cut', `${link(1)} ${'x'.repeat(4000)}`.slice(0, 3999) + '…', { approval: 'none' })]
+  const notes = [n('both', link(1)), n('grouped', link(2), { approval: 'none' }), n('other', link(3)), n('content', link(2), { approval: 'content' }), n('two', `${link(1)} ${link(2)}`), n('unknown', link(4)), n('plain', 'x'), n('case', 'https://github.com/Acme/App/pull/1'), n('cut', `${link(1)} ${'x'.repeat(4000)}`.slice(0, 3999) + '…', { approval: 'none' })]
   const onGitHub = { 'acme/app#1': ['Backend', 'size:L', 'web', 'mobile'], 'acme/app#2': ['mobile'], 'acme/app#3': ['size:L'] }
   const shown = labelNotes(notes, groups, (key) => onGitHub[key])
-  assert.deepEqual(shown, { names: ['UI', 'API', 'AB', 'docs'], byNote: { both: ['UI', 'API'], grouped: ['UI'], case: ['UI', 'API'] } })
+  assert.deepEqual(shown, { names: ['UI', 'API', 'AB', 'docs'], byNote: { both: ['UI', 'API'], grouped: ['UI'], content: ['UI'], case: ['UI', 'API'] } })
   const asked = (owner, repo) => linkedPullRequest(n('x', `https://github.com/${owner}/${repo}/pull/1`)) !== null
   assert.deepEqual([asked('o'.repeat(39), 'r'.repeat(100)), asked('o'.repeat(40), 'r'), asked('o', 'r'.repeat(101))], [true, false, false], 'GitHub has no longer names')
   assert.deepEqual(Object.entries(labelNotes([n('__proto__', link(2))], groups, (key) => onGitHub[key]).byNote), [['__proto__', ['UI']]])

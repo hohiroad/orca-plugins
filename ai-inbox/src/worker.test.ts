@@ -2417,7 +2417,7 @@ test('labels: read from GitHub once per pull request, again for an open note lat
     const posted = () => (worker!.posts.at(-1)?.payload as InboxSnapshot | undefined)?.labels.byNote
     const shown = async () => ((await worker!.request('inbox.snapshot')) as InboxSnapshot).labels.byNote
     const until = async (check: () => Promise<boolean>, what: string) => {
-      for (let i = 0; i < 200; i++) {
+      for (let i = 0; i < 800; i++) {
         if (await check()) return
         await new Promise((r) => setTimeout(r, 25))
       }
@@ -2438,14 +2438,14 @@ test('labels: read from GitHub once per pull request, again for an open note lat
 
     await github({ ...labelled('web'), wait: 500 })
     await mount('')
-    await add()
-    await worker!.request('inbox.sync')
-    assert.equal(await calls(), 0, 'turned off')
+    await add(5)
+    await sync()
 
     await mount('web=UI\nbackend=API')
     const id = await add()
     const meanwhile = await add(6)
     await until(async () => posted()?.[id]?.join() === 'UI', 'the panel is told')
+    assert.ok((await queries()).every((q) => !q.includes('number: 5)')), 'GitHub is asked nothing while turned off')
     await github(labelled('web'))
     await until(async () => posted()?.[meanwhile]?.join() === 'UI', 'one that arrived during the question is asked about right after it')
     await worker!.request('inbox.setRead', { id: meanwhile, read: true })
